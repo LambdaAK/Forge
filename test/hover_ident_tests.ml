@@ -81,10 +81,10 @@ let y = x
                (hover ~prelude:false ~source ~line0:2 ~char0:4) );
          ( "impl_operator_eq_binder_hover" >:: fun _ ->
              let source =
-               {|inter EqLike <a> {
+               {|trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,
@@ -96,10 +96,10 @@ end
                (hover ~prelude:false ~source ~line0:5 ~char0:3) );
          ( "impl_operator_neq_binder_hover" >:: fun _ ->
              let source =
-               {|inter EqLike <a> {
+               {|trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,
@@ -111,10 +111,10 @@ end
                (hover ~prelude:false ~source ~line0:7 ~char0:3) );
          ( "operator_call_hover_parenthesized_user_trait_method" >:: fun _ ->
              let source =
-               {|inter EqLike <a> {
+               {|trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,
@@ -127,10 +127,10 @@ let _ = (!=) 1 2
                (hover ~prelude:false ~source ~line0:9 ~char0:9) );
          ( "hover_operator_reference_inside_impl_body" >:: fun _ ->
              let source =
-               {|inter EqLike <a> {
+               {|trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,
@@ -142,10 +142,10 @@ end
                (hover ~prelude:false ~source ~line0:7 ~char0:20) );
          ( "hover_after_trait_impl_with_prelude_enabled" >:: fun _ ->
              let source =
-               {|inter EqLike <a> {
+               {|trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,

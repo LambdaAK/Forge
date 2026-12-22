@@ -19,8 +19,8 @@ end
 
 let describe [Area a] (x : a) = name x ^ " with area " ^ int_to_str (area x)
 
-let () = print_string (describe (Square 4))
-let () = print_string (describe (Rect (2, 9)))
+let () = println (describe (Square 4))
+let () = println (describe (Rect (2, 9)))
 let () = println (area (Square 3) + area (Rect (1, 1)))
 
 impl Show for Square where

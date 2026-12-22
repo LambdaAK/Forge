@@ -2,9 +2,9 @@ Expected:
 34
 
 Source:
-inter Additive <a> {
+trait Additive <a> where
   val add : a -> a -> a
-}
+end
 
 impl Additive for Int where
   add x y = x + y
@@ -26,4 +26,4 @@ let rec fold_boxes xs =
 
 let () =
   case fold_boxes [Box 1, Box 11, Box 18, Box 4] do
-  | Box n -> print_string (int_to_str n)
+  | Box n -> println (int_to_str n)

@@ -35,5 +35,5 @@ let tasks =
   ]
 
 let () =
-  print_string
+  println
     (int_to_str (remaining tasks) ^ ":" ^ int_to_str (finished tasks))

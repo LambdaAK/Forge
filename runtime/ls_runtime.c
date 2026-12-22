@@ -125,18 +125,37 @@ int64_t ls_imod(int64_t a, int64_t b) {
   return a % b;
 }
 
-void ls_print(const char *s) {
-  if (!s)
-    return;
-  fputs(s, stdout);
+/** Strings are length-prefixed, so they can hold any byte, zero included.
+    The final zero byte is not counted. The compiler emits literals with this
+    layout. */
+typedef struct {
+  int64_t len;
+  char bytes[];
+} ls_str;
+
+static ls_str *ls_str_new(int64_t len) {
+  ls_str *p = GC_MALLOC_ATOMIC(sizeof(ls_str) + (size_t)len + 1);
+  if (!p)
+    ls_runtime_error("out of memory");
+  p->len = len;
+  p->bytes[len] = 0;
+  return p;
 }
 
-void ls_println(const char *s) {
-  if (!s) {
-    putchar('\n');
-    return;
-  }
-  puts(s);
+static ls_str *ls_str_of(const char *bytes, size_t len) {
+  ls_str *p = ls_str_new((int64_t)len);
+  memcpy(p->bytes, bytes, len);
+  return p;
+}
+
+void ls_print(const ls_str *s) { fwrite(s->bytes, 1, (size_t)s->len, stdout); }
+
+/** Byte by byte, then the shorter string first. */
+int32_t ls_str_cmp(const ls_str *a, const ls_str *b) {
+  int c = memcmp(a->bytes, b->bytes, (size_t)(a->len < b->len ? a->len : b->len));
+  if (c != 0)
+    return c < 0 ? -1 : 1;
+  return (a->len > b->len) - (a->len < b->len);
 }
 
 void *ls_malloc(size_t n) {
@@ -185,22 +204,26 @@ void *ls_mkclos(void *code, void *env) {
   return (void *)p;
 }
 
-char *ls_int_to_str(int64_t x) {
+ls_str *ls_int_to_str(int64_t x) {
   char buf[32];
   int n = snprintf(buf, sizeof buf, "%lld", (long long)x);
-  if (n < 0 || n >= (int)sizeof buf)
-    return NULL;
-  char *p = GC_MALLOC_ATOMIC((size_t)n + 1);
-  if (!p)
-    return NULL;
-  memcpy(p, buf, (size_t)n + 1);
-  return p;
+  return ls_str_of(buf, (size_t)n);
 }
 
 /* --- Forge Eq / Ord builtins (native compiler) --- */
 
-/** Three-way comparison of floats (structural ==, <, … on Float). */
-int64_t ls_cmp_float(double a, double b) { return (a < b) ? -1 : (a > b) ? 1 : 0; }
+/** Three-way comparison of floats (structural ==, <, … on Float). A NaN is
+    unordered and gives 1; the compiler only tests == 0, < 0 and <= 0, and
+    swaps the operands for > and >=, so those are all false on a NaN. */
+int64_t ls_cmp_float(double a, double b) { return (a < b) ? -1 : (a == b) ? 0 : 1; }
+
+/** The total order of [compare]: a NaN equals itself and is below every
+    other float (as in the interpreter). */
+int64_t ls_compare_float(double a, double b) {
+  if (a != a || b != b)
+    return (b != b) - (a != a);
+  return (a > b) - (a < b);
+}
 
 /** Comparing function values is a run-time error (as in the interpreter). */
 void ls_compare_functions(void) { ls_runtime_error("cannot compare functions"); }
@@ -216,8 +239,8 @@ void *ls_ordering_char(int64_t a, int64_t b) {
   return ls_ordering_int32(a, b);
 }
 
-void *ls_ordering_str(const char *a, const char *b) {
-  int c = strcmp(a ? a : "", b ? b : "");
+void *ls_ordering_str(const ls_str *a, const ls_str *b) {
+  int c = ls_str_cmp(a, b);
   int64_t tag = (c < 0) ? 0 : (c > 0) ? 2 : 1;
   return ls_variant_mk(tag, NULL);
 }
@@ -239,28 +262,20 @@ void *ls_ordering_float(double a, double b) {
   return ls_variant_mk(tag, NULL);
 }
 
-char *ls_str_concat(const char *a, const char *b) {
-  size_t la = a ? strlen(a) : 0;
-  size_t lb = b ? strlen(b) : 0;
-  char *p = GC_MALLOC_ATOMIC(la + lb + 1);
-  if (!p)
-    return NULL;
-  if (la)
-    memcpy(p, a, la);
-  if (lb)
-    memcpy(p + la, b, lb + 1);
-  else
-    p[la] = '\0';
+ls_str *ls_str_concat(const ls_str *a, const ls_str *b) {
+  ls_str *p = ls_str_new(a->len + b->len);
+  memcpy(p->bytes, a->bytes, (size_t)a->len);
+  memcpy(p->bytes + a->len, b->bytes, (size_t)b->len);
   return p;
 }
 
 /* --- String and conversion builtins (native compiler) --- */
 
-int64_t ls_str_length(const char *s) { return s ? (int64_t)strlen(s) : 0; }
+int64_t ls_str_length(const ls_str *s) { return s->len; }
 
 /** [str_slice s start len], clamped to the string like the interpreter. */
-char *ls_str_slice(const char *s, int64_t start, int64_t len) {
-  int64_t n = s ? (int64_t)strlen(s) : 0;
+ls_str *ls_str_slice(const ls_str *s, int64_t start, int64_t len) {
+  int64_t n = s->len;
   if (start < 0)
     start = 0;
   if (start > n)
@@ -269,13 +284,7 @@ char *ls_str_slice(const char *s, int64_t start, int64_t len) {
     len = 0;
   if (len > n - start)
     len = n - start;
-  char *p = GC_MALLOC_ATOMIC((size_t)len + 1);
-  if (!p)
-    return NULL;
-  if (len > 0)
-    memcpy(p, s + start, (size_t)len);
-  p[len] = '\0';
-  return p;
+  return ls_str_of(s->bytes + start, (size_t)len);
 }
 
 /** List cell for a [List<Char>] (layout matches the compiler's
@@ -285,14 +294,13 @@ typedef struct ls_char_cell {
   struct ls_char_cell *tail;
 } ls_char_cell;
 
-void *ls_string_to_list(const char *s) {
+void *ls_string_to_list(const ls_str *s) {
   ls_char_cell *head = NULL;
-  int64_t n = s ? (int64_t)strlen(s) : 0;
-  for (int64_t i = n - 1; i >= 0; i--) {
+  for (int64_t i = s->len - 1; i >= 0; i--) {
     ls_char_cell *c = GC_MALLOC(sizeof(ls_char_cell));
     if (!c)
       return NULL;
-    c->head = (unsigned char)s[i];
+    c->head = (unsigned char)s->bytes[i];
     c->tail = head;
     head = c;
   }
@@ -300,15 +308,14 @@ void *ls_string_to_list(const char *s) {
 }
 
 /** [string_of_list]: the string of a list of characters. */
-char *ls_list_to_string(ls_char_cell *l) {
+ls_str *ls_list_to_string(ls_char_cell *l) {
   int64_t n = 0;
   for (ls_char_cell *c = l; c; c = c->tail)
     n++;
-  char *p = GC_MALLOC_ATOMIC((size_t)n + 1);
+  ls_str *p = ls_str_new(n);
   int64_t i = 0;
   for (ls_char_cell *c = l; c; c = c->tail)
-    p[i++] = (char)c->head;
-  p[n] = 0;
+    p->bytes[i++] = (char)c->head;
   return p;
 }
 
@@ -344,7 +351,7 @@ int64_t ls_float_to_int(double f) {
 
 /** [float_to_str]: the shortest %g form that reads back as the same double,
     with ".0" added to integral values (same strings as the interpreter). */
-char *ls_float_to_str(double f) {
+ls_str *ls_float_to_str(double f) {
   char buf[64];
   if (f != f)
     snprintf(buf, sizeof buf, "nan");
@@ -367,21 +374,12 @@ char *ls_float_to_str(double f) {
     if (!strpbrk(buf, ".e"))
       strcat(buf, ".0");
   }
-  size_t n = strlen(buf);
-  char *p = GC_MALLOC_ATOMIC(n + 1);
-  if (!p)
-    return NULL;
-  memcpy(p, buf, n + 1);
-  return p;
+  return ls_str_of(buf, strlen(buf));
 }
 
-char *ls_char_to_str(int64_t c) {
-  char *p = GC_MALLOC_ATOMIC(2);
-  if (!p)
-    return NULL;
-  p[0] = (char)c;
-  p[1] = '\0';
-  return p;
+ls_str *ls_char_to_str(int64_t c) {
+  char b = (char)c;
+  return ls_str_of(&b, 1);
 }
 
 /** Ordering (LT | EQ | GT) from a three-way comparison result. */

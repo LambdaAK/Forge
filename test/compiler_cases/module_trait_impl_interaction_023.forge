@@ -26,5 +26,5 @@ end
 let l <Left.RenderLeft Int> x = render_left x
 let r <Right.RenderRight Int> x = render_right x
 
-let () = print_string (l 1)
-let () = print_string (r 1)
+let () = println (l 1)
+let () = println (r 1)

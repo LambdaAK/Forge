@@ -5,4 +5,4 @@ Source:
 let compose (f : Int -> Int) (g : Int -> Int) (x : Int) : Int = f (g x)
 let add1 x = x + 1
 let double x = x * 2
-let () = print_string (int_to_str (compose add1 double 3))
+let () = println (int_to_str (compose add1 double 3))

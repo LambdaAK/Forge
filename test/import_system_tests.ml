@@ -84,7 +84,7 @@ end
                  {|
 import "lib_a.forge"
 use A
-let () = print_string (int_to_str (x + 1))
+let () = println (int_to_str (x + 1))
 |};
                let out = compile_and_run main exe in
                assert_equal ~printer:Fun.id "42\n" out) );
@@ -102,7 +102,7 @@ end
                write_file main
                  {|
 import "./lib_b"
-let () = print_string (int_to_str B.y)
+let () = println (int_to_str B.y)
 |};
                let out = compile_and_run main exe in
                assert_equal ~printer:Fun.id "42\n" out) );
@@ -128,7 +128,7 @@ end
                write_file main
                  {|
 import "b.forge"
-let () = print_string (int_to_str (B.y + 1))
+let () = println (int_to_str (B.y + 1))
 |};
                let out = compile_and_run main exe in
                assert_equal ~printer:Fun.id "42\n" out) );
@@ -163,8 +163,8 @@ end
                  {|
 import "left.forge"
 import "right.forge"
-let () = print_string (int_to_str Left.x)
-let () = print_string (int_to_str Right.y)
+let () = println (int_to_str Left.x)
+let () = println (int_to_str Right.y)
 |};
                let out = compile_and_run main exe in
                assert_equal ~printer:Fun.id "41\n42\n" out) );
@@ -205,7 +205,7 @@ end
                write_file main
                  {|
 import "render.forge"
-let () = print_string (M.out 42)
+let () = println (M.out 42)
 |};
                let out = compile_and_run main exe in
                assert_equal ~printer:Fun.id "42\n" out) );
@@ -223,7 +223,7 @@ end
                write_file main
                  {|
 import "../lib.forge"
-let () = print_string (int_to_str L.x)
+let () = println (int_to_str L.x)
 |};
                let out = compile_and_run main exe in
                assert_equal ~printer:Fun.id "42\n" out) );

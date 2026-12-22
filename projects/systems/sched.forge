@@ -140,14 +140,14 @@ mod Sched where
       let n = list_length ms;
       let total f = List.sum (map f ms);
       let (bar, axis) = gantt slices;
-      print_string "";
-      print_string ("  " ^ name_of p ^ "  " ^ tag p);
-      print_string ("    " ^ bar);
-      print_string ("    " ^ axis);
-      print_string "    job  done  turnaround  waiting  response";
-      map (fn m -> print_string (cat!("    ", (Fmt.left 3 m.name), (Fmt.int_r 6 m.done), (Fmt.int_r 12 m.turnaround),
+      println "";
+      println ("  " ^ name_of p ^ "  " ^ tag p);
+      println ("    " ^ bar);
+      println ("    " ^ axis);
+      println "    job  done  turnaround  waiting  response";
+      map (fn m -> println (cat!("    ", (Fmt.left 3 m.name), (Fmt.int_r 6 m.done), (Fmt.int_r 12 m.turnaround),
                                       (Fmt.int_r 9 m.waiting), (Fmt.int_r 10 m.response)))) ms;
-      print_string (cat!("    average turnaround ", (Fmt.ratio (total (fn m -> m.turnaround)) n),
+      println (cat!("    average turnaround ", (Fmt.ratio (total (fn m -> m.turnaround)) n),
                          ", waiting ", (Fmt.ratio (total (fn m -> m.waiting)) n),
                          ", response ", (Fmt.ratio (total (fn m -> m.response)) n),
                          "; context switches ", (int_to_str (context_switches slices))));

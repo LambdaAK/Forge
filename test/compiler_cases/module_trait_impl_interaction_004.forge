@@ -8,4 +8,4 @@ mod Types where
 end
 
 let y : Types.Score = Types.base + 2
-let () = print_string (int_to_str y)
+let () = println (int_to_str y)

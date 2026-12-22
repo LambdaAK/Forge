@@ -14,5 +14,5 @@ end
 // A function constrained by a trait works for every instance.
 let render_all xs = map render xs
 
-let () = print_string (render [1, 2, 3])
+let () = println (render [1, 2, 3])
 let () = println (render_all [[1], [2, 3]])

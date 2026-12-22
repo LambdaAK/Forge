@@ -23,4 +23,4 @@ let rec render t = case t do
   | Leaf a -> show a
   | Node l -> let prefix = "x" in prefix ^ render l
 
-let () = print_string (render (Node (Leaf 1)))
+let () = println (render (Node (Leaf 1)))

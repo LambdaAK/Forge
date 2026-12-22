@@ -1,8 +1,8 @@
-let () = print_string "Testing simple type"
+let () = println "Testing simple type"
 
 type MyInt = Int
 
-let () = print_string "Simple type works!"
+let () = println "Simple type works!"
 
 let x : MyInt = 42
 let () = println x

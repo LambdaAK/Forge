@@ -48,7 +48,7 @@ type mono_type =
   | VectorType of mono_type list
   | CListType of mono_type
   | CTypeApp of string * mono_type list
-  (* Application of an inter type parameter used as a type constructor
+  (* Application of a trait type parameter used as a type constructor
      ([TCtorApp (w, args)] ~ [w] in [Constrained] preds). *)
   | TCtorApp of string * mono_type list
   | FixedPoint of string * mono_type
@@ -94,7 +94,7 @@ and c_defn =
       * int)
       list
     (* mutually recursive definitions *)
-  (** Inter/trait: method types + optional default [let] bodies (for hover).
+  (** Trait: method types + optional default [let] bodies (for hover).
       Triple is [(method, mono type, dispatch_class)] — [dispatch_class] selects
       which dictionary receives the method at [impl] time. *)
   | CClassDecl of
@@ -152,7 +152,7 @@ and c_expr =
   | EFieldAccess of c_expr * string
 
 and value =
-  | IntegerValue of int
+  | IntegerValue of int64  (** 64 bits, wrapping, as in native code *)
   | FloatValue of float
   | StringValue of string
   | BooleanValue of bool
@@ -177,7 +177,6 @@ and value =
 (* Constructor name and optional payload value *)
 
 and builtin_function =
-  | Println
   | Print
   | IntToString
   | StringToInt
@@ -191,8 +190,6 @@ and builtin_function =
   | ReduceLeft
   | ReduceRight
   | StrLength
-  | StrConcat
-  | StrConcatPartial of string
   | FloatOp of string
   | FloatOpPartial of string * float
   | FloatMath of string

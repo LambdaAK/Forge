@@ -54,8 +54,8 @@ let arithmetic =
       "12586269025\n";
     ok "sum to 100000" "let rec sum n acc = if n == 0 then acc else sum (n - 1) (acc + n)\nlet () = println (sum 100000 0)"
       "5000050000\n";
-    ok "int_to_str negative" "let () = print_string (int_to_str (0 - 42))" "-42\n";
-    ok "int_to_str large" "let () = print_string (int_to_str (3000000000 * 2))" "6000000000\n";
+    ok "int_to_str negative" "let () = println (int_to_str (0 - 42))" "-42\n";
+    ok "int_to_str large" "let () = println (int_to_str (3000000000 * 2))" "6000000000\n";
   ]
 
 let runtime_errors =
@@ -64,11 +64,11 @@ let runtime_errors =
     rt_error "modulo by zero" "let () = println (1 % 0)";
     rt_error "division by computed zero" "let z = 5 - 5\nlet () = println (10 / z)";
     rt_error ~stdout:"before\n" "output before division by zero is kept"
-      "let () = print_string \"before\"\nlet () = println (1 / 0)\nlet () = print_string \"after\"";
+      "let () = println \"before\"\nlet () = println (1 / 0)\nlet () = println \"after\"";
     rt_error "list_head of empty list" "let () = println (list_head [])";
     rt_error "list_tail of empty list" "let () = println (list_length (list_tail []))";
     rt_error "list_nth out of range" "let () = println (list_nth [1, 2] 5)";
-    rt_error "non-exhaustive case" "let f x = case x do | 1 -> \"one\"\nlet () = print_string (f 2)";
+    rt_error "non-exhaustive case" "let f x = case x do | 1 -> \"one\"\nlet () = println (f 2)";
     rt_error "non-exhaustive constructor case"
       "type C = | R | G | B\nlet f c = case c do | R -> 1 | G -> 2\nlet () = println (f B)";
     rt_error "refutable let pattern" "let (1, x) = (2, 3)\nlet () = println x";
@@ -134,7 +134,7 @@ let comparisons =
       "true\n";
     agree "adt ordering" "type C = | Zed | Alpha\nlet () = println (Zed < Alpha)";
     agree "adt ordering with payload" "type S = | B of Int | A of Int\nlet () = println (B 5 < A 1)";
-    ok "comparison result in if" "let () = print_string (if \"b\" > \"a\" then \"yes\" else \"no\")"
+    ok "comparison result in if" "let () = println (if \"b\" > \"a\" then \"yes\" else \"no\")"
       "yes\n";
     ok "compare via prelude Ord Int" "let () = println (compare 1 2)" "LT\n";
     ok "compare via prelude Ord String" "let () = println (compare \"b\" \"a\")" "GT\n";
@@ -155,7 +155,7 @@ let functions =
     ok "list of one-argument functions"
       "let fs = [fn x -> x + 1, fn x -> x * 2]\nlet () = println (map (fn f -> f 10) fs)" "[11, 20]\n";
     ok "builtin passed as a function value"
-      "let () = println (map int_to_str [1, 2])\nlet () = { map print_string [\"a\", \"b\"]; () }" "[1, 2]\na\nb\n";
+      "let () = println (map int_to_str [1, 2])\nlet () = { map println [\"a\", \"b\"]; () }" "[1, 2]\na\nb\n";
     ok "immediately applied lambda" "let () = println ((fn (a, b) -> a + b) (1, 2))" "3\n";
     ok "closure captures" "let make_adder n = fn x -> x + n\nlet add5 = make_adder 5\nlet () = println (add5 10)"
       "15\n";
@@ -196,24 +196,24 @@ let functions =
     ok "pipeline" "let () = println ([1, 2, 3, 4] |> map (fn x -> x * x) |> filter (fn x -> x > 4))"
       "[9, 16]\n";
     ok "let-polymorphic helper used at two types"
-      "let id x = x\nlet () = print_string (id \"s\")\nlet () = println (id 3)" "s\n3\n";
-    ok "block sequencing" "let () = { print \"a\"; print \"b\"; print_string \"c\" }" "abc\n";
+      "let id x = x\nlet () = println (id \"s\")\nlet () = println (id 3)" "s\n3\n";
+    ok "block sequencing" "let () = { print \"a\"; print \"b\"; println \"c\" }" "abc\n";
     ok "block local definitions" "let v = { let a = 3; let b = a * a; a + b }\nlet () = println v" "12\n";
     ok "block function definition" "let v = { let sq x = x * x; sq 7 }\nlet () = println v" "49\n";
     ok "nested blocks" "let v = { let a = { let b = 2; b * 3 }; a + 1 }\nlet () = println v" "7\n";
     ok "if as expression" "let abs x = if x < 0 then ~-x else x\nlet () = println (abs ~-5 + abs 5)" "10\n";
-    ok "nested if" "let sign x = if x < 0 then \"neg\" else if x == 0 then \"zero\" else \"pos\"\nlet () = { print_string (sign ~-1); print_string (sign 0); print_string (sign 9) }"
+    ok "nested if" "let sign x = if x < 0 then \"neg\" else if x == 0 then \"zero\" else \"pos\"\nlet () = { println (sign ~-1); println (sign 0); println (sign 9) }"
       "neg\nzero\npos\n";
     ok "short-circuit and" "let rec boom x = boom x\nlet () = println (false && boom 1)" "false\n";
     ok "short-circuit or" "let rec boom x = boom x\nlet () = println (true || boom 1)" "true\n";
-    ok "evaluation order of effects in let" "let a = print_string \"first\"\nlet b = print_string \"second\"" "first\nsecond\n";
+    ok "evaluation order of effects in let" "let a = println \"first\"\nlet b = println \"second\"" "first\nsecond\n";
   ]
 
 (* ------------------------------------------------------------ recursion --- *)
 
 let recursion =
   [
-    ok "tail recursion 1e6" "let rec loop n = if n == 0 then \"done\" else loop (n - 1)\nlet () = print_string (loop 1000000)"
+    ok "tail recursion 1e6" "let rec loop n = if n == 0 then \"done\" else loop (n - 1)\nlet () = println (loop 1000000)"
       "done\n";
     ok "non-tail recursion depth 10000"
       "let rec sum n = if n == 0 then 0 else n + sum (n - 1)\nlet () = println (sum 10000)" "50005000\n";
@@ -242,7 +242,7 @@ let recursion =
 
 let records =
   [
-    ok "record literal and access" "let r = {name: \"ann\", age: 30}\nlet () = { print_string r.name; println r.age }"
+    ok "record literal and access" "let r = {name: \"ann\", age: 30}\nlet () = { println r.name; println r.age }"
       "ann\n30\n";
     ok "record update one field" "let r = {x: 1, y: 2}\nlet r2 = { r with x = 10 }\nlet () = println (r2.x + r2.y)" "12\n";
     ok "record update keeps original" "let r = {x: 1, y: 2}\nlet r2 = { r with x = 10 }\nlet () = println r.x" "1\n";
@@ -262,7 +262,7 @@ let records =
     ok "record pattern binding"
       "let f r = case r do | {x: a, y: b} -> a - b\nlet () = println (f {x: 10, y: 4})" "6\n";
     ok "record pattern partial"
-      "let f r = case r do | {active: true} -> \"on\" | _ -> \"off\"\nlet () = print_string (f {active: false, id: 3})"
+      "let f r = case r do | {active: true} -> \"on\" | _ -> \"off\"\nlet () = println (f {active: false, id: 3})"
       "off\n";
     ok "record in list" "let rs = [{v: 1}, {v: 2}, {v: 3}]\nlet () = println (reduce_left (fn acc -> fn r -> acc + r.v) 0 rs)"
       "6\n";
@@ -273,12 +273,12 @@ let records =
 let adts =
   [
     ok "nullary constructors"
-      "type C = | Red | Green | Blue\nlet name c = case c do | Red -> \"r\" | Green -> \"g\" | Blue -> \"b\"\nlet () = print_string (name Green)"
+      "type C = | Red | Green | Blue\nlet name c = case c do | Red -> \"r\" | Green -> \"g\" | Blue -> \"b\"\nlet () = println (name Green)"
       "g\n";
     ok "constructor with payload"
       "type S = | Circle of Int | Rect of (Int, Int)\nlet area s = case s do | Circle r -> 3 * r * r | Rect (w, h) -> w * h\nlet () = println (area (Circle 2) + area (Rect (3, 4)))"
       "24\n";
-    ok "generic adt" "type Box<a> = | Box of a\nlet unbox b = case b do | Box x -> x\nlet () = { println (unbox (Box 3)); print_string (unbox (Box \"s\")) }"
+    ok "generic adt" "type Box<a> = | Box of a\nlet unbox b = case b do | Box x -> x\nlet () = { println (unbox (Box 3)); println (unbox (Box \"s\")) }"
       "3\ns\n";
     ok "recursive tree"
       "type rec Tree = | Leaf | Node of (Tree, Int, Tree)\nlet rec sum t = case t do | Leaf -> 0 | Node (l, v, r) -> sum l + v + sum r\nlet () = println (sum (Node (Node (Leaf, 1, Leaf), 2, Node (Leaf, 3, Leaf))))"
@@ -296,9 +296,9 @@ let adts =
       "type Either<a, b> = | Left of a | Right of b\nlet f e = case e do | Left n -> n + 1 | Right s -> str_length s\nlet () = println (f (Left 1) + f (Right \"abc\"))"
       "5\n";
     ok "constructor as function" "type W = | W of Int\nlet ws = map W [1, 2]\nlet () = println (list_length ws)" "2\n";
-    ok "option from prelude" "let safe_div a b = if b == 0 then None else Some (a / b)\nlet show_opt o = case o do | None -> \"none\" | Some v -> int_to_str v\nlet () = { print_string (show_opt (safe_div 7 2)); print_string (show_opt (safe_div 7 0)) }"
+    ok "option from prelude" "let safe_div a b = if b == 0 then None else Some (a / b)\nlet show_opt o = case o do | None -> \"none\" | Some v -> int_to_str v\nlet () = { println (show_opt (safe_div 7 2)); println (show_opt (safe_div 7 0)) }"
       "3\nnone\n";
-    ok "ordering from prelude" "let f o = case o do | LT -> \"lt\" | EQ -> \"eq\" | GT -> \"gt\"\nlet () = print_string (f (compare 3 3))"
+    ok "ordering from prelude" "let f o = case o do | LT -> \"lt\" | EQ -> \"eq\" | GT -> \"gt\"\nlet () = println (f (compare 3 3))"
       "eq\n";
     ok "adt payload is a record" "type P = | P of {x: Int}\nlet f p = case p do | P r -> r.x\nlet () = println (f (P {x: 9}))" "9\n";
     ok "adt payload is a function" "type F = | F of (Int -> Int)\nlet run f x = case f do | F g -> g x\nlet () = println (run (F (fn x -> x * 3)) 4)"
@@ -312,12 +312,12 @@ let adts =
 
 let patterns =
   [
-    ok "int literal patterns" "let f n = case n do | 0 -> \"zero\" | 1 -> \"one\" | _ -> \"many\"\nlet () = { print_string (f 0); print_string (f 1); print_string (f 7) }"
+    ok "int literal patterns" "let f n = case n do | 0 -> \"zero\" | 1 -> \"one\" | _ -> \"many\"\nlet () = { println (f 0); println (f 1); println (f 7) }"
       "zero\none\nmany\n";
-    ok "negative int scrutinee" "let f n = case n do | 0 -> \"zero\" | _ -> \"other\"\nlet () = print_string (f ~-3)" "other\n";
+    ok "negative int scrutinee" "let f n = case n do | 0 -> \"zero\" | _ -> \"other\"\nlet () = println (f ~-3)" "other\n";
     ok "string patterns" "let f s = case s do | \"a\" -> 1 | \"b\" -> 2 | _ -> 0\nlet () = println (f \"b\" + f \"z\")" "2\n";
     ok "char patterns" "let f c = case c do | 'x' -> 1 | _ -> 0\nlet () = println (f 'x' + f 'y')" "1\n";
-    ok "bool patterns" "let f b = case b do | true -> \"t\" | false -> \"f\"\nlet () = print_string (f false)" "f\n";
+    ok "bool patterns" "let f b = case b do | true -> \"t\" | false -> \"f\"\nlet () = println (f false)" "f\n";
     ok "unit pattern" "let f u = case u do | () -> 5\nlet () = println (f ())" "5\n";
     ok "first matching branch wins" "let f n = case n do | _ -> 1 | 0 -> 2\nlet () = println (f 0)" "1\n";
     ok "nested list patterns"
@@ -331,18 +331,18 @@ let patterns =
       "let f o = case o do | Some (Some x) -> x | Some None -> 1 | None -> 0\nlet () = println (f (Some (Some 7)) + f (Some None) + f None)"
       "8\n";
     ok "constructor with tuple payload pattern"
-      "type T = | P of (Int, String)\nlet f t = case t do | P (1, s) -> s | P (_, s) -> s ^ \"!\"\nlet () = { print_string (f (P (1, \"a\"))); print_string (f (P (2, \"b\"))) }"
+      "type T = | P of (Int, String)\nlet f t = case t do | P (1, s) -> s | P (_, s) -> s ^ \"!\"\nlet () = { println (f (P (1, \"a\"))); println (f (P (2, \"b\"))) }"
       "a\nb!\n";
     ok "deeply nested pattern"
       "let f x = case x do | Some ((1, a :: b :: []), c) -> a + b + c | _ -> 0\nlet () = println (f (Some ((1, [2, 3]), 4)))"
       "9\n";
-    ok "wildcard in tuple" "let f p = case p do | (_, 0) -> \"zero\" | (_, _) -> \"nonzero\"\nlet () = print_string (f (5, 0))"
+    ok "wildcard in tuple" "let f p = case p do | (_, 0) -> \"zero\" | (_, _) -> \"nonzero\"\nlet () = println (f (5, 0))"
       "zero\n";
     ok "pattern variables bind right values" "let f p = case p do | (a, (b, c)) -> a * 100 + b * 10 + c\nlet () = println (f (1, (2, 3)))"
       "123\n";
-    ok "case on function result" "let () = print_string (case list_length [1, 2] do | 2 -> \"two\" | _ -> \"?\")" "two\n";
+    ok "case on function result" "let () = println (case list_length [1, 2] do | 2 -> \"two\" | _ -> \"?\")" "two\n";
     ok "nested case needs parens"
-      "let f a b = case a do | 0 -> (case b do | 0 -> \"00\" | _ -> \"0x\") | _ -> \"x\"\nlet () = { print_string (f 0 1); print_string (f 1 0) }"
+      "let f a b = case a do | 0 -> (case b do | 0 -> \"00\" | _ -> \"0x\") | _ -> \"x\"\nlet () = { println (f 0 1); println (f 1 0) }"
       "0x\nx\n";
     ok "top-level tuple destructuring" "let (a, b) = (1, 2)\nlet () = println (a * 10 + b)" "12\n";
     ok "let-in tuple destructuring" "let () = println (let (a, b) = (3, 4) in a * b)" "12\n";
@@ -357,28 +357,27 @@ let patterns =
 
 let strings =
   [
-    ok "concat" "let () = print_string (\"foo\" ^ \"bar\")" "foobar\n";
-    ok "concat empty" "let () = print_string (\"\" ^ \"x\" ^ \"\")" "x\n";
+    ok "concat" "let () = println (\"foo\" ^ \"bar\")" "foobar\n";
+    ok "concat empty" "let () = println (\"\" ^ \"x\" ^ \"\")" "x\n";
     ok "str_length" "let () = println (str_length \"hello\")" "5\n";
     ok "str_length empty" "let () = println (str_length \"\")" "0\n";
-    ok "str_concat" "let () = print_string (str_concat \"a\" \"b\")" "ab\n";
-    ok "str_slice middle" "let () = print_string (str_slice \"hello\" 1 3)" "ell\n";
-    ok "str_slice from start" "let () = print_string (str_slice \"hello\" 0 2)" "he\n";
-    ok "str_slice past end clamps" "let () = print_string (str_slice \"hello\" 3 100)" "lo\n";
-    ok "str_slice zero length" "let () = print_string (str_slice \"hello\" 2 0)" "\n";
-    ok "str_slice start past end" "let () = print_string (str_slice \"hi\" 10 2)" "\n";
+    ok "str_slice middle" "let () = println (str_slice \"hello\" 1 3)" "ell\n";
+    ok "str_slice from start" "let () = println (str_slice \"hello\" 0 2)" "he\n";
+    ok "str_slice past end clamps" "let () = println (str_slice \"hello\" 3 100)" "lo\n";
+    ok "str_slice zero length" "let () = println (str_slice \"hello\" 2 0)" "\n";
+    ok "str_slice start past end" "let () = println (str_slice \"hi\" 10 2)" "\n";
     ok "string_to_list" "let () = println (list_length (string_to_list \"abc\"))" "3\n";
     ok "string_to_list chars" "let () = println (case string_to_list \"xy\" do | a :: b :: [] -> a == 'x' && b == 'y' | _ -> false)"
       "true\n";
     ok "string_to_list empty" "let () = println (list_length (string_to_list \"\"))" "0\n";
     ok "print without newline" "let () = { print \"a\"; print \"b\"; print \"\\n\" }" "ab\n";
     ok "newline escape in string" "let () = print \"line1\\nline2\\n\"" "line1\nline2\n";
-    ok "tab escape in string" "let () = print_string \"a\\tb\"" "a\tb\n";
-    ok "quote escape in string" "let () = print_string \"say \\\"hi\\\"\"" "say \"hi\"\n";
-    ok "backslash escape in string" "let () = print_string \"a\\\\b\"" "a\\b\n";
-    ok "unicode passthrough" "let () = print_string \"h\xc3\xa9llo\"" "h\xc3\xa9llo\n";
+    ok "tab escape in string" "let () = println \"a\\tb\"" "a\tb\n";
+    ok "quote escape in string" "let () = println \"say \\\"hi\\\"\"" "say \"hi\"\n";
+    ok "backslash escape in string" "let () = println \"a\\\\b\"" "a\\b\n";
+    ok "unicode passthrough" "let () = println \"h\xc3\xa9llo\"" "h\xc3\xa9llo\n";
     ok "str_length counts bytes" "let () = println (str_length \"\xc3\xa9\")" "2\n";
-    ok "show string" "let () = print_string (show \"abc\")" "abc\n";
+    ok "show string" "let () = println (show \"abc\")" "abc\n";
     ok "long string building" "let rec rep n = if n == 0 then \"\" else \"ab\" ^ rep (n - 1)\nlet () = println (str_length (rep 5000))"
       "10000\n";
   ]
@@ -410,7 +409,7 @@ let lists =
     ok "list_nth" "let () = println (list_nth [10, 20, 30] 2)" "30\n";
     ok "list_nth zero" "let () = println (list_nth [10, 20, 30] 0)" "10\n";
     ok "tuple_fst" "let () = println (tuple_fst (5, \"x\"))" "5\n";
-    ok "tuple_snd" "let () = print_string (tuple_snd (5, \"x\"))" "x\n";
+    ok "tuple_snd" "let () = println (tuple_snd (5, \"x\"))" "x\n";
     ok "list of tuples" "let () = println [(1, true), (2, false)]" "[(1, true), (2, false)]\n";
     ok "list of strings" "let () = println [\"a\", \"b\"]" "[a, b]\n";
     ok "list of options" "let () = println [Some 1, None]" "[Some 1, None]\n";
@@ -430,7 +429,7 @@ let documented_examples =
       {|let () = print "no newline"
 let () = println "with newline"
 let () = println (int_to_str (str_length "hello"))
-let () = println (str_concat "hello" " world")
+let () = println ("hello" ^ " world")
 let () = println (str_slice "hello" 1 3)
 let () = println (int_to_str (list_length [1, 2, 3]))
 let () = println (int_to_str (list_head [1, 2, 3]))
@@ -560,7 +559,7 @@ let () = println (describe (Some 7))
       {|let project = "Forge"
 let major = 1
 let release_ready = false
-let banner = str_concat "Language: " project
+let banner = "Language: " ^ project
 let () = println banner
 let () = println (int_to_str major)
 |}

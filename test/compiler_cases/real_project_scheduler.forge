@@ -39,6 +39,6 @@ let sprint =
     Task ("docs", 3, true),
   ]
 
-let () = print_string (int_to_str (remaining_hours sprint))
-let () = print_string (int_to_str (done_count sprint))
-let () = print_string (int_to_str (total_hours sprint))
+let () = println (int_to_str (remaining_hours sprint))
+let () = println (int_to_str (done_count sprint))
+let () = println (int_to_str (total_hours sprint))

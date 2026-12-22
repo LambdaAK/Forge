@@ -162,15 +162,13 @@ let function_types =
 
 let builtin_types =
   [
-    t_type "print_string" "print_string" "String -> Unit";
     t_type "print" "print" "String -> Unit";
     t_type "int_to_str" "int_to_str" "Int -> String";
     t_type "int_to_float" "int_to_float" "Int -> Float";
     t_type "float_to_int" "float_to_int" "Float -> Int";
     t_type "string_to_list" "string_to_list" "String -> List<Char>";
-    t_type "list_of_string" "list_of_string" "String -> List<Char>";
+    t_type "string_to_list" "string_to_list" "String -> List<Char>";
     t_type "str_length" "str_length" "String -> Int";
-    t_type "str_concat" "str_concat" "String -> String -> String";
     t_type "str_slice" "str_slice" "String -> Int -> Int -> String";
     t_type "not" "not" "Bool -> Bool";
     t_type "map" "map" "(a -> b) -> List<a> -> List<b>";
@@ -342,7 +340,7 @@ let cli_rejections =
     (fun (name, src) -> name >:: fun _ -> assert_clean_error name src (interp src))
     [
       ("cli: type error", "let x = 1 + true");
-      ("cli: unbound variable", "let () = print_string y");
+      ("cli: unbound variable", "let () = println y");
       ("cli: occurs check", "let f x = x x");
       ("cli: missing instance", "let () = println (fn x -> x)");
       ("cli: annotation mismatch", "let x : Int = \"a\"");

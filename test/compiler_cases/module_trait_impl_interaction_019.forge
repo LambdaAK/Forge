@@ -16,4 +16,4 @@ end
 
 use M
 let out <Render Int> x = render_tc x
-let () = print_string (int_to_str (out 41))
+let () = println (int_to_str (out 41))

@@ -6,4 +6,4 @@ let (<=>) a b = compare a b
 
 let () = println (1 +++ 2 ** 3)
 let () = println (3 <=> 5)
-let () = println (1 <> 2)
+let () = println (1 != 2)

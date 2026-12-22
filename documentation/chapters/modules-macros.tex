@@ -36,21 +36,15 @@ first arm whose matcher fits its arguments.
 
 \begin{itemize}
 \item In a matcher, \fc|$x:kind| captures a fragment of the given kind:
-  \texttt{expr}, \texttt{pat}, \texttt{ty} (or \texttt{type}),
-  \texttt{ident}, \texttt{literal} (or \texttt{lit}), \texttt{path},
-  \texttt{block}, \texttt{item} or \texttt{tt} (a single token tree). Other
-  tokens must appear literally.
+  \texttt{expr}, \texttt{pat}, \texttt{ty},
+  \texttt{ident}, \texttt{literal} or
+  \texttt{tt} (a single token tree). Other tokens must appear literally.
 \item \fc|$( ... )*| repeats a part zero or more times, \fc|$( ... )+| one
   or more times; a separator can come before the \fc|*| or \fc|+|:
   \fc|$($x:expr),*|.
 \item An \texttt{expr} fragment is substituted as a single expression, as if
   parenthesised: with \fc|$e * $e|, \fc|square!(1 + 2)| is \fc|9|.
 \end{itemize}
-
-The built-in macros are \fc|count_args!(...)| (the number of
-comma-separated arguments), \fc|vec!(...)| (a list), \fc|concat!(...)| (the
-concatenation of string literals) and \fc|stringify!(...)| (a textual dump of
-the argument's syntax tree).
 
 \forgeexample{macros}
 

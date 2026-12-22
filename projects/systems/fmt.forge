@@ -162,5 +162,5 @@ mod Fmt where
 
   // A horizontal rule and a section title.
   let rule = repeat_str 72 "="
-  let title s = { print_string ""; print_string rule; print_string ("  " ^ s); print_string rule }
+  let title s = { println ""; println rule; println ("  " ^ s); println rule }
 end

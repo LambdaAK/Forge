@@ -16,4 +16,4 @@ mod ListModule where
 end
 
 use ListModule
-let () = print_string (int_to_str (len empty))
+let () = println (int_to_str (len empty))

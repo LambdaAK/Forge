@@ -134,8 +134,8 @@ type func_def = {
 
 type prog = { funcs : func_def list; entry : string option }
 
-(** I/O builtins: [VoidCall ("print", \[s\])], [VoidCall ("print_string", \[s\])]. *)
-let runtime_void_symbols = [ "print"; "print_string" ]
+(** I/O builtins: [VoidCall ("print", \[s\])]. *)
+let runtime_void_symbols = [ "print" ]
 
 (** String-producing runtime (not defined in [prog.funcs]): use
     [Assign (tmp, Call ("int_to_str", \[operand\]))] or
@@ -162,6 +162,7 @@ let runtime_externs : (string * (ty list * ty)) list =
     ("ls_float_to_int", ([ F64 ], I64));
     ("ls_float_to_str", ([ F64 ], String));
     ("ls_char_to_str", ([ I64 ], String));
+    ("ls_compare_float", ([ F64; F64 ], I64));
     ("ls_ordering_of_cmp", ([ I64 ], RawPtr));
   ]
 

@@ -17,4 +17,4 @@ end
 // A function over any type with a `Describe` instance.
 let shout x = describe x ^ "!"
 
-let () = print_string (shout [true, false, true])
+let () = println (shout [true, false, true])

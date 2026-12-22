@@ -5,4 +5,4 @@ Source:
 let a = "ab"
 let b = "cd"
 let c = "ef"
-let () = print_string (a ^ b ^ c)
+let () = println (a ^ b ^ c)

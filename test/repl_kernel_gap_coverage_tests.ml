@@ -186,7 +186,7 @@ let error_surface_tests : test list =
       "let rec = 1";
       "type =";
       "impl for Int where";
-      "inter where";
+      "trait where";
       "let x = in x";
       "if true then";
       "let x y =";
@@ -259,9 +259,9 @@ let error_surface_tests : test list =
 
 let constrained_program =
   {|
-inter Tag <a> {
+trait Tag <a> where
   val tag : a -> String
-}
+end
 
 impl Tag for Int where
   tag x = int_to_str x

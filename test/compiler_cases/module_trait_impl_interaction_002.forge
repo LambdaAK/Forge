@@ -8,4 +8,4 @@ end
 
 use A
 let y = x + 1
-let () = print_string (int_to_str y)
+let () = println (int_to_str y)

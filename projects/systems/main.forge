@@ -16,7 +16,7 @@ import "paging.forge"
 use Cpu
 use Asm
 
-let say s = print_string s
+let say s = println s
 let field label value = say ("  " ^ Fmt.left 11 label ^ ": " ^ value)
 let ints xs = Fmt.join " " (map int_to_str xs)
 

@@ -73,21 +73,21 @@ let script = [
 // Run each line against the filesystem left by the previous one.
 let run_line fs line =
   {
-    print_string ("$ " ^ line);
+    println ("$ " ^ line);
     let next = case Shell.execute fs line do
-      | Ok (fs2, out) -> { map print_string out; fs2 }
-      | Err e -> { print_string (report e); fs }
+      | Ok (fs2, out) -> { map println out; fs2 }
+      | Err e -> { println (report e); fs }
     ;
-    print_string "";
+    println "";
     next
   }
 
 let final_fs = reduce_left run_line Vfs.initial script
 
 // Under the hood: the tokens and the parsed pipeline of one tricky line.
-let describe [Show a] label (x : a) = print_string ("  " ^ Str.pad_right 8 label ^ show x)
+let describe [Show a] label (x : a) = println ("  " ^ Str.pad_right 8 label ^ show x)
 let tricky = "grep -i 'two words' \"say \\\"hi\\\"\" calc.fl | wc -l >> out.txt"
-let () = print_string ("tokens of: " ^ tricky)
+let () = println ("tokens of: " ^ tricky)
 let () =
   case Lexer.tokenize tricky do
   | Ok toks ->
@@ -99,9 +99,9 @@ let () =
           describe "stages" (map (fn c -> (c.name, c.args)) line.stages);
           describe "output" line.redirect
         }
-      | Err e -> print_string (report e)
+      | Err e -> println (report e)
     }
-  | Err e -> print_string (report e)
-let () = print_string ""
+  | Err e -> println (report e)
+let () = println ""
 
-let () = print_string ("ran " ^ int_to_str (list_length script) ^ " command lines; " ^ int_to_str (list_length final_fs) ^ " files at the end")
+let () = println ("ran " ^ int_to_str (list_length script) ^ " command lines; " ^ int_to_str (list_length final_fs) ^ " files at the end")

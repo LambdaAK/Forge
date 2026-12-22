@@ -15,4 +15,4 @@ end
 let () = println (square!(3 + 4))
 let () = println (max_of!(3, 9, 2, 7))
 let () = println (list_of!(1, 2, 3))
-let () = println (count_args!(a, b, c, d))
+let () = println (list_length (list_of!(1, 2, 3, 4)))

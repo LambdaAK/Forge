@@ -2,9 +2,9 @@ Expected:
 70
 
 Source:
-inter Accumulate <a> {
+trait Accumulate <a> where
   val combine : a -> a -> a
-}
+end
 
 impl Accumulate for Int where
   combine x y = x + y
@@ -18,4 +18,4 @@ let rec repeat_add n step =
   if n <= 0 then 0
   else combine step (repeat_add (n - 1) step)
 
-let () = print_string (int_to_str (combine (fold_range 6) (repeat_add 7 7)))
+let () = println (int_to_str (combine (fold_range 6) (repeat_add 7 7)))

@@ -30,7 +30,6 @@ const KEYWORDS = new Set([
   'in',
   'type',
   'trait',
-  'inter',
   'impl',
   'for',
   'where',
@@ -52,7 +51,6 @@ const BUILTIN_NAMES = new Set([
   'int_to_float',
   'float_to_int',
   'str_length',
-  'str_concat',
   'str_slice',
   'list_length',
   'list_head',
@@ -62,11 +60,6 @@ const BUILTIN_NAMES = new Set([
   'filter',
   'reduce_left',
   'reduce_right',
-  'stringify',
-  'concat',
-  'concat_str',
-  'count_args',
-  'vec',
 ]);
 
 const MULTI_OPERATORS = ['->', '=>', '::', '==', '!=', '<=', '>=', '&&', '||'];

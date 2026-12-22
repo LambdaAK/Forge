@@ -33,6 +33,7 @@ let interpret (filename : string) =
     (List.fold_left
        (fun (dynamic_env, n) defn ->
          match Ceval.eval_defn defn dynamic_env with
+         | exception Stack_overflow -> Diag.die Diag.runtime_stack_overflow
          | Ceval.Ok bindings ->
              let env = bindings @ dynamic_env in
              ((if n mod 16 = 15 then Ceval.index_env env else env), n + 1)

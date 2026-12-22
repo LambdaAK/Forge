@@ -57,7 +57,7 @@ let flex_tyvar_names_in_method (m : mono_type) (preds : class_equations) :
 
 (** After peeling [Poly]/[Constrained], copy the method [mono] and class preds
     so every source type variable is renamed to a fresh name **for this use
-    site**. Otherwise method parameters from the [inter] (e.g. [a] in
+    site**. Otherwise method parameters from the [trait] (e.g. [a] in
     [a -> m<a>]) are shared across all applications of [return] / [>>=], and
     nested calls like [return (return 10)] wrongly force the same [a] to be both
     [Int] and [m Int]. *)

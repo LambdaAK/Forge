@@ -4,9 +4,9 @@ Expected:
 Source:
 type Option<a> = | None | Some of a
 
-inter Functor<f> {
+trait Functor<f> where
   val fmap : (a -> b) -> f<a> -> f<b>
-}
+end
 
 impl Functor for Option where
   fmap g x =
@@ -17,5 +17,5 @@ end
 
 let () =
   case fmap (fn x -> x + 1) (Some 3) do
-  | Some n -> print_string (int_to_str n)
-  | None -> print_string "no"
+  | Some n -> println (int_to_str n)
+  | None -> println "no"

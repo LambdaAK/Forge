@@ -6,6 +6,10 @@
     definition, and the instantiation of the copy being built, every node then
     has a concrete type.
 
+    A polymorphic binding that is not a function ([let xs = \[\]],
+    [let (a, b) = ...]) is evaluated once, where it is defined, like any other
+    (see {!sharing}).
+
     Output: a {!Tast.program} in which every polymorphic function (top-level or
     local) is copied once per type it is used at. A type variable that no use
     determines (the element type of an unused [\[\]], say) is [Unit]: by
@@ -225,8 +229,30 @@ type top_kind =
   | KFun of c_expr  (** a function; body is a lambda *)
   | KVal of c_expr  (** a value *)
   | KPat  (** bound by a top-level pattern (monomorphic global) *)
+  | KPoly of poly_val  (** a polymorphic value, or bound by the pattern of one *)
 
-type top = { t_name : string; t_vars : string list; t_scheme : mono_type; t_kind : top_kind; t_sol : subst }
+(** How the one value of a polymorphic binding serves uses at other types. *)
+and sharing =
+  | Shared
+      (** as it is: the type variables only stand for absent parts (the
+          elements of [\[\]], the payload of [None]), so the layout does not
+          depend on them *)
+  | Absent  (** there is no such value: the binding fails before any use *)
+  | PerType  (** it holds polymorphic functions, whose code depends on the type *)
+
+(** A binding [pat = rhs] (not a function) with polymorphic variables. *)
+and poly_val = {
+  v_pat : c_pat;
+  v_rhs : c_expr;
+  v_types : (string * mono_type) list;  (** variables of the pattern *)
+  v_names : (string * string) list;  (** their names in [v_base] *)
+  mutable v_base : bool;  (** used with its type variables set to [Unit] *)
+  mutable v_copies : (string * (string * subst)) list;
+      (** per variable and type (key): the name for the variable, and the
+          instantiation *)
+}
+
+and top = { t_name : string; t_vars : string list; t_scheme : mono_type; t_kind : top_kind; t_sol : subst }
 
 let tops : (string, top) Hashtbl.t = Hashtbl.create 256
 
@@ -238,8 +264,8 @@ let generated : (string, unit) Hashtbl.t = Hashtbl.create 256
 
 let funs : item list ref = ref []
 
-(** Copies of polymorphic values, emitted before the item that needs them. *)
-let pending_vals : item list ref = ref []
+(** Top-level names whose definition may print, directly or not. *)
+let printing : (string, unit) Hashtbl.t = Hashtbl.create 64
 
 let counter = ref 0
 
@@ -253,7 +279,7 @@ let fresh (base : string) : string =
 
 (** A local variable: its unique name in the output, or a polymorphic
     binding copied per use. *)
-type local = LMono of string | LPoly of local_poly
+type local = LMono of string | LPoly of local_poly | LVal of poly_val
 
 and local_poly = {
   lp_name : string;
@@ -269,6 +295,143 @@ let node_ty (ctx : ctx) (e : c_expr) : mono_type =
   match T.NodeTbl.find_opt T.node_types e with
   | Some t -> ty_of ctx t
   | None -> unsupported ("internal: no type for " ^ C_to_string.string_of_expr e)
+
+let is_lambda = function EFunction _ -> true | _ -> false
+
+(** {2 Polymorphic values} *)
+
+(** The type of [e] under [ctx], its undetermined variables left as they are
+    (where {!node_ty} makes them [Unit]). *)
+let raw_ty (ctx : ctx) (e : c_expr) : mono_type =
+  match T.NodeTbl.find_opt T.node_types e with
+  | Some t -> resolve ctx.theta (resolve ctx.sol t)
+  | None -> node_ty ctx e
+
+(** [t] with an alias or a recursive type's wrapper at its head removed. *)
+let rec head_form (t : mono_type) : mono_type =
+  match t with
+  | TypeName name -> head_form (CTypeApp (name, []))
+  | CTypeApp ("List", [ a ]) -> CListType a
+  | CTypeApp (name, args) -> (
+      match List.find_opt (fun (n, _, _) -> String.equal n name) !type_env with
+      | Some (_, params, def) when (not (is_sum_def name def)) && List.length params = List.length args ->
+          head_form (subst_named (List.combine params args) def)
+      | _ -> t)
+  | FixedPoint (name, b) -> (
+      match fix_args name b with Some args -> CTypeApp (name, args) | None -> CTypeApp (name, []))
+  | _ -> t
+
+let rec has_var (t : mono_type) : bool =
+  match t with
+  | TypeVar _ | TCtorApp _ -> true
+  | FunctionType (a, b) -> has_var a || has_var b
+  | VectorType ts | CTypeApp (_, ts) -> List.exists has_var ts
+  | CListType a | FixedPoint (_, a) -> has_var a
+  | RecordType fs -> List.exists (fun (_, t) -> has_var t) fs
+  | IntType | FloatType | BoolType | StringType | CharType | UnitType | TypeName _ -> false
+
+(** {!ctor_payload} without setting undetermined variables to [Unit]. *)
+let raw_payload (c : string) (t : mono_type) : mono_type option =
+  match List.assoc_opt c !static_env with
+  | None -> None
+  | Some sch -> (
+      match snd (scheme_parts sch) with
+      | FunctionType (payload, result) ->
+          let theta = Hashtbl.create 4 in
+          match_ty theta result t;
+          Some (resolve theta payload)
+      | _ -> None)
+
+let sharing_of (t : mono_type) : sharing =
+  let rec absent t =
+    match head_form t with
+    | TypeVar _ | TCtorApp _ -> true
+    | VectorType ts -> List.exists absent ts
+    | RecordType fs -> List.exists (fun (_, t) -> absent t) (T.flatten_record_fields fs)
+    | _ -> false
+  in
+  let rec has_fun seen t =
+    has_var t
+    &&
+    match head_form t with
+    | FunctionType _ -> true
+    | CListType a -> has_fun seen a
+    | VectorType ts -> List.exists (has_fun seen) ts
+    | RecordType fs -> List.exists (fun (_, t) -> has_fun seen t) fs
+    | CTypeApp (name, args) as t ->
+        List.exists (has_fun seen) args
+        || (not (List.mem name seen))
+           && List.exists
+                (fun (n, _, ctors) ->
+                  String.equal n name
+                  && List.exists
+                       (fun (c, _) ->
+                         match raw_payload c t with
+                         | Some p -> has_fun (name :: seen) p
+                         | None -> false)
+                       ctors)
+                !ctor_env
+    | _ -> false
+  in
+  if absent t then Absent else if has_fun [] t then PerType else Shared
+
+(** The variables of [p], matched against type [t], with their types. *)
+let rec pat_var_types (p : c_pat) (t : mono_type) : (string * mono_type) list =
+  match (p, head_form t) with
+  | CIdPat x, _ -> [ (x, t) ]
+  | CConsPat (a, b), CListType e | CVariantPat ("::", Some (CVectorPat [ a; b ])), CListType e ->
+      pat_var_types a e @ pat_var_types b t
+  | CVectorPat ps, VectorType ts when List.length ps = List.length ts ->
+      List.concat (List.map2 pat_var_types ps ts)
+  | CRecordPat fs, RecordType tfs ->
+      let tfs = T.flatten_record_fields tfs in
+      List.concat_map
+        (fun (f, q) ->
+          match List.assoc_opt f tfs with
+          | Some ft -> pat_var_types q ft
+          | None -> unsupported ("internal: no field " ^ f))
+        fs
+  | CVariantPat (c, Some q), t' -> (
+      match raw_payload c t' with
+      | Some pt -> pat_var_types q pt
+      | None -> unsupported ("constructor " ^ c ^ " has no payload"))
+  | _ -> (
+      match Condense.c_pat_bound_vars p with
+      | [] -> []
+      | _ -> unsupported "internal: a pattern does not have the type of its value")
+
+(** Whether evaluating [e] does nothing but build a value. *)
+let rec is_value (e : c_expr) : bool =
+  match e with
+  | EFunction _ | EInt _ | EFloat _ | EBool _ | EString _ | EChar _ | EUnit | ENil | EId _ -> true
+  | EVector es -> List.for_all is_value es
+  | ERecordLit fs -> List.for_all (fun (_, x) -> is_value x) fs
+  | EBop (CCons, a, b) -> is_value a && is_value b
+  | EApp (EId (c, _), a) -> (String.equal c nil_name || ctor_tag c <> None) && is_value a
+  | _ -> false
+
+(** Whether [e] mentions something that may print: a definition that does, or
+    a local function (which may be anything). *)
+let may_print (ctx : ctx) (e : c_expr) : bool =
+  let found = ref false in
+  let rec go bound e =
+    (match e with
+    | EId (x, _) when not (Specialize.SS.mem x bound) ->
+        if
+          match SM.find_opt x ctx.scope with
+          | Some _ -> (
+              match head_form (raw_ty ctx e) with FunctionType _ -> true | _ -> false)
+          | None -> String.equal x "print" || Hashtbl.mem printing x
+        then found := true
+    | _ -> ());
+    ignore (Specialize.map_children (fun b x -> go b x; x) bound e)
+  in
+  go Specialize.SS.empty e;
+  !found
+
+let make_poly (p : c_pat) (rhs : c_expr) (types : (string * mono_type) list)
+    (names : (string * string) list) : poly_val =
+  { v_pat = p; v_rhs = rhs; v_types = types; v_names = names; v_base = false; v_copies = [] }
 
 (** Bind [names] to fresh unique names. *)
 let bind_names (ctx : ctx) (names : string list) : ctx * string list =
@@ -326,37 +489,103 @@ let binder_ty (ctx : ctx) (node : c_expr) (p : c_pat) : mono_type option =
       | None -> None)
   | _ -> None
 
-let rec request (top : top) (occ : mono_type) : string =
+let rec request (top : top) (occ : mono_type) : expr =
+  let global n = { e = Global n; ty = occ } in
   match top.t_kind with
-  | KPat -> top.t_name
-  | KVal _ when top.t_vars = [] -> top.t_name
+  | KPat | KVal _ -> global top.t_name
+  | KPoly v -> use_poly v top.t_name occ (fun n -> Global n)
   | KFun body when top.t_vars = [] ->
       if not (Hashtbl.mem generated top.t_name) then (
         Hashtbl.replace generated top.t_name ();
         let ctx = { sol = top.t_sol; theta = Hashtbl.create 1; scope = SM.empty } in
         let e = conv ctx body in
         funs := Fun (top.t_name, e) :: !funs);
-      top.t_name
-  | KFun _ | KVal _ -> (
+      global top.t_name
+  | KFun body -> (
       let key = top.t_name ^ "|" ^ type_key occ in
       match Hashtbl.find_opt copies key with
-      | Some n -> n
+      | Some n -> global n
       | None ->
           let n = fresh top.t_name in
           Hashtbl.replace copies key n;
           let theta = Hashtbl.create 8 in
           match_ty theta (resolve top.t_sol top.t_scheme) occ;
           let ctx = { sol = top.t_sol; theta; scope = SM.empty } in
-          (match top.t_kind with
-          | KFun body ->
-              (* [conv] may add other copies to [funs]: read it afterwards. *)
-              let e = conv ctx body in
-              funs := Fun (n, e) :: !funs
-          | KVal rhs ->
-              let e = conv ~expect:occ ctx rhs in
-              pending_vals := Val ({ p = PVar n; pty = e.ty }, e) :: !pending_vals
-          | KPat -> ());
-          n)
+          (* [conv] may add other copies to [funs]: read it afterwards. *)
+          let e = conv ctx body in
+          funs := Fun (n, e) :: !funs;
+          global n)
+
+(** Variable [x] of the polymorphic binding [v], used at type [occ]. *)
+and use_poly (v : poly_val) (x : string) (occ : mono_type) (mk : string -> desc) : expr =
+  let raw = List.assoc x v.v_types in
+  let base () =
+    v.v_base <- true;
+    { e = mk (List.assoc x v.v_names); ty = occ }
+  in
+  match sharing_of raw with
+  | Shared -> base ()
+  | Absent when String.equal (type_key (norm raw)) (type_key occ) -> base ()
+  | Absent -> absurd occ
+  | PerType ->
+      let key = x ^ "|" ^ type_key occ in
+      let n =
+        match List.assoc_opt key v.v_copies with
+        | Some (n, _) -> n
+        | None ->
+            let theta = Hashtbl.create 8 in
+            match_ty theta raw occ;
+            let n = fresh x in
+            v.v_copies <- v.v_copies @ [ (key, (n, theta)) ];
+            n
+      in
+      { e = mk n; ty = occ }
+
+(** An expression of type [t] that is never evaluated: [f ()], where
+    [f () = f ()]. *)
+and absurd (t : mono_type) : expr =
+  let key = "absurd|" ^ type_key t in
+  let call n = { e = App ({ e = Global n; ty = FunctionType (UnitType, t) }, { e = Unit; ty = UnitType }); ty = t } in
+  match Hashtbl.find_opt copies key with
+  | Some n -> call n
+  | None ->
+      let n = fresh "absurd" in
+      Hashtbl.replace copies key n;
+      funs :=
+        Fun (n, { e = Lam ({ p = PUnit; pty = UnitType }, call n); ty = FunctionType (UnitType, t) }) :: !funs;
+      call n
+
+(** The bindings that evaluate [v], once all its uses are known: once, unless
+    it holds functions used at several types. Then it is evaluated for each,
+    which only printing would make visible, so that is refused. *)
+and poly_bindings (ctx : ctx) (v : poly_val) : (pat * expr) list =
+  let bind theta names =
+    let c = { ctx with theta } in
+    let e = conv ~expect:(ty_of c (raw_ty ctx v.v_rhs)) c v.v_rhs in
+    (fst (conv_pat ~names c v.v_pat e.ty), e)
+  in
+  let with_ctx_theta th =
+    let t = Hashtbl.copy ctx.theta in
+    Hashtbl.iter (Hashtbl.replace t) th;
+    t
+  in
+  let unused_value =
+    match v.v_pat with CIdPat _ | CWildcardPat -> is_value v.v_rhs | _ -> false
+  in
+  let base =
+    if v.v_base || (v.v_copies = [] && not unused_value) then [ bind ctx.theta v.v_names ] else []
+  in
+  if List.length base + List.length v.v_copies > 1 && (not (is_value v.v_rhs)) && may_print ctx v.v_rhs
+  then
+    unsupported
+      ("`" ^ String.concat "`, `" (List.map fst v.v_types)
+     ^ "` holds polymorphic functions used at several types, and computing it may print");
+  base
+  @ List.map
+      (fun (key, (n, th)) ->
+        let x = String.sub key 0 (String.index key '|') in
+        bind (with_ctx_theta th) (List.map (fun (y, _) -> (y, if String.equal x y then n else fresh y)) v.v_types))
+      v.v_copies
 
 (** [expect]: the type the context requires, used for [\[\]] (all [ENil]
     nodes are the same physical node, so the logged type of one is useless). *)
@@ -446,7 +675,7 @@ and conv ?expect (ctx : ctx) (e : c_expr) : expr =
       let t = ty () in
       let ft f = match t with RecordType tfs -> List.assoc_opt f tfs | _ -> None in
       let fs' = List.map (fun (f, x) -> (f, conv ?expect:(ft f) ctx x)) fs in
-      { e = Record (List.sort (fun (a, _) (b, _) -> compare a b) fs'); ty = t }
+      { e = Record fs'; ty = t }
   | ERecordUpdate (r, fs) ->
       let r' = conv ctx r in
       let ft f = match r'.ty with RecordType tfs -> List.assoc_opt f tfs | _ -> None in
@@ -461,6 +690,7 @@ and conv_id (ctx : ctx) (node : c_expr) (x : string) : expr =
   let occ () = node_ty ctx node in
   match SM.find_opt x ctx.scope with
   | Some (LMono u) -> { e = Var u; ty = occ () }
+  | Some (LVal v) -> use_poly v x (occ ()) (fun n -> Var n)
   | Some (LPoly lp) ->
       let t = occ () in
       let key = type_key t in
@@ -478,8 +708,7 @@ and conv_id (ctx : ctx) (node : c_expr) (x : string) : expr =
   | None -> (
       match Hashtbl.find_opt tops x with
       | Some top ->
-          let t = occ () in
-          { e = Global (request top t); ty = t }
+          request top (occ ())
       | None -> (
           match ctor_tag x with
           | Some tag -> { e = Ctor (x, tag); ty = occ () }
@@ -488,7 +717,29 @@ and conv_id (ctx : ctx) (node : c_expr) (x : string) : expr =
               else unsupported ("unbound name `" ^ x ^ "`")))
 
 and conv_let ctx node p e1 e2 =
+  let poly_types =
+    if is_lambda e1 then []
+    else
+      let types =
+        match p with
+        | CIdPat x -> (
+            match local_poly_scheme ctx node x with
+            | Some m -> [ (x, resolve ctx.theta m) ]
+            | None -> [])
+        | _ when Condense.c_pat_bound_vars p = [] -> []
+        | _ -> pat_var_types p (raw_ty ctx e1)
+      in
+      if List.exists (fun (_, t) -> has_var t) types then types else []
+  in
   match p with
+  | _ when poly_types <> [] ->
+      let names = List.map (fun (x, _) -> (x, fresh x)) poly_types in
+      let v = make_poly p e1 poly_types names in
+      let scope = List.fold_left (fun sc (x, _) -> SM.add x (LVal v) sc) ctx.scope poly_types in
+      let body = conv ~expect:(node_ty ctx node) { ctx with scope } e2 in
+      List.fold_right
+        (fun (tp, e) acc -> { e = Let (tp, e, acc); ty = acc.ty })
+        (poly_bindings ctx v) body
   | CIdPat x when local_poly_scheme ctx node x <> None ->
       let scheme = Stdlib.Option.get (local_poly_scheme ctx node x) in
       let lp = { lp_name = x; lp_scheme = scheme; lp_copies = ref [] } in
@@ -535,11 +786,12 @@ and conv_letrec ctx node bs body =
 
 (** Type pattern [p] at [ty]; its variables are bound to fresh names in the
     returned context (kept as they are with [~rename:false], for top-level
-    patterns, whose variables are globals). *)
-and conv_pat ?(rename = true) (ctx : ctx) (p : c_pat) (ty : mono_type) : pat * ctx =
+    patterns, whose variables are globals), or to those given by [~names]. *)
+and conv_pat ?(rename = true) ?(names = []) (ctx : ctx) (p : c_pat) (ty : mono_type) : pat * ctx =
   let scope = ref ctx.scope in
   let var x =
-    if rename then (
+    if List.mem_assoc x names then List.assoc x names
+    else if rename then (
       let u = fresh x in
       scope := SM.add x (LMono u) !scope;
       u)
@@ -627,8 +879,6 @@ let builtin_defns () : c_defn list =
       | e -> CDefn (CIdPat id, [], None, e, None, 0))
     Env.code_mapping
 
-let is_lambda = function EFunction _ -> true | _ -> false
-
 (** Rebuild every node, so that each occurrence is a distinct physical node
     (the node-type table is keyed by physical identity; {!Specialize} shares
     nodes). [ENil] and [EUnit] are constants and stay shared. *)
@@ -660,19 +910,18 @@ let program (defs : c_defn list) : program =
   Hashtbl.reset copies;
   Hashtbl.reset generated;
   funs := [];
-  pending_vals := [];
+  Hashtbl.reset printing;
   counter := 0;
   T.NodeTbl.reset T.node_types;
   T.NodeTbl.reset T.node_bindings;
   static_env := (nil_name, nil_scheme) :: Build_env.build_full_static_env ();
   type_env := [];
   ctor_env := [];
-  let items = ref [] in
-  let emit it =
-    items := List.rev_append (List.rev !pending_vals) !items;
-    pending_vals := [];
-    items := it :: !items
-  in
+  (* The values, last first. How a polymorphic one is evaluated depends on
+     its uses, so each is a thunk, forced when the whole program is known. *)
+  let items : (unit -> item list) list ref = ref [] in
+  let emit it = items := (fun () -> [ it ]) :: !items in
+  let vals = ref [] in
   T.type_logging := true;
   Fun.protect
     ~finally:(fun () -> T.type_logging := false)
@@ -695,7 +944,7 @@ let program (defs : c_defn list) : program =
                 | Some sch ->
                     let vars, m = scheme_parts sch in
                     (* Name the scheme's variables as in [s] (see [align]). *)
-                    let body = match kind with KFun b | KVal b -> Some b | KPat -> None in
+                    let body = match kind with KFun b | KVal b -> Some b | KPat | KPoly _ -> None in
                     let vars, m =
                       match body with
                       | Some b -> (
@@ -732,6 +981,28 @@ let program (defs : c_defn list) : program =
                       { t_name = name; t_vars = vars; t_scheme = m; t_kind = kind; t_sol = s }
                 | None -> ()
               in
+              let top_ctx s = { sol = s; theta = Hashtbl.create 1; scope = SM.empty } in
+              let emit_poly s p body types =
+                let v = make_poly p body types (List.map (fun (x, _) -> (x, x)) types) in
+                List.iter
+                  (fun (x, t) ->
+                    Hashtbl.replace tops x
+                      { t_name = x; t_vars = []; t_scheme = t; t_kind = KPoly v; t_sol = s })
+                  types;
+                items :=
+                  (fun () -> List.map (fun (p, e) -> Val (p, e)) (poly_bindings (top_ctx s) v)) :: !items
+              in
+              (match d with
+              | CDefn (p, _, _, body, _, _) | CDefnRec (p, _, _, body, _, _) ->
+                  if may_print (top_ctx (Hashtbl.create 1)) body then
+                    List.iter (fun x -> Hashtbl.replace printing x ()) (Condense.c_pat_bound_vars p)
+              | CDefnMutRec ds ->
+                  if List.exists (fun (_, _, _, b, _, _) -> may_print (top_ctx (Hashtbl.create 1)) b) ds then
+                    List.iter
+                      (fun (p, _, _, _, _, _) ->
+                        List.iter (fun x -> Hashtbl.replace printing x ()) (Condense.c_pat_bound_vars p))
+                      ds
+              | _ -> ());
               match d with
               | CDefn (CIdPat x, _, _, body, _, _) | CDefnRec (CIdPat x, _, _, body, _, _)
                 when is_lambda body ->
@@ -744,13 +1015,18 @@ let program (defs : c_defn list) : program =
                       let ctx = { sol = s; theta = Hashtbl.create 1; scope = SM.empty } in
                       let e = conv ~expect:(ty_of ctx top.t_scheme) ctx body in
                       emit (Val ({ p = PVar x; pty = e.ty }, e))
-                  | _ -> ())
+                  | Some top -> emit_poly s (CIdPat x) body [ (x, resolve s top.t_scheme) ]
+                  | None -> ())
               | CDefn (p, _, _, body, _, _) | CDefnRec (p, _, _, body, _, _) ->
                   let s = sol () in
-                  List.iter (fun x -> register x KPat s) (Condense.c_pat_bound_vars p);
-                  let ctx = { sol = s; theta = Hashtbl.create 1; scope = SM.empty } in
-                  let e = conv ctx body in
-                  emit (Val (fst (conv_pat ~rename:false ctx p e.ty), e))
+                  let ctx = top_ctx s in
+                  let vars = Condense.c_pat_bound_vars p in
+                  let types = if vars = [] then [] else pat_var_types p (raw_ty ctx body) in
+                  if List.exists (fun (_, t) -> has_var t) types then emit_poly s p body types
+                  else (
+                    List.iter (fun x -> register x KPat s) vars;
+                    let e = conv ctx body in
+                    emit (Val (fst (conv_pat ~rename:false ctx p e.ty), e)))
               | CDefnMutRec ds ->
                   let s = sol () in
                   List.iter
@@ -760,8 +1036,7 @@ let program (defs : c_defn list) : program =
                       | _ -> unsupported "mutually recursive definitions must be functions")
                     ds
               | CClassDecl _ | CTypeAlias _ | CSumType _ | CSumTypeRec _ | CSumTypeRecMutRec _ -> ()))
-        defs);
-  if !pending_vals <> [] then (
-    items := List.rev_append (List.rev !pending_vals) !items;
-    pending_vals := []);
-  List.rev !items @ List.rev !funs
+        defs;
+      (* Last first: building one may use the polymorphic values before it. *)
+      List.iter (fun item -> vals := item () @ !vals) !items);
+  !vals @ List.rev !funs

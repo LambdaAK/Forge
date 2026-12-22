@@ -1,1 +1,1 @@
-error: impl has unknown method: n
+error: error-impl.forge:4: impl of T has unknown method: n

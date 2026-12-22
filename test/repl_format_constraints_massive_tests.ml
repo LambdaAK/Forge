@@ -211,9 +211,9 @@ let prelude_option_format_tests : test list =
 
 let constrained_program =
   {|
-inter Tag <a> {
+trait Tag <a> where
   val tag : a -> String
-}
+end
 
 impl Tag for Int where
   tag x = int_to_str x

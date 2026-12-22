@@ -4,10 +4,10 @@ Expected:
 15
 
 Source:
-inter Accumulate <a> {
+trait Accumulate <a> where
   val combine : a -> a -> a
   val zero : a
-}
+end
 
 impl Accumulate for Int where
   combine x y = x + y
@@ -43,6 +43,6 @@ let total = fold_values [1,2,3,4]
 let joined = fold_values [[1,2], [3], [4,5]]
 let chained = combine total (len joined)
 
-let () = print_string (int_to_str total)
-let () = print_string (int_to_str (len joined))
-let () = print_string (int_to_str chained)
+let () = println (int_to_str total)
+let () = println (int_to_str (len joined))
+let () = println (int_to_str chained)
