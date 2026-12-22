@@ -4,7 +4,6 @@ open Cexpr
 
 let built_ins : (string * value * c_type) list =
   [
-    ("print_string", BuiltInFunction Println, Mono (StringType => UnitType));
     ("print", BuiltInFunction Print, Mono (StringType => UnitType));
     ("int_to_str", BuiltInFunction IntToString, Mono (IntType => StringType));
     ("int_to_float", BuiltInFunction IntToFloat, Mono (IntType => FloatType));
@@ -24,13 +23,7 @@ let built_ins : (string * value * c_type) list =
     ( "string_to_list",
       BuiltInFunction StringToList,
       Mono (StringType => CListType CharType) );
-    ( "list_of_string",
-      BuiltInFunction StringToList,
-      Mono (StringType => CListType CharType) );
     ("str_length", BuiltInFunction StrLength, Mono (StringType => IntType));
-    ( "str_concat",
-      BuiltInFunction StrConcat,
-      Mono (StringType => (StringType => StringType)) );
     ( "str_slice",
       BuiltInFunction StrSlice,
       Mono (StringType => (IntType => (IntType => StringType))) );
@@ -150,7 +143,6 @@ filter|}
     (">=", {|fn a -> fn b -> a >= b|});
     ("==", {|fn a -> fn b -> a == b|});
     ("!=", {|fn a -> fn b -> if a == b then false else true|});
-    ("<>", {|fn a -> fn b -> if a == b then false else true|});
     ("^", {|fn a -> fn b -> a ^ b|});
     ("&&", {|fn a -> fn b -> a && b|});
     ("||", {|fn a -> fn b -> a || b|});

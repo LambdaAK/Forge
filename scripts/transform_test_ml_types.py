@@ -70,9 +70,6 @@ def main() -> None:
                     or inner.startswith("let ")
                     or "\nlet " in inner
                     or "type " in inner
-                    or " inter " in inner
-                    or "\ninter " in inner
-                    or inner.startswith("inter ")
                     or " impl " in inner
                     or "\nimpl " in inner
                     or inner.startswith("impl ")

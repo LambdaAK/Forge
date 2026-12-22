@@ -3,9 +3,9 @@ empty
 nonempty
 
 Source:
-inter Show <a> {
+trait Show <a> where
   val show : a -> String
-}
+end
 
 impl Show for [a] where
   show xs =
@@ -14,5 +14,5 @@ impl Show for [a] where
     | _ :: _ -> "nonempty"
 end
 
-let () = print_string (show [])
-let () = print_string (show (1 :: []))
+let () = println (show [])
+let () = println (show (1 :: []))

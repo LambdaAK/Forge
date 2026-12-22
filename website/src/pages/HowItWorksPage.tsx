@@ -70,11 +70,6 @@ function HowItWorksPage() {
           with <code className="inline-code">*</code>/
           <code className="inline-code">+</code>.
         </li>
-        <li>
-          Expands built-in declarative helpers like{' '}
-          <code className="inline-code">count_args!</code> and{' '}
-          <code className="inline-code">vec!</code>.
-        </li>
       </ul>
 
       <h2>Typechecker</h2>

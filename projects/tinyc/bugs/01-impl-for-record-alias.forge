@@ -18,4 +18,4 @@ impl Show for P where
 end
 
 let p : P = { x: 1, y: 2 }
-let () = print_string (show p)
+let () = println (show p)

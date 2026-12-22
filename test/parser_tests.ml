@@ -39,7 +39,7 @@ let t_parses name src =
 let definition_forms =
   [
     t_parses "let value" "let x = 1";
-    t_parses "let unit" "let () = print_string \"hi\"";
+    t_parses "let unit" "let () = println \"hi\"";
     t_parses "let wildcard" "let _ = 1";
     t_parses "let function sugar" "let add x y = x + y";
     t_parses "let with value annotation" "let x : Int = 1";
@@ -70,7 +70,6 @@ let definition_forms =
     t_parses "trait with default" "trait Size<a> where\n  val size : a -> Int\n  val big : a -> Bool\n  let big x = size x > 10\nend";
     t_parses "trait requires" "trait Big<a> requires Eq<a> where\n  val big : a -> Bool\nend";
     t_parses "trait higher kinded" "trait Box<f<_>> where\n  val unbox : f<a> -> a\nend";
-    t_parses "inter braces" "inter Size<a> {\n  val size : a -> Int\n}";
     t_parses "impl" "trait Size<a> where\n  val size : a -> Int\nend\nimpl Size for Int where\n  size x = x\nend";
     t_parses "impl operator method" "trait Add<a> where\n  val (+++) : a -> a -> a\nend\nimpl Add for Int where\n  (+++) x y = x + y\nend";
     t_parses "impl two methods comma" "trait T<a> where\n  val f : a -> Int\n  val g : a -> Int\nend\nimpl T for Int where\n  f x = x,\n  g x = x\nend";
@@ -81,7 +80,7 @@ let definition_forms =
     t_parses "import" "import \"other.forge\"";
     t_parses "macro" "macro_rules! twice where\n  ($e:expr) => $e + $e\nend";
     t_parses "macro two arms" "macro_rules! m where\n  () => 0;\n  ($x:expr) => $x\nend";
-    t_parses "macro repetition" "macro_rules! m where\n  ($($x:expr),*) => vec!($($x),*)\nend";
+    t_parses "macro repetition" "macro_rules! m where\n  ($($x:expr),*) => [$($x),*]\nend";
     t_parses "comments everywhere" "// a\nlet /* b */ x /* c */ = // d\n  1 // e\n/* f */";
     t_parses "empty program" "";
     t_parses "only comments" "// nothing\n/* still nothing */";
@@ -261,7 +260,7 @@ let malformed_tests =
   [
     t_bad "unterminated string" "let s = \"abc";
     t_bad "unterminated block comment" "let x = 1 /* oops";
-    t_bad "nested block comment" "let x = 1 /* a /* b */ c */\nlet () = print_string \"x\"";
+    t_bad "nested block comment" "let x = 1 /* a /* b */ c */\nlet () = println \"x\"";
     t_bad "bad char literal" "let c = 'ab'";
     t_bad "empty char literal" "let c = ''";
     t_bad "integer literal overflow" "let x = 123456789012345678901234567890";
@@ -339,24 +338,24 @@ let stress_tests =
   let long_list n = "[" ^ String.concat ", " (List.init n string_of_int) ^ "]" in
   let many_defs n =
     String.concat "\n" (List.init n (fun i -> Printf.sprintf "let v%d = %d" i i))
-    ^ Printf.sprintf "\nlet () = print_string (int_to_str v%d)" (n - 1)
+    ^ Printf.sprintf "\nlet () = println (int_to_str v%d)" (n - 1)
   in
   [
     ( "sum of 2000 terms" >:: fun _ ->
-      let src = "let () = print_string (int_to_str (" ^ big_sum 2000 ^ "))" in
+      let src = "let () = println (int_to_str (" ^ big_sum 2000 ^ "))" in
       assert_runs ~expected:"2000\n" "big sum" src (interp ~timeout:20.0 src) );
     ( "200 nested parentheses" >:: fun _ ->
-      let src = "let () = print_string (int_to_str " ^ nested_parens 200 ^ ")" in
+      let src = "let () = println (int_to_str " ^ nested_parens 200 ^ ")" in
       assert_runs ~expected:"1\n" "nested parens" src (interp ~timeout:20.0 src) );
     ( "100 nested ifs" >:: fun _ ->
-      let src = "let () = print_string (int_to_str (" ^ nested_ifs 100 ^ "))" in
+      let src = "let () = println (int_to_str (" ^ nested_ifs 100 ^ "))" in
       assert_runs ~expected:"1\n" "nested ifs" src (interp ~timeout:20.0 src) );
     ( "list literal with 3000 elements" >:: fun _ ->
-      let src = "let () = print_string (int_to_str (list_length " ^ long_list 3000 ^ "))" in
+      let src = "let () = println (int_to_str (list_length " ^ long_list 3000 ^ "))" in
       assert_runs ~expected:"3000\n" "long list" src (interp ~timeout:20.0 src) );
     ( "tuple nested 18 deep" >:: fun _ ->
       let rec nest d = if d = 0 then "0" else "(" ^ nest (d - 1) ^ ", " ^ string_of_int d ^ ")" in
-      let src = "let t = " ^ nest 18 ^ "\nlet () = print_string \"ok\"" in
+      let src = "let t = " ^ nest 18 ^ "\nlet () = println \"ok\"" in
       assert_runs ~expected:"ok\n" "nested tuples" src (interp ~timeout:20.0 src) );
     ( "1000 top-level definitions" >:: fun _ ->
       let src = many_defs 1000 in

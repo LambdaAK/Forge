@@ -2,10 +2,10 @@ Expected:
 3
 
 Source:
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 
 impl Monoid for [Int] where
   mappend xs ys =
@@ -24,4 +24,4 @@ let rec len xs =
   | _ :: t -> 1 + len t
 
 let merged = combine [1,2] [3]
-let () = print_string (int_to_str (len merged))
+let () = println (int_to_str (len merged))

@@ -9,4 +9,4 @@ let name_of user = case user do | { name: "root" } -> "administrator" | { name }
 
 let () = println (moved.x, moved.y)
 let () = println (on_diagonal { x: 3, y: 3 })
-let () = print_string (name_of { name: "ada", id: 7 })
+let () = println (name_of { name: "ada", id: 7 })

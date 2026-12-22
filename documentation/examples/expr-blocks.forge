@@ -3,7 +3,7 @@
 let report total =
   {
     let average = total / 4;
-    print_string "computing...";
+    println "computing...";
     average * 2
   }
 

@@ -12,4 +12,4 @@ let () = println (map area shapes)
 
 // Records are structural; a function can accept any record with a field `name`.
 let greet person = "Hi " ^ person.name
-let () = print_string (greet { name: "Ada", born: 1815 })
+let () = println (greet { name: "Ada", born: 1815 })

@@ -6,13 +6,6 @@
   (backend bisect_ppx)))
 
 (executable
- (name old_repl)
- (modules old_repl)
- (libraries Language)
- (instrumentation
-  (backend bisect_ppx)))
-
-(executable
  (name interpreter)
  (modules interpreter)
  (libraries Language)

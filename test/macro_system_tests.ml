@@ -161,7 +161,7 @@ let b = choose!{42}
            let program =
              {|
 macro_rules! collect where
-  ($($x:expr),*) => $x
+  ($($x:expr),*) => [$($x),*]
 end
 let out = list_length (collect!(1, 2, 3, 4))
 |}
@@ -184,7 +184,7 @@ let out = sum!(inc 1, 10, inc (inc 3),)
            let program =
              {|
 macro_rules! passthrough where
-  ($($x:expr),*) => vec!($($x),*)
+  ($($x:expr),*) => [$($x),*]
 end
 let out = list_length (passthrough!(1, 2, 3, 4))
 |}
@@ -195,7 +195,7 @@ let out = list_length (passthrough!(1, 2, 3, 4))
            let program =
              {|
 macro_rules! collect1 where
-  ($($x:expr),+) => $x
+  ($($x:expr),+) => [$($x),*]
 end
 let out = collect1!()
 |}
@@ -220,7 +220,7 @@ let b = yes_no!(no)
            let program =
              {|
 macro_rules! one_tt where
-  ($x:tt) => vec!($x)
+  ($x:tt) => [$x]
 end
 let out = list_length (one_tt!((1 + 2)))
 |}
@@ -231,7 +231,7 @@ let out = list_length (one_tt!((1 + 2)))
            let program =
              {|
 macro_rules! collect_and_count where
-  ($($x:expr),*) => count_args!($($x),*)
+  ($($x:expr),*) => list_length [$($x),*]
 end
 let n0 = collect_and_count!()
 let n3 = collect_and_count!(1, 2, 3)
@@ -277,53 +277,48 @@ let out = show_ty!(Int)
            in
            let _, dynamic_env, _ = run_program_interpreter_style program in
            assert_runtime_value ~env:dynamic_env ~name:"out" ~expected:"\"ok\"" );
-         ( "macro_rules_path_fragment" >:: fun _ ->
+         ( "macro_rules_expr_fragment_accepts_qualified_name" >:: fun _ ->
            let program =
              {|
 mod M where
   let v = 42
 end
 macro_rules! use_path where
-  ($p:path) => $p
+  ($p:expr) => $p
 end
 let out = use_path!(M.v)
 |}
            in
            let _, dynamic_env, _ = run_program_interpreter_style program in
            assert_runtime_value ~env:dynamic_env ~name:"out" ~expected:"42" );
-         ( "proc_macro_count_args_builtin" >:: fun _ ->
-           let program =
-             {|
-let out = count_args!(10, 20, 30, 40)
-|}
-           in
-           let _, dynamic_env, _ = run_program_interpreter_style program in
-           assert_runtime_value ~env:dynamic_env ~name:"out" ~expected:"4" );
-         ( "proc_macro_vec_and_concat_builtins" >:: fun _ ->
-           let program =
-             {|
-let vlen = list_length(vec!(10, 20, 30))
-let s = concat!("ab", "cd", "ef")
-|}
-           in
-           let _, dynamic_env, _ = run_program_interpreter_style program in
-           assert_runtime_value ~env:dynamic_env ~name:"vlen" ~expected:"3";
-           assert_runtime_value ~env:dynamic_env ~name:"s" ~expected:"\"abcdef\"" );
-         ( "proc_macro_concat_accepts_nested_stringify_result" >:: fun _ ->
-           let program =
-             {|
-macro_rules! debug_expr where
-  ($e:expr) => concat!("DBG(", stringify!($e), ")")
-end
-let label = debug_expr!(1 + 2 * 3)
-|}
-           in
-           let _, dynamic_env, _ = run_program_interpreter_style program in
-           let got = lookup_value_exn dynamic_env "label" in
-           assert_bool "stringify/concat should produce a debug label prefix"
-             (string_contains_substring got "\"DBG(");
-           assert_bool "stringify should include expression structure"
-             (string_contains_substring got "Plus (") );
+         ( "removed_builtin_macros_are_unknown" >:: fun _ ->
+           List.iter
+             (fun name ->
+               assert_failure_contains
+                 ~expected_substring:("unknown macro " ^ name ^ "!")
+                 ~f:(fun () ->
+                   ignore
+                     (run_program_interpreter_style
+                        ("let out = " ^ name ^ "!(1, 2)"))))
+             [ "count_args"; "vec"; "stringify"; "concat"; "concat_str" ] );
+         ( "removed_fragment_kinds_are_rejected" >:: fun _ ->
+           List.iter
+             (fun kind ->
+               assert_failure_contains
+                 ~expected_substring:"unknown macro fragment kind"
+                 ~f:(fun () ->
+                   ignore
+                     (run_program_interpreter_style
+                        ("macro_rules! m where\n  ($x:" ^ kind
+                       ^ ") => 1\nend\nlet out = m!(1)"))))
+             [ "item"; "path"; "block"; "lit" ] );
+         ( "repeated_capture_outside_repetition_is_rejected" >:: fun _ ->
+           assert_failure_contains
+             ~expected_substring:"$x captures a repetition"
+             ~f:(fun () ->
+               ignore
+                 (run_program_interpreter_style
+                    "macro_rules! m where\n  ($($x:expr),*) => $x\nend\nlet out = m!(1, 2)")) );
          ( "macro_rules_unknown_macro_reports_error" >:: fun _ ->
            let program =
              {|

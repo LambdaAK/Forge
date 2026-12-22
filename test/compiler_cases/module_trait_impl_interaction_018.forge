@@ -22,4 +22,4 @@ mod M where
   let out = showeq 4 4
 end
 
-let () = print_string M.out
+let () = println M.out

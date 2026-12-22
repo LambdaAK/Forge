@@ -16,6 +16,6 @@ let classify p =
   | (_, 0) -> "on the x axis"
   | _ -> "elsewhere"
 
-let () = print_string (describe (-3))
+let () = println (describe (-3))
 let () = println (first_two [7, 8, 9])
-let () = print_string (classify (0, 5))
+let () = println (classify (0, 5))

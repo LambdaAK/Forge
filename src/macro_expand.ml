@@ -86,29 +86,11 @@ let parse_all (p : Lex.token_type list -> ('a * Lex.token_type list) option)
 let parse_expr_all (tokens : Lex.token_type list) : expr option =
   parse_all Parser.ExprParser.expr_parser tokens
 
-let parse_path_all (tokens : Lex.token_type list) : string list option =
-  parse_all Parser.ParserUtils.qualified_id_segments_parser tokens
-
 let parse_type_all (tokens : Lex.token_type list) : compound_type option =
   parse_all Parser.CompoundTypeParser.compound_type_parser tokens
 
 let parse_pat_all (tokens : Lex.token_type list) : pat option =
   parse_all Parser.PatParser.pat_parser tokens
-
-let parse_item_all (tokens : Lex.token_type list) : defn option =
-  parse_all Parser.DefnParser.defn_parser tokens
-
-let expr_from_factor (f : factor) : expr =
-  ConsExpr
-    (DisjunctionUnderCons
-       (ConjunctionUnderDisjunction
-          (RelationUnderConjunction
-             (ArithmeticUnderRelExpr
-                (Term (Factor (FactorUnderApplication f)))))))
-
-let int_expr (i : int) : expr = expr_from_factor (Integer i)
-let string_expr (s : string) : expr = expr_from_factor (String s)
-let list_expr (xs : expr list) : expr = expr_from_factor (ListSugar xs)
 
 let rec expr_as_atomic_factor (e : expr) : factor option =
   match e with
@@ -125,11 +107,6 @@ and factor_as_atomic_factor (f : factor) : factor option =
   | ParenFactor e -> expr_as_atomic_factor e
   | _ -> Some f
 
-let expr_as_string_literal (e : expr) : string option =
-  match expr_as_atomic_factor e with
-  | Some (String s) -> Some s
-  | _ -> None
-
 let expr_is_literal (e : expr) : bool =
   match expr_as_atomic_factor e with
   | Some (Boolean _ | String _ | Unit | Integer _ | Char _ | FloatFactor _) ->
@@ -140,13 +117,10 @@ let macro_kind_of_name (s : string) : macro_fragment_kind option =
   match s with
   | "expr" -> Some MacroExpr
   | "pat" -> Some MacroPat
-  | "ty" | "type" -> Some MacroType
+  | "ty" -> Some MacroType
   | "ident" -> Some MacroIdent
-  | "item" -> Some MacroItem
   | "tt" -> Some MacroTT
-  | "literal" | "lit" -> Some MacroLiteral
-  | "path" -> Some MacroPath
-  | "block" -> Some MacroBlock
+  | "literal" -> Some MacroLiteral
   | _ -> None
 
 let macro_kind_of_name_exn (macro_name : string) (kind_name : string) :
@@ -190,6 +164,17 @@ let rec parse_matcher_seq (macro_name : string) (tts : macro_tt list) : matcher_
     :: MacroTTToken Lex.Colon :: MacroTTToken (Lex.Id kind_name) :: rest ->
       MatcherCapture (name, macro_kind_of_name_exn macro_name kind_name)
       :: parse_matcher_seq macro_name rest
+  | MacroTTToken Lex.Dollar :: MacroTTToken (Lex.Id name) :: rest ->
+      (* A kind that is a keyword ([$x:type]), or none. *)
+      let kind =
+        match rest with
+        | MacroTTToken Lex.Colon :: MacroTTToken tok :: _ ->
+            "`" ^ Lex.source_of_token_type tok ^ "` is not a kind of macro parameter"
+        | _ -> "macro parameter $" ^ name ^ " has no kind"
+      in
+      failwith
+        ("forge: " ^ kind ^ " in macro_rules! " ^ macro_name ^ ": write $" ^ name
+       ^ ":expr, :pat, :ty, :ident, :literal or :tt")
   | MacroTTGroup (delim, inner) :: rest ->
       MatcherGroup (delim, parse_matcher_seq macro_name inner)
       :: parse_matcher_seq macro_name rest
@@ -272,13 +257,9 @@ let fragment_matches (kind : macro_fragment_kind) (captured : macro_tt list) :
       match parse_expr_all tokens with
       | Some e -> expr_is_literal e
       | None -> false)
-  | MacroPath -> parse_path_all tokens <> None
   | MacroType -> parse_type_all tokens <> None
   | MacroPat -> parse_pat_all tokens <> None
   | MacroExpr -> parse_expr_all tokens <> None
-  | MacroItem -> parse_item_all tokens <> None
-  | MacroBlock -> (
-      match parse_expr_all tokens with Some (Block _) -> true | _ -> false)
 
 let rec capture_equal (a : macro_capture) (b : macro_capture) : bool =
   match (a, b) with
@@ -463,23 +444,6 @@ let rec relaxed_capture_at_path (cap : macro_capture) (path : int list) :
           | None -> None)
       | CaptureOne _ -> relaxed_capture_at_path cap rest)
 
-let join_tt_segments_with_commas (segments : macro_tt list list) : macro_tt list =
-  let rec go acc = function
-    | [] -> List.rev acc
-    | [ seg ] -> List.rev_append acc seg
-    | seg :: rest -> go (MacroTTToken Lex.Comma :: List.rev_append seg acc) rest
-  in
-  go [] segments
-
-let rec capture_to_list_elem_tts (cap : macro_capture) : macro_tt list =
-  match cap with
-  | CaptureOne tts -> tts
-  | CaptureMany caps ->
-      [
-        MacroTTGroup
-          (MacroBracket, join_tt_segments_with_commas (List.map capture_to_list_elem_tts caps));
-      ]
-
 let capture_tokens_for_var (env : capture_env) (path : int list) (name : string) :
     macro_tt list =
   match List.assoc_opt name env with
@@ -488,17 +452,9 @@ let capture_tokens_for_var (env : capture_env) (path : int list) (name : string)
       match relaxed_capture_at_path cap path with
       | Some (CaptureOne tts) -> tts
       | Some (CaptureMany _) ->
-          (* Backward-compatible extension: using a repeated capture outside a
-             transcriber repetition yields a list literal. *)
-          (match relaxed_capture_at_path cap path with
-          | Some (CaptureMany caps) ->
-              [
-                MacroTTGroup
-                  ( MacroBracket,
-                    join_tt_segments_with_commas
-                      (List.map capture_to_list_elem_tts caps) );
-              ]
-          | _ -> [])
+          failwith
+            ("forge: macro variable $" ^ name
+           ^ " captures a repetition: use it inside $( ... )")
       | None ->
           failwith
             ("forge: macro variable $"
@@ -585,24 +541,6 @@ let select_macro_arm (macro_name : string) (arms : compiled_macro_arm list)
   in
   try_arms arms
 
-let split_macro_args (args : macro_tt list) : macro_tt list list =
-  if args = [] then []
-  else
-    let rec go curr_rev acc = function
-      | [] ->
-          let current = List.rev curr_rev in
-          List.rev (current :: acc)
-      | MacroTTToken Lex.Comma :: rest ->
-          let current = List.rev curr_rev in
-          go [] (current :: acc) rest
-      | tt :: rest -> go (tt :: curr_rev) acc rest
-    in
-    let raw = go [] [] args in
-    match List.rev raw with
-    | [] -> []
-    | [] :: rest_rev -> List.rev rest_rev
-    | _ -> raw
-
 let parse_expr_from_macro_tts (tts : macro_tt list) : expr =
   let tokens = flatten_macro_tts tts in
   match Parser.ExprParser.expr_parser tokens with
@@ -616,39 +554,13 @@ let parse_expr_from_macro_tts (tts : macro_tt list) : expr =
         ("forge: macro expansion did not produce a valid expression: "
         ^ tokens_to_debug_string tokens)
 
-let parse_macro_args_as_exprs (args : macro_tt list) : expr list =
-  split_macro_args args |> List.map parse_expr_from_macro_tts
-
-let expand_proc_macro (name : string) (args : macro_tt list)
-    (expanded_arg_exprs : expr list Lazy.t) : expr option =
-  match name with
-  | "count_args" -> Some (int_expr (List.length (split_macro_args args)))
-  | "vec" -> Some (list_expr (Lazy.force expanded_arg_exprs))
-  | "stringify" ->
-      Some
-        (string_expr
-           (String.concat ", "
-              (Lazy.force expanded_arg_exprs
-              |> List.map Tostring.string_of_expr)))
-  | "concat_str" | "concat" ->
-      let parts =
-        Lazy.force expanded_arg_exprs
-        |> List.map expr_as_string_literal
-      in
-      if List.for_all (function Some _ -> true | None -> false) parts then
-        Some
-          (string_expr
-             (parts |> List.filter_map (fun x -> x) |> String.concat ""))
-      else
-        failwith "forge: concat!/concat_str! expects only string literal arguments"
-  | _ -> None
-
 let collect_declared_macros (defns : defn list) : (string, macro_def) Hashtbl.t =
   let tbl = Hashtbl.create 128 in
   let rec go (path : string list) (defs : defn list) : unit =
     List.iter
       (function
-        | MacroDef (name, arms) ->
+        | MacroDef (name, arms) as d ->
+            Loc.enter d;
             let compiled_arms = List.map (validate_macro_arm name) arms in
             let key = scoped_key path name in
             if Hashtbl.mem tbl key then
@@ -816,15 +728,7 @@ and expand_macro_call (tbl : (string, macro_def) Hashtbl.t) (path : string list)
          max_macro_expansion_depth name)
   else
     match resolve_macro_from_scope tbl path name with
-    | None -> (
-        let expanded_arg_exprs =
-          lazy
-            (parse_macro_args_as_exprs args
-            |> List.map (expand_expr tbl path (depth + 1)))
-        in
-        match expand_proc_macro name args expanded_arg_exprs with
-        | Some e -> expand_expr tbl path (depth + 1) e
-        | None -> failwith ("forge: unknown macro " ^ name ^ "!"))
+    | None -> failwith ("forge: unknown macro " ^ name ^ "!")
     | Some { arms } -> (
         match select_macro_arm name arms args with
         | None ->
@@ -913,11 +817,14 @@ let rec expand_top_defns (tbl : (string, macro_def) Hashtbl.t)
     (path : string list) (defns : defn list) : defn list =
   let rec go acc = function
     | [] -> List.rev acc
-    | ModDef (name, nested) :: rest ->
-        let nested_defs = expand_top_defns tbl (path @ [ name ]) nested in
-        go (ModDef (name, nested_defs) :: acc) rest
+    | (ModDef (name, nested) as d) :: rest ->
+        let d' = ModDef (name, expand_top_defns tbl (path @ [ name ]) nested) in
+        Loc.copy d d';
+        go (d' :: acc) rest
     | d :: rest ->
+        Loc.enter d;
         let defs = expand_top_defn_non_mod tbl path d in
+        List.iter (Loc.copy d) defs;
         go (List.rev_append defs acc) rest
   in
   go [] defns

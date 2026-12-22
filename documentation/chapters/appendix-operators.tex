@@ -23,7 +23,7 @@ function, and \fc|(+) 1| adds one.
 \midrule
 \tc{a && b} & right & \tc{Bool -> Bool -> Bool} & and; \tc{b} is evaluated only if \tc{a} is true \\
 \midrule
-\tc{==}, \tc{!=}, \tc{<>} & left & \tc{a -> a -> Bool} & structural equality, inequality \\
+\tc{==}, \tc{!=} & left & \tc{a -> a -> Bool} & structural equality, inequality \\
 \tc{<}, \tc{<=}, \tc{>}, \tc{>=} & left & \tc{a -> a -> Bool} & structural order \\
 \tc{>>=} & left & \tc{Monad f => f<a> -> (a -> f<b>) -> f<b>} & monadic bind (prelude) \\
 \tc{<|>} & left & \tc{Alternative f => f<a> -> f<a> -> f<a>} & first success (prelude) \\

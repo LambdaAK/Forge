@@ -193,6 +193,56 @@ let pat_annots : (string * compound_type) list ref = ref []
 
 let annot_counter = ref 0
 
+let rec c_pat_bound_vars : c_pat -> string list = function
+  | CIdPat x -> [ x ]
+  | CUnitPat | CWildcardPat | CNilPat | CIntPat _ | CBoolPat _
+  | CStringPat _ | CCharPat _ -> []
+  | CConsPat (a, b) -> c_pat_bound_vars a @ c_pat_bound_vars b
+  | CVectorPat ps -> List.concat_map c_pat_bound_vars ps
+  | CRecordPat fs -> List.concat_map (fun (_, p) -> c_pat_bound_vars p) fs
+  | CVariantPat (_, None) -> []
+  | CVariantPat (_, Some p) -> c_pat_bound_vars p
+
+(** Whether [x] occurs free in [e]. *)
+let rec mentions_free (x : string) (e : c_expr) : bool =
+  let go = mentions_free x in
+  let binds p = List.mem x (c_pat_bound_vars p) in
+  let under p e = (not (binds p)) && go e in
+  match e with
+  | EId (s, _) -> String.equal s x
+  | EApp (a, b) | EBop (_, a, b) | EListEnumeration (a, b) -> go a || go b
+  | EFunction (p, _, b) -> under p b
+  | EBind (p, _, e1, e2, _) -> go e1 || under p e2
+  | EBindRec (p, _, e1, e2, _) -> under p e1 || under p e2
+  | EBindMutRec (bs, body) ->
+      (not (List.exists (fun (p, _, _, _, _) -> binds p) bs))
+      && (List.exists (fun (_, _, e1, _, _) -> go e1) bs || go body)
+  | EBlock parts -> (
+      match parts with
+      | [] -> false
+      | Expr e :: rest -> go e || go (EBlock rest)
+      | Defn d :: rest -> (
+          match d with
+          | CDefn (p, _, _, b, _, _) -> go b || under p (EBlock rest)
+          | CDefnRec (p, _, _, b, _, _) -> under p b || under p (EBlock rest)
+          | CDefnMutRec ds ->
+              (not (List.exists (fun (p, _, _, _, _, _) -> binds p) ds))
+              && (List.exists (fun (_, _, _, b, _, _) -> go b) ds || go (EBlock rest))
+          | _ -> go (EBlock rest)))
+  | ETernary (a, b, c) -> go a || go b || go c
+  | ESwitch (s, brs) -> go s || List.exists (fun (p, b) -> under p b) brs
+  | EVector es -> List.exists go es
+  | EListComprehension (body, gens) ->
+      let rec gen = function
+        | [] -> go body
+        | (p, src) :: rest -> go src || ((not (binds p)) && gen rest)
+      in
+      gen gens
+  | ERecordLit fs -> List.exists (fun (_, e) -> go e) fs
+  | ERecordUpdate (r, fs) -> go r || List.exists (fun (_, e) -> go e) fs
+  | EFieldAccess (r, _) -> go r
+  | EBool _ | EString _ | EUnit | EInt _ | EChar _ | EFloat _ | ENil -> false
+
 let rec condense_pat : pat -> c_pat = function
   | SubPat sub_pat -> condense_sub_pat sub_pat
   | ConsPat (sub_pat, pat) ->
@@ -330,6 +380,7 @@ let rec condense_defn : defn -> c_defn = function
         | Some t -> Some (condense_type t)
       in
       let c, d = condense_params_body num_explicit_params body_expression return_type in
+      check_rec_binding [ a ] a c;
       CDefnRec (a, constraints, b, c, d, num_explicit_params)
   | DefnMutRec defns ->
       let condensed_defns =
@@ -353,6 +404,8 @@ let rec condense_defn : defn -> c_defn = function
             (p, constraints, t, body, rt, num_explicit_params))
           defns
       in
+      let names = List.map (fun (p, _, _, _, _, _) -> p) condensed_defns in
+      List.iter (fun (p, _, _, body, _, _) -> check_rec_binding names p body) condensed_defns;
       CDefnMutRec condensed_defns
   | TypeDef (name, type_params, ct) ->
       pop_named "type_decl" name;
@@ -467,6 +520,22 @@ and condense_params_body (n : int) (body : expr) (rt : compound_type option) : c
         let t = condense_type_opt rt in
         (condense_expr body, t)
 
+(** A recursive binding is made by closing a function over itself: any other
+    value would be needed to compute itself. ([let rec x = 5], which does not
+    use [x], is just a [let].) [group]: the names defined together. *)
+and check_rec_binding (group : c_pat list) (p : c_pat) (body : c_expr) : unit =
+  let names = List.concat_map c_pat_bound_vars group in
+  match body with
+  | EFunction _ -> ()
+  | _ when List.exists (fun x -> mentions_free x body) names ->
+      failwith
+        (match p with
+        | CIdPat x ->
+            "`let rec " ^ x ^ "` uses its own value but is not a function (as in `let rec " ^ x
+            ^ " n = ...`)"
+        | _ -> "a `let rec` that uses its own value must define a function")
+  | _ -> ()
+
 (* [p], condensed, and the checks of the annotations inside it. *)
 and condense_annotated_pat (p : pat) : c_pat * (c_expr -> c_expr) =
   let saved = !pat_annots in
@@ -504,7 +573,11 @@ and condense_expr : expr -> c_expr = function
       let t = condense_type_opt cto in
       let rt = condense_type_opt return_type in
       let a = condense_expr e1 in
-      EBindRec (p, t, a, condense_expr e2, rt)
+      check_rec_binding [ p ] p a;
+      let body = condense_expr e2 in
+      (match a with
+      | EFunction _ -> EBindRec (p, t, a, body, rt)
+      | _ -> EBind (p, t, a, body, rt))
   | BindMutRec (bindings, body) ->
       let condensed_bindings =
         List.map
@@ -512,9 +585,12 @@ and condense_expr : expr -> c_expr = function
             let p = condense_pat pat in
             let t = condense_type_opt cto in
             let rt = condense_type_opt return_type in
-            (p, t, condense_expr e1, rt, num_explicit_params))
+            let a = condense_expr e1 in
+            (p, t, a, rt, num_explicit_params))
           bindings
       in
+      let names = List.map (fun (p, _, _, _, _) -> p) condensed_bindings in
+      List.iter (fun (p, _, a, _, _) -> check_rec_binding names p a) condensed_bindings;
       EBindMutRec (condensed_bindings, condense_expr body)
   | Switch (e, branches) ->
       let scrutinee = condense_expr e in
@@ -712,16 +788,6 @@ and cons_from_list : c_expr list -> c_expr = function
   | e :: es -> EBop (CCons, e, cons_from_list es)
 
 (** Replace free [EId] keys in [sub] (mapping to arbitrary expressions). *)
-let rec c_pat_bound_vars : c_pat -> string list = function
-  | CIdPat x -> [ x ]
-  | CUnitPat | CWildcardPat | CNilPat | CIntPat _ | CBoolPat _
-  | CStringPat _ | CCharPat _ -> []
-  | CConsPat (a, b) -> c_pat_bound_vars a @ c_pat_bound_vars b
-  | CVectorPat ps -> List.concat_map c_pat_bound_vars ps
-  | CRecordPat fs -> List.concat_map (fun (_, p) -> c_pat_bound_vars p) fs
-  | CVariantPat (_, None) -> []
-  | CVariantPat (_, Some p) -> c_pat_bound_vars p
-
 let rec subst_c_expr (sub : (string * c_expr) list) (e : c_expr) : c_expr =
   let s = subst_c_expr sub in
   let remove_captured p =
@@ -923,11 +989,13 @@ let rec expand_aliases (m : mono_type) : mono_type =
   | TCtorApp (w, args) -> TCtorApp (w, List.map e args)
   | _ -> m
 
-(** Expand [inter] / [impl] into [CClassDecl] plus dictionary [let]s.
-    Definitions must appear in order: each [impl] references an [inter] defined
-    earlier in the same file. *)
+(** Expand [trait] / [impl] into [CClassDecl] plus dictionary [let]s.
+    Definitions must appear in order: each [impl] references a [trait] defined
+    earlier in the same file. With [~unique_types:true] (a program, not a REPL
+    session), declaring a type twice is an error, though a type of the prelude
+    may be replaced. *)
 let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
-    (defns : defn list) : c_defn list =
+    ?(unique_types = false) (defns : defn list) : c_defn list =
   type_aliases := [];
   let defns = expand_program defns in
   user_region_byte_lo :=
@@ -959,23 +1027,69 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
           seen group
     | _ -> seen
   in
+  let user_types : (string, unit) Hashtbl.t = Hashtbl.create 16 in
+  let check_type_names (d : defn) : unit =
+    let in_prelude =
+      match user_id_byte_min_after_prelude with
+      | Some (n, _) -> !defn_idx < n
+      | None -> false
+    in
+    let declare name =
+      if unique_types && not in_prelude then
+        if Hashtbl.mem user_types name then failwith ("type " ^ name ^ " is already defined")
+        else Hashtbl.replace user_types name ()
+    in
+    let sum (name, _, ctors) =
+      declare name;
+      ignore
+        (List.fold_left
+           (fun seen (c, _) ->
+             if List.mem c seen then
+               failwith ("constructor " ^ c ^ " appears twice in type " ^ name);
+             c :: seen)
+           [] ctors)
+    in
+    match d with
+    | TypeDef (name, _, _) -> declare name
+    | SumTypeDef (n, p, c) | SumTypeDefRec (n, p, c) -> sum (n, p, c)
+    | SumTypeDefMutRec group -> List.iter sum group
+    | _ -> ()
+  in
+  (* Give the definitions added to [acc] since the last call the position of
+     the source definition they come from, and move on to the next. *)
+  let located = ref [] in
+  let next_defn (acc : c_defn list) (rest : defn list) : unit =
+    let rec go l =
+      if l != !located then
+        match l with
+        | d :: tl ->
+            Loc.record_c d !Loc.current;
+            go tl
+        | [] -> ()
+    in
+    go acc;
+    located := acc;
+    match rest with d :: _ -> Loc.enter d | [] -> Loc.current := None
+  in
   let rec walk (classes : (string * class_entry) list)
       (seen_ctors : (string * int) list) (seen_instances : string list)
-      (acc : c_defn list) = function
+      (acc : c_defn list) (defns : defn list) =
+    next_defn acc defns;
+    match defns with
     | [] -> List.rev acc
     | ClassDef (name, param_specs, requires, items) :: rest ->
         before_top_level_defn ();
         let params = List.map fst param_specs in
         if params = [] then
-          failwith "forge: inter/trait needs a type parameter list <a> (MVP)";
+          failwith "forge: trait needs a type parameter list <a> (MVP)";
         let params_uniq = List.sort_uniq String.compare params in
         if List.length params_uniq <> List.length params then
-          failwith "forge: duplicate type parameter in inter/trait";
+          failwith "forge: duplicate type parameter in trait";
         if List.exists (fun (n, _) -> String.equal n name) classes then
-          failwith ("forge: duplicate inter/trait: " ^ name);
+          failwith ("forge: duplicate trait: " ^ name);
         if List.length params <> 1 then
           failwith
-            "forge: exactly one inter/trait type parameter is supported in \
+            "forge: exactly one trait type parameter is supported in \
              this MVP";
         let our_param = List.hd params in
         List.iter (verify_requires_head our_param) requires;
@@ -1075,8 +1189,8 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
         match List.assoc_opt cls classes with
         | None ->
             failwith
-              ("forge: impl for unknown inter '" ^ cls
-             ^ "' - declare [inter] above this [impl]")
+              ("forge: impl for unknown trait '" ^ cls
+             ^ "' - declare the trait above this impl")
         | Some entry -> (
             match entry.params with
             | [ p ] ->
@@ -1104,7 +1218,7 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
                 let impl_names = List.map fst impls in
                 let impl_uniq = List.sort_uniq String.compare impl_names in
                 if List.length impl_uniq <> List.length impl_names then
-                  failwith "forge: duplicate method in impl";
+                  failwith ("forge: duplicate method in impl of " ^ cls);
                 List.iter
                   (fun (m, _) ->
                     match
@@ -1113,7 +1227,7 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
                         entry.impl_spec
                     with
                     | None ->
-                        failwith ("forge: impl has unknown method: " ^ m)
+                        failwith ("forge: impl of " ^ cls ^ " has unknown method: " ^ m)
                     | Some (_, _, d, _) when not (String.equal d cls) ->
                         failwith
                           ("forge: method '" ^ m ^ "' belongs to trait '" ^ d
@@ -1130,7 +1244,7 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
                         | Some _ -> true
                       in
                       if (not has_impl) && not has_def then
-                        failwith ("forge: impl missing method: " ^ m))
+                        failwith ("forge: impl of " ^ cls ^ " is missing method: " ^ m))
                   entry.impl_spec;
                 let dispatch_classes = [ cls ]
                 in
@@ -1269,7 +1383,7 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
                 walk classes seen_ctors new_seen
                   (List.rev_append new_cdefns acc)
                   rest
-            | _ -> failwith "forge: internal inter arity"))
+            | _ -> failwith "forge: internal trait arity"))
     | (SumTypeDefRec ("List", _, ctors) as d) :: rest
       when List.exists (fun (n, _) -> n = "[]") ctors
            && List.exists (fun (n, _) -> n = "(::)") ctors ->
@@ -1282,6 +1396,7 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
         walk classes seen_ctors seen_instances acc rest
     | d :: rest ->
         before_top_level_defn ();
+        check_type_names d;
         let seen_ctors' = record_ctor_arities seen_ctors d in
         let c = condense_defn d in
         (match c with

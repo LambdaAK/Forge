@@ -14,4 +14,4 @@ mod M where
   let show_num <Render Int> x = render x
 end
 
-let () = print_string (M.show_num 42)
+let () = println (M.show_num 42)

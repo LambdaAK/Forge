@@ -9,7 +9,7 @@ let project = "Forge"
 let major = 1
 let release_ready = false
 
-let banner = str_concat "Language: " project
+let banner = "Language: " ^ project
 let () = println banner
 let () = println (int_to_str major)`;
 
@@ -65,7 +65,7 @@ const macroSnippet = `macro_rules! choose where
 end
 
 macro_rules! collect_and_count where
-  ($($x:expr),*) => count_args!($($x),*)
+  ($($x:expr),*) => list_length [$($x),*]
 end
 
 let a = choose!()
@@ -206,12 +206,6 @@ function LanguageFeaturesPage() {
             </tr>
             <tr>
               <td>
-                <code className="inline-code">item</code>
-              </td>
-              <td>Top-level item fragment</td>
-            </tr>
-            <tr>
-              <td>
                 <code className="inline-code">tt</code>
               </td>
               <td>Single token tree</td>
@@ -222,38 +216,9 @@ function LanguageFeaturesPage() {
               </td>
               <td>Literal token</td>
             </tr>
-            <tr>
-              <td>
-                <code className="inline-code">path</code>
-              </td>
-              <td>Qualified path</td>
-            </tr>
-            <tr>
-              <td>
-                <code className="inline-code">block</code>
-              </td>
-              <td>Block expression group</td>
-            </tr>
           </tbody>
         </table>
       </div>
-
-      <h2>Built-in Macros</h2>
-      <ul>
-        <li>
-          <code className="inline-code">count_args!(...)</code>
-        </li>
-        <li>
-          <code className="inline-code">vec!(...)</code>
-        </li>
-        <li>
-          <code className="inline-code">stringify!(...)</code>
-        </li>
-        <li>
-          <code className="inline-code">concat!(...)</code> and{' '}
-          <code className="inline-code">concat_str!(...)</code>
-        </li>
-      </ul>
 
       <div className="callout">
         <strong>Next step:</strong> for end-to-end setup and commands, continue

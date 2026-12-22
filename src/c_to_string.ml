@@ -260,7 +260,7 @@ let rec string_of_expr : c_expr -> string = function
         | CMod -> "%"
         | CConcat -> "^"
         | CEQ -> "="
-        | CNE -> "<>"
+        | CNE -> "!="
         | CLT -> "<"
         | CGT -> ">"
         | CLE -> "<="
@@ -354,7 +354,7 @@ and string_of_defn : c_defn -> string = function
             Printf.sprintf "val %s : %s  [@%s]" m (string_of_mono_type t) d)
           methods
       in
-      "inter " ^ name ^ args_str ^ " {\n  "
+      "trait " ^ name ^ args_str ^ " {\n  "
       ^ String.concat "\n  " meth_strs
       ^ "\n}"
   | CTypeAlias (name, args, body) ->

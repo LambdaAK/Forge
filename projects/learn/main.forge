@@ -16,19 +16,19 @@ use Fmt
 
 // A table row: cells padded on the left to their widths.
 macro_rules! row where
-  ($($w:expr => $cell:expr),*) => print_string (join "" [$(right $w $cell),*])
+  ($($w:expr => $cell:expr),*) => println (join "" [$(right $w $cell),*])
 end
 
 // A section heading, underlined.
 macro_rules! section where
   ($title:expr) => {
-    print_string "";
-    print_string $title;
-    print_string (repeat (str_length $title) "=")
+    println "";
+    println $title;
+    println (repeat (str_length $title) "=")
   }
 end
 
-let say s = print_string s
+let say s = println s
 let item label value = say ("  " ^ left 34 label ^ value)
 let point (p : List<Float>) = "(" ^ join ", " (map (fixed 3) p) ^ ")"
 

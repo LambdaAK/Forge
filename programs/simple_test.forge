@@ -1,10 +1,10 @@
 // A parameterised type alias.
 type Pair<a> = (a, a)
 
-let () = print_string "Testing Pair type..."
+let () = println "Testing Pair type..."
 
 let int_pair : Pair<Int> = (5, 10)
-let () = print_string "Created Int pair"
+let () = println "Created Int pair"
 
 let get_first p = case p do | (x, _) -> x
 
@@ -16,4 +16,4 @@ let second = get_second int_pair
 let () = println first
 let () = println second
 
-let () = print_string "Pair type works!"
+let () = println "Pair type works!"

@@ -9,6 +9,9 @@ type symbols = {
   types : (string, string) Hashtbl.t;
   ctors : (string, string) Hashtbl.t;
   traits : (string, string) Hashtbl.t;
+  methods : (string, string) Hashtbl.t;
+      (** trait methods keep their own name everywhere, but [A.m] may be
+          written for a method of a trait of module [A] *)
   modules : (string, unit) Hashtbl.t;
 }
 
@@ -18,6 +21,7 @@ let make_symbols () =
     types = Hashtbl.create 256;
     ctors = Hashtbl.create 256;
     traits = Hashtbl.create 128;
+    methods = Hashtbl.create 64;
     modules = Hashtbl.create 128;
   }
 
@@ -153,7 +157,10 @@ let resolve_value_or_ctor_name (sym : symbols) (path : string list)
             segs
         with
         | Some fq -> fq
-        | None -> name))
+        | None -> (
+            match resolve_qualified_from_tbl sym.methods ~kind:"method" sym path uses segs with
+            | Some m -> m
+            | None -> name)))
   else
     match
       resolve_unqualified_from_tbl sym.values ~kind sym path uses name
@@ -173,9 +180,14 @@ let resolve_qualified_value_or_ctor_name (sym : symbols) (path : string list)
     resolve_qualified_from_tbl sym.values ~kind:"value" sym path uses segments
   with
   | Some fq -> Some fq
-  | None ->
-      resolve_qualified_from_tbl sym.ctors ~kind:"constructor" sym path uses
-        segments
+  | None -> (
+      match
+        resolve_qualified_from_tbl sym.ctors ~kind:"constructor" sym path uses
+          segments
+      with
+      | Some fq -> Some fq
+      | None ->
+          resolve_qualified_from_tbl sym.methods ~kind:"method" sym path uses segments)
 
 let resolve_use_path_exn (sym : symbols) (path : string list) (raw : string list)
     : string list =
@@ -237,8 +249,13 @@ let rec collect_declared_symbols (path : string list) (sym : symbols)
               Hashtbl.replace sym.types (scoped_key path name) (qualify path name);
               collect_ctor_bindings path ctors sym)
             groups
-      | ClassDef (name, _, _, _) ->
-          Hashtbl.replace sym.traits (scoped_key path name) (qualify path name)
+      | ClassDef (name, _, _, items) ->
+          Hashtbl.replace sym.traits (scoped_key path name) (qualify path name);
+          List.iter
+            (function
+              | TraitVal (m, _) | TraitLet (m, _) ->
+                  Hashtbl.replace sym.methods (scoped_key path m) m)
+            items
       | InstanceDef _ -> ()
       | UseDef _ -> ()
       | ImportDef _ -> ()
@@ -784,14 +801,17 @@ let rec rewrite_top_defns (sym : symbols) (path : string list)
     | ImportDef _ :: _ ->
         failwith
           "forge: import statements must be resolved before module expansion"
-    | UseDef raw_path :: rest ->
+    | (UseDef raw_path as d) :: rest ->
+        Loc.enter d;
         let resolved = resolve_use_path_exn sym path raw_path in
         go (resolved :: active_uses) acc rest
     | ModDef (name, nested) :: rest ->
         let nested_defs = rewrite_top_defns sym (path @ [ name ]) active_uses nested in
         go active_uses (List.rev_append nested_defs acc) rest
     | d :: rest ->
+        Loc.enter d;
         let defs = rewrite_top_defn_non_mod sym path active_uses d in
+        List.iter (Loc.copy d) defs;
         go active_uses (List.rev_append defs acc) rest
   in
   go uses [] defns

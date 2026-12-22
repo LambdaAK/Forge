@@ -7,7 +7,7 @@
 import "lisp.forge"
 import "infer.forge"
 
-let say s = print_string s
+let say s = println s
 
 // ---------------------------------------------------------------- Part 1
 let () = say "==================== Part 1: a Lisp interpreter ===================="

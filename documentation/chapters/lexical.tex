@@ -25,10 +25,10 @@ The following words are reserved (Appendix~\ref{ch:keywords} explains each):
 \begin{center}
 \small\ttfamily
 \begin{tabular}{@{}llllllll@{}}
-and & case & do & else & end & enum & false & fn \\
-for & if & impl & import & in & inter & let & macro\_rules \\
-mod & of & rec & requires & switch & then & trait & true \\
-type & use & val & where & with & & & \\
+and & case & do & else & end & false & fn & for \\
+if & impl & import & in & let & macro\_rules & mod & of \\
+rec & requires & then & trait & true & type & use & val \\
+where & with & & & & & & \\
 \end{tabular}
 \end{center}
 
@@ -41,11 +41,11 @@ and \texttt{unit} are accepted in types as synonyms.
 \index{literals}
 
 \begin{description}[style=nextline,leftmargin=2em,font=\normalfont\sffamily\bfseries]
-  \item[Integers] A sequence of decimal digits: \fc|0|, \fc|42|. A literal must fit
-    in a machine integer (\S\ref{sec:int-width}); \fc|-17| is the negation of
+  \item[Integers] A sequence of decimal digits: \fc|0|, \fc|42|. A literal must be
+    below $2^{62}$ (\S\ref{sec:int-width}); \fc|-17| is the negation of
     \fc|17|.
-  \item[Floats] Digits, a dot and optional digits: \fc|3.14|, \fc|5.|. There is no
-    exponent notation.
+  \item[Floats] Digits, a dot and optional digits: \fc|3.14|, \fc|5.|; or
+    digits with an exponent: \fc|1.5e3|, \fc|1e-9|.
   \item[Characters] A single character or an escape between single quotes:
     \fc|'a'|, \fc|'\n'|, \fc|'\''|.
   \item[Strings] Characters and escapes between double quotes:
@@ -62,7 +62,7 @@ backslash sequence is an error.
 \section{Operators and punctuation}
 \index{operators}
 The fixed operators and punctuation are
-\fc@+ - * / % ^ :: == != <> < > <= >= && || |> -> <- = | , ; : . ...@
+\fc@+ - * / % ^ :: == != < > <= >= && || |> -> <- = | , ; : . ...@
 and the brackets \texttt{( ) [ ] \{ \}}.
 Any other sequence of the characters \fc@+ - * / % < > = ^ ! |@ that
 starts with one of \fc@+ - * / % < > = ^ !@ is a \emph{custom operator},

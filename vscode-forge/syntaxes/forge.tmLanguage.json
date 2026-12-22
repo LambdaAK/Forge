@@ -58,6 +58,7 @@
     },
     "numbers": {
       "patterns": [
+        { "name": "constant.numeric.float.forge", "match": "\\b\\d+(\\.\\d*)?[eE][+-]?\\d+\\b" },
         { "name": "constant.numeric.float.forge", "match": "\\b\\d+\\.(?!\\.)\\d*\\b" },
         { "name": "constant.numeric.integer.forge", "match": "\\b\\d+\\b" }
       ]
@@ -108,7 +109,7 @@
           }
         },
         {
-          "match": "\\b(trait|inter)\\s+([A-Z][A-Za-z0-9_]*)",
+          "match": "\\b(trait)\\s+([A-Z][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.trait.forge" },
             "2": { "name": "entity.name.type.interface.forge" }
@@ -150,9 +151,9 @@
       "patterns": [
         { "name": "keyword.control.forge", "match": "\\b(if|then|else|case|do)\\b" },
         { "name": "keyword.control.import.forge", "match": "\\b(import|use)\\b" },
-        { "name": "storage.type.forge", "match": "\\b(let|fn|type|trait|inter|impl|mod|val)\\b" },
+        { "name": "storage.type.forge", "match": "\\b(let|fn|type|trait|impl|mod|val)\\b" },
         { "name": "storage.modifier.forge", "match": "\\b(rec|and)\\b" },
-        { "name": "keyword.other.forge", "match": "\\b(in|of|with|where|end|requires|for|switch|enum)\\b" }
+        { "name": "keyword.other.forge", "match": "\\b(in|of|with|where|end|requires|for)\\b" }
       ]
     },
     "macro-invocation": {
@@ -184,13 +185,13 @@
       "patterns": [
         { "name": "support.type.primitive.forge", "match": "\\b(Int|Float|Bool|Char|String|Unit)\\b" },
         { "name": "support.type.forge", "match": "\\b(List|Option|Ordering)\\b" },
-        { "name": "support.class.trait.forge", "match": "\\b(Show|Eq|Ord|Semigroup|Monoid|Functor|Applicative|Monad|Alternative|Foldable|Bifunctor)\\b" },
+        { "name": "support.class.trait.forge", "match": "\\b(Show|Eq|Ord|Semigroup|Monoid|Functor|Applicative|Monad|Alternative|Foldable)\\b" },
         { "name": "entity.name.type.forge", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
       ]
     },
     "builtins": {
       "name": "support.function.builtin.forge",
-      "match": "\\b(print|print_string|println|show|int_to_str|int_to_float|float_to_int|float_to_str|char_to_str|string_to_list|list_of_string|str_length|str_concat|str_slice|list_length|list_head|list_tail|list_nth|map|filter|reduce_left|reduce_right|tuple_fst|tuple_snd|not|sqrt|exp|log|compare|fmap|pure|ap|bind|mappend|empty|aempty)\\b"
+      "match": "\\b(print|println|show|int_to_str|int_to_float|float_to_int|float_to_str|char_to_str|string_to_list|str_length|str_slice|list_length|list_head|list_tail|list_nth|map|filter|reduce_left|reduce_right|tuple_fst|tuple_snd|not|sqrt|exp|log|compare|fmap|pure|ap|bind|mappend|empty|aempty)\\b"
     },
     "operators": {
       "patterns": [
@@ -200,7 +201,7 @@
         { "name": "keyword.operator.range.forge", "match": "\\.\\.\\." },
         { "name": "keyword.operator.logical.forge", "match": "&&|\\|\\|" },
         { "name": "keyword.operator.float.forge", "match": "[-+*/]\\." },
-        { "name": "keyword.operator.comparison.forge", "match": "==|!=|<>|<=|>=" },
+        { "name": "keyword.operator.comparison.forge", "match": "==|!=|<=|>=" },
         { "name": "keyword.operator.forge", "match": "[-+*/%^<>=!|]+" }
       ]
     },

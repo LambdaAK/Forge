@@ -171,11 +171,11 @@ end
 
 let eq_like_program =
   {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
   let (!=) x y = if (==) x y then false else true
-}
+end
 
 impl EqLike for Int where
   (==) x y = x == y
@@ -184,9 +184,9 @@ end
 
 let semigroup_int_program =
   {|
-inter Semigroup <a> {
+trait Semigroup <a> where
   val sappend : a -> a -> a
-}
+end
 
 impl Semigroup for Int where
   sappend x y = x + y
@@ -195,10 +195,10 @@ end
 
 let monoid_list_int_program =
   {|
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 
 impl Monoid for [Int] where
   mappend xs ys =

@@ -103,7 +103,8 @@ let resolve_program ?root_file ~(base_dir : string) (program : defn list) :
   and resolve_defns ~(base_dir : string) (defns : defn list) : defn list =
     List.concat_map
       (function
-        | ImportDef raw_path ->
+        | ImportDef raw_path as d ->
+            Loc.enter d;
             let target = resolve_import_target_exn ~base_dir raw_path in
             if Hashtbl.mem st.visiting target then
               failwith ("forge: import cycle detected at " ^ target)
@@ -111,8 +112,10 @@ let resolve_program ?root_file ~(base_dir : string) (program : defn list) :
             else (
               Hashtbl.replace st.emitted target ();
               resolve_file target)
-        | ModDef (name, nested) ->
-            [ ModDef (name, resolve_defns ~base_dir nested) ]
+        | ModDef (name, nested) as d ->
+            let d' = ModDef (name, resolve_defns ~base_dir nested) in
+            Loc.copy d d';
+            [ d' ]
         | d -> [ d ])
       defns
   in

@@ -3,4 +3,4 @@ Expected:
 
 Source:
 let add x y = x + y
-let () = print_string (int_to_str (add 3 4))
+let () = println (int_to_str (add 3 4))

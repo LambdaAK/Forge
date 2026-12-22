@@ -9,9 +9,9 @@ true
 42
 
 Source:
-inter Show <a> {
+trait Show <a> where
   val show : a -> string
-}
+end
 
 impl Show for Int where
   show = int_to_str
@@ -28,9 +28,9 @@ impl Show for [a] where
     | _ :: _ -> "[?]"
 end
 
-inter Eq <a> {
+trait Eq <a> where
   val eq : a -> a -> bool
-}
+end
 
 impl Eq for Int where
   eq x y = x == y
@@ -40,9 +40,9 @@ impl Eq for Bool where
   eq x y = if x then y else if y then false else true
 end
 
-inter Semigroup <a> {
+trait Semigroup <a> where
   val sappend : a -> a -> a
-}
+end
 
 impl Semigroup for Int where
   sappend x y = x + y
@@ -55,10 +55,10 @@ impl Semigroup for [a] where
     | h :: t -> h :: sappend t ys
 end
 
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 
 impl Monoid for [a] where
   mappend x y =
@@ -74,9 +74,9 @@ type Option<a> =
   | None
   | Some of a
 
-inter Functor <f> {
+trait Functor <f> where
   val fmap : (a -> b) -> f<a> -> f<b>
-}
+end
 
 impl Functor for Option where
   fmap g x =
@@ -90,15 +90,15 @@ let rec len xs =
   | [] -> 0
   | _ :: t -> 1 + len t
 
-let () = print_string (show 42)
-let () = print_string (show true)
-let () = print_string (show (1 :: 2 :: []))
-let () = print_string (int_to_str (if eq 5 5 then 1 else 0))
-let () = print_string (int_to_str (if eq true false then 1 else 0))
-let () = print_string (int_to_str (sappend 8 34))
-let () = print_string (int_to_str (len (mappend (1 :: []) (2 :: 3 :: []))))
+let () = println (show 42)
+let () = println (show true)
+let () = println (show (1 :: 2 :: []))
+let () = println (int_to_str (if eq 5 5 then 1 else 0))
+let () = println (int_to_str (if eq true false then 1 else 0))
+let () = println (int_to_str (sappend 8 34))
+let () = println (int_to_str (len (mappend (1 :: []) (2 :: 3 :: []))))
 let () =
-  print_string
+  println
     (int_to_str
        (case fmap (fn x -> x * 2) (Some 21) do
         | Some n -> n

@@ -22,7 +22,7 @@ let describe o =
 let rec print_all xs =
   case xs do
   | [] -> ()
-  | o :: rest -> { print_string (describe o); print_all rest }
+  | o :: rest -> { println (describe o); print_all rest }
 
 let () = print_all orders
 let () = println (map total_for ["ann", "bob", "cid", "dan"])

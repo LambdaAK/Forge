@@ -11,4 +11,4 @@ let map f o =
 let () =
   case map (fn x -> x * 2) (Some 21) do
   | Some v -> println v
-  | None -> print_string "none"
+  | None -> println "none"

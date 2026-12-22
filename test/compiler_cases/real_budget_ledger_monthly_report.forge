@@ -26,6 +26,6 @@ let account_a = [Deposit 25, Fee 3, Withdrawal 40]
 let account_b = [Withdrawal 10, Fee 2]
 let account_c = [Deposit 100, Withdrawal 5, Fee 4]
 
-let () = print_string (int_to_str (apply_all 100 account_a))
-let () = print_string (int_to_str (clamp_nonnegative (apply_all 5 account_b)))
-let () = print_string (int_to_str (apply_all 0 account_c))
+let () = println (int_to_str (apply_all 100 account_a))
+let () = println (int_to_str (clamp_nonnegative (apply_all 5 account_b)))
+let () = println (int_to_str (apply_all 0 account_c))

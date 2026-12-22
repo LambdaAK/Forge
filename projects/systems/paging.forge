@@ -79,12 +79,12 @@ mod Paging where
     let row label f = "    " ^ Fmt.left 6 label ^ reduce_left (fn acc -> fn x -> acc ^ cell (f x)) "" trace in
     let frame i (_, slots, _) = case list_nth slots i do | Some p -> int_to_str p | None -> "." in
     {
-      print_string "";
-      print_string (cat!("  ", (name_of policy), ", ", (int_to_str frames), " frames"));
-      print_string (row "ref" (fn (p, _, _) -> int_to_str p));
-      map (fn i -> print_string (row ("frame" ^ int_to_str i) (frame i))) [0...(frames - 1)];
-      print_string (row "" (fn (_, _, hit) -> if hit then "." else "F"));
-      print_string (cat!("    hits ", (int_to_str st.hits), ", faults ", (int_to_str st.misses),
+      println "";
+      println (cat!("  ", (name_of policy), ", ", (int_to_str frames), " frames"));
+      println (row "ref" (fn (p, _, _) -> int_to_str p));
+      map (fn i -> println (row ("frame" ^ int_to_str i) (frame i))) [0...(frames - 1)];
+      println (row "" (fn (_, _, hit) -> if hit then "." else "F"));
+      println (cat!("    hits ", (int_to_str st.hits), ", faults ", (int_to_str st.misses),
                          ", hit rate ", (Fmt.percent st.hits (st.hits + st.misses))));
       ()
     }

@@ -16,4 +16,4 @@ mod Logic where
   let out = if (!=) true false then 42 else 0
 end
 
-let () = print_string (int_to_str Logic.out)
+let () = println (int_to_str Logic.out)

@@ -1,5 +1,5 @@
 macro_rules! collect_and_count where
-  ($($x:expr),*) => count_args!($($x),*)
+  ($($x:expr),*) => list_length [$($x),*]
 end
 
 let n0 = collect_and_count!()

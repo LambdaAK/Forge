@@ -3,5 +3,5 @@ Expected:
 
 Source:
 let x = 1
-let helper x = print_string (show x)
+let helper x = println (show x)
 let () = helper "1"

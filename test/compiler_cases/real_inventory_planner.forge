@@ -46,7 +46,7 @@ let items =
     Item ("notebook", 1, 450),
   ]
 
-let () = print_string (int_to_str (total_qty items))
-let () = print_string (int_to_str (total_value items))
-let () = print_string (int_to_str (low_stock_count 2 items))
-let () = print_string (int_to_str (total_value (apply_discount 10 items)))
+let () = println (int_to_str (total_qty items))
+let () = println (int_to_str (total_value items))
+let () = println (int_to_str (low_stock_count 2 items))
+let () = println (int_to_str (total_value (apply_discount 10 items)))

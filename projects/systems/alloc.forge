@@ -107,12 +107,12 @@ mod Alloc where
       | [] -> heap
       | r :: rest ->
         let (heap2, result) = apply s heap r in
-        { print_string (row k r result heap2); go (k + 1) heap2 rest }
+        { println (row k r result heap2); go (k + 1) heap2 rest }
     in
     {
-      print_string "";
-      print_string ("  Strategy: " ^ name_of s);
-      print_string header;
+      println "";
+      println ("  Strategy: " ^ name_of s);
+      println header;
       go 1 init reqs
     }
 end

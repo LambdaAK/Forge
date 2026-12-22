@@ -90,6 +90,21 @@ let string_of_forge_float (f : float) : string =
     let s = shortest (if a >= 1. && a < 1e16 then int_digits a 1 else 1) in
     if String.exists (fun c -> c = '.' || c = 'e') s then s else s ^ ".0"
 
+(** [float_to_int]: truncation toward zero; out-of-range values give the
+    nearest integer and [nan] gives 0 (as the native runtime's
+    [ls_float_to_int]). *)
+let int64_of_forge_float (f : float) : int64 =
+  if Float.is_nan f then 0L
+  else if f >= 0x1p63 then Int64.max_int
+  else if f <= -0x1p63 then Int64.min_int
+  else Int64.of_float f
+
+(** [i] clamped to the indices of [s] (0 to its length). *)
+let clamp_index (s : string) (i : int64) : int =
+  if Int64.compare i 0L < 0 then 0
+  else if Int64.compare i (Int64.of_int (String.length s)) > 0 then String.length s
+  else Int64.to_int i
+
 let rec string_of_env (env : env) =
   List.fold_left
     (fun acc (id, v) -> acc ^ "(" ^ id ^ ", " ^ string_of_value v ^ ") ")
@@ -99,7 +114,7 @@ let rec string_of_env (env : env) =
     @param v The value to convert
     @return A string representation of the value *)
 and string_of_value = function
-  | IntegerValue i -> string_of_int i
+  | IntegerValue i -> Int64.to_string i
   | FloatValue f -> string_of_float f
   | StringValue s -> "\"" ^ s ^ "\""
   | CharValue c -> "'" ^ String.make 1 c ^ "'"
@@ -148,7 +163,7 @@ and bind_pat (p : c_pat) (v : value) : env option =
   | CUnitPat, UnitValue -> Some []
   | CWildcardPat, _ -> Some []
   | CIdPat s, _ -> Some [ (s, v) ]
-  | CIntPat i, IntegerValue j -> if i = j then Some [] else None
+  | CIntPat i, IntegerValue j -> if Int64.equal (Int64.of_int i) j then Some [] else None
   | CStringPat s, StringValue t -> if s = t then Some [] else None
   | CCharPat c, CharValue v -> if c = v then Some [] else None
   | CBoolPat b, BooleanValue c -> if b = c then Some [] else None
@@ -345,11 +360,16 @@ exception Compare_functions
 (** Structural comparison used by [==], [!=], [<], [<=], [>], [>=]:
     lexicographic on tuples, lists and records (fields in name order);
     constructors by declaration order, then payload. Comparing functions is
-    an error (as in OCaml). *)
+    an error (as in OCaml).
+
+    A NaN is unordered: comparing it with anything, itself included, gives a
+    positive result. Callers therefore only test [= 0], [< 0] and [<= 0], and
+    get [>] and [>=] by swapping the operands, so that every operator except
+    [!=] is false on a NaN. *)
 let rec compare_values (a : value) (b : value) : int =
   match (a, b) with
-  | IntegerValue x, IntegerValue y -> compare x y
-  | FloatValue x, FloatValue y -> compare x y
+  | IntegerValue x, IntegerValue y -> Int64.compare x y
+  | FloatValue x, FloatValue y -> if x < y then -1 else if x = y then 0 else 1
   | StringValue x, StringValue y -> compare x y
   | CharValue x, CharValue y -> compare x y
   | BooleanValue x, BooleanValue y -> compare x y
@@ -399,11 +419,26 @@ let resolve_tc_method_value (_env : env) (v : value) : value =
     the OCaml stack, and every minor collection scans the whole stack, so with
     the default minor heap (256k words) a recursion a million calls deep
     spends most of its time collecting, and the cost grows with the square of
-    the depth. A 64 MB minor heap makes collections rare. Left alone when
+    the depth. A 64 MB minor heap makes collections rare.
+
+    For the same reason the stack is limited to 128 MB (several million
+    nested calls), not OCaml's 1 GB: endless recursion would otherwise run
+    for minutes, and take gigabytes, before it is reported. [FORGE_STACK_MB]
+    changes the limit, as in native programs. Left alone when
     [OCAMLRUNPARAM] is set. *)
 let tune_gc () : unit =
   if Sys.getenv_opt "OCAMLRUNPARAM" = None then
-    Gc.set { (Gc.get ()) with minor_heap_size = 8 * 1024 * 1024 }
+    let stack_mb =
+      match Stdlib.Option.bind (Sys.getenv_opt "FORGE_STACK_MB") int_of_string_opt with
+      | Some n when n > 0 -> n
+      | _ -> 128
+    in
+    Gc.set
+      {
+        (Gc.get ()) with
+        minor_heap_size = 8 * 1024 * 1024;
+        stack_limit = stack_mb * 1024 * 1024 / (Sys.word_size / 8);
+      }
 
 (** Instance dictionaries ([__forge_dict_...]) are bound once, at top level,
     and never change. They are recorded here as they are defined, so that
@@ -473,7 +508,7 @@ let lookup_dict (env : env) (name : string) : value option =
     @return The result of evaluation *)
 let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
   match ce with
-  | EInt i -> IntegerValue i |> return
+  | EInt i -> IntegerValue (Int64.of_int i) |> return
   | EFloat f -> FloatValue f |> return
   | EString s -> StringValue s |> return
   | EChar c -> CharValue c |> return
@@ -578,14 +613,14 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
               (* Regular function application *)
               match bind_pat p v2 with
               | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-              | None -> Error (OtherError "eval_c_expr: EApp")))
+              | None -> Error (OtherError "no pattern matched")))
       (* recursive function *)
       | RecursiveFunctionClosure (env'_ref, p, _, e) -> (
           let env' : env = !env'_ref in
           let env_for_body = env' in
           match bind_pat p v2 with
           | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-          | None -> Error (OtherError "eval_c_expr: EApp"))
+          | None -> Error (OtherError "no pattern matched"))
       | TypeClassMethod (cls_name, method_name) ->
           dispatch_typeclass_method_args env cls_name method_name [ v2 ]
       | TypeClassMethodPending (cls_name, method_name, applied_args) ->
@@ -729,13 +764,13 @@ and apply_function_value env v_fn v_arg : value eval_result =
       | _ -> (
           match bind_pat p v_arg with
           | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-          | None -> Error (OtherError "eval_c_expr: EApp")))
+          | None -> Error (OtherError "no pattern matched")))
   | RecursiveFunctionClosure (env'_ref, p, _, e) -> (
       let env' : env = !env'_ref in
       let env_for_body = env' in
       match bind_pat p v_arg with
       | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-      | None -> Error (OtherError "eval_c_expr: EApp"))
+      | None -> Error (OtherError "no pattern matched"))
   | TypeClassMethod (cls_name, method_name) ->
       dispatch_typeclass_method_args env cls_name method_name [ v_arg ]
   | TypeClassMethodPending (cls_name, method_name, applied_args) ->
@@ -944,21 +979,20 @@ and ambiguous_method (cls : string) (m : string) : value eval_result =
 
 and eval_builtin (f : builtin_function) (v : value) : value eval_result =
   match (f, v) with
-  | Println, StringValue s ->
-      print_endline s;
-      return UnitValue
   | Print, StringValue s ->
       print_string s;
+      (* Show whole lines at once, as a terminal's line buffering would. *)
+      if String.ends_with ~suffix:"\n" s then flush stdout;
       return UnitValue
-  | IntToString, IntegerValue i -> StringValue (string_of_int i) |> return
-  | IntToFloat, IntegerValue i -> FloatValue (float_of_int i) |> return
-  | FloatToInt, FloatValue f -> IntegerValue (int_of_float f) |> return
+  | IntToString, IntegerValue i -> StringValue (Int64.to_string i) |> return
+  | IntToFloat, IntegerValue i -> FloatValue (Int64.to_float i) |> return
+  | FloatToInt, FloatValue f -> IntegerValue (int64_of_forge_float f) |> return
   | FloatToString, FloatValue f -> StringValue (string_of_forge_float f) |> return
   | CharToString, CharValue c -> StringValue (String.make 1 c) |> return
-  | CharToInt, CharValue c -> IntegerValue (Char.code c) |> return
+  | CharToInt, CharValue c -> IntegerValue (Int64.of_int (Char.code c)) |> return
   | IntToChar, IntegerValue i ->
-      if i < 0 || i > 255 then Error (OtherError "int_to_char: character code out of range")
-      else CharValue (Char.chr i) |> return
+      if Int64.compare i 0L < 0 || Int64.compare i 255L > 0 then Error (OtherError "int_to_char: character code out of range")
+      else CharValue (Char.chr (Int64.to_int i)) |> return
   | ListToString, ListValue cs ->
       StringValue (String.of_seq (List.to_seq (List.map (function CharValue c -> c | _ -> '?') cs))) |> return
   | StringToList, StringValue s ->
@@ -966,7 +1000,7 @@ and eval_builtin (f : builtin_function) (v : value) : value eval_result =
         s |> String.to_seq |> List.of_seq |> List.map (fun c -> CharValue c)
       in
       ListValue char_list |> return
-  | StrLength, StringValue s -> IntegerValue (String.length s) |> return
+  | StrLength, StringValue s -> IntegerValue (Int64.of_int (String.length s)) |> return
   | FloatOp op, FloatValue a -> BuiltInFunction (FloatOpPartial (op, a)) |> return
   | FloatOpPartial (op, a), FloatValue b ->
       FloatValue
@@ -978,15 +1012,11 @@ and eval_builtin (f : builtin_function) (v : value) : value eval_result =
       |> return
   | FloatMath f, FloatValue x ->
       FloatValue (match f with "sqrt" -> sqrt x | "exp" -> exp x | _ -> log x) |> return
-  | StrConcat, StringValue s1 -> BuiltInFunction (StrConcatPartial s1) |> return
-  | StrConcatPartial s1, StringValue s2 -> StringValue (s1 ^ s2) |> return
   | StrSlice, StringValue s -> BuiltInFunction (StrSlicePartial1 s) |> return
   | StrSlicePartial1 s, IntegerValue start ->
-      BuiltInFunction (StrSlicePartial2 (s, start)) |> return
+      BuiltInFunction (StrSlicePartial2 (s, clamp_index s start)) |> return
   | StrSlicePartial2 (s, start), IntegerValue len ->
-      let s_len = String.length s in
-      let start = max 0 (min start s_len) in
-      let len = max 0 (min len (s_len - start)) in
+      let len = min (clamp_index s len) (String.length s - start) in
       StringValue (String.sub s start len) |> return
   | GenericEq, v -> BuiltInFunction (GenericEqPartial v) |> return
   | GenericEqPartial v1, v2 -> BooleanValue (v1 = v2) |> return
@@ -997,8 +1027,6 @@ and eval_builtin (f : builtin_function) (v : value) : value eval_result =
       else if c > 0 then VariantValue ("GT", None) |> return
       else VariantValue ("EQ", None) |> return
   | StrLength, _ -> Error (OtherError "str_length: expected string")
-  | StrConcat, _ -> Error (OtherError "str_concat: expected string")
-  | StrConcatPartial _, _ -> Error (OtherError "str_concat: expected string")
   | StrSlice, _ -> Error (OtherError "str_slice: expected string")
   | StrSlicePartial1 _, _ -> Error (OtherError "str_slice: expected int")
   | StrSlicePartial2 _, _ -> Error (OtherError "str_slice: expected int")
@@ -1046,30 +1074,29 @@ and eval_bop (op : c_bop) (e1 : c_expr) (e2 : c_expr) (env : env) :
       let* v1 : value = eval_c_expr e1 env in
       let* v2 : value = eval_c_expr e2 env in
       match (op, v1, v2) with
-      | CPlus, IntegerValue a, IntegerValue b -> IntegerValue (a + b) |> return
-      | CMinus, IntegerValue a, IntegerValue b -> IntegerValue (a - b) |> return
-      | CMul, IntegerValue a, IntegerValue b -> IntegerValue (a * b) |> return
+      | CPlus, IntegerValue a, IntegerValue b -> IntegerValue (Int64.add a b) |> return
+      | CMinus, IntegerValue a, IntegerValue b -> IntegerValue (Int64.sub a b) |> return
+      | CMul, IntegerValue a, IntegerValue b -> IntegerValue (Int64.mul a b) |> return
       | CDiv, IntegerValue a, IntegerValue b ->
-          if b = 0 then Error (OtherError "division by zero")
-          else IntegerValue (a / b) |> return
+          if Int64.equal b 0L then Error (OtherError "division by zero")
+          else IntegerValue (Int64.div a b) |> return
       | CMod, IntegerValue a, IntegerValue b ->
-          if b = 0 then Error (OtherError "division by zero")
-          else IntegerValue (a mod b) |> return
+          if Int64.equal b 0L then Error (OtherError "division by zero")
+          else IntegerValue (Int64.rem a b) |> return
       | CConcat, StringValue s1, StringValue s2 ->
           StringValue (s1 ^ s2) |> return
       | (CEQ | CNE | CLT | CLE | CGT | CGE), a, b -> (
-          match compare_values a b with
+          match
+            match op with
+            | CEQ -> compare_values a b = 0
+            | CNE -> compare_values a b <> 0
+            | CLT -> compare_values a b < 0
+            | CLE -> compare_values a b <= 0
+            | CGT -> compare_values b a < 0
+            | _ -> compare_values b a <= 0
+          with
           | exception Compare_functions -> Error (OtherError "cannot compare functions")
-          | c ->
-              BooleanValue
-                (match op with
-                | CEQ -> c = 0
-                | CNE -> c <> 0
-                | CLT -> c < 0
-                | CLE -> c <= 0
-                | CGT -> c > 0
-                | _ -> c >= 0)
-              |> return)
+          | b -> BooleanValue b |> return)
       | CCons, v, ListValue vs -> ListValue (v :: vs) |> return
       | _ -> Error (OtherError "eval_bop: unimplemented"))
 
@@ -1078,11 +1105,11 @@ and eval_list_enumeration e1 e2 env : value eval_result =
   let* v2 = eval_c_expr e2 env in
   match (v1, v2) with
   | IntegerValue a, IntegerValue b ->
-      let rec make_list_tr a b acc =
-        if a > b then List.rev acc
-        else make_list_tr (a + 1) b (IntegerValue a :: acc)
+      let rec down_from i acc =
+        if Int64.compare i a < 0 then acc
+        else down_from (Int64.pred i) (IntegerValue i :: acc)
       in
-      ListValue (make_list_tr a b []) |> return
+      ListValue (down_from b []) |> return
   | _ -> Error (OtherError "eval_list_enumeration: expected two integers")
 
 (* let eval_c_empty_env (s : string) : value = eval_c_expr (s |> list_of_string

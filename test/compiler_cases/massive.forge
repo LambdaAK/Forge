@@ -142,61 +142,61 @@ let done_str = "done"
 // Output (42 lines)
 
 // Arithmetic helpers
-let () = print_string (int_to_str (abs_val (0 - 42)))    // 42
-let () = print_string (int_to_str (min_of 7 3))           // 3
-let () = print_string (int_to_str (max_of 7 3))           // 7
-let () = print_string (int_to_str (clamp 0 10 15))        // 10
-let () = print_string (int_to_str (clamp 0 10 (0 - 5)))  // 0
-let () = print_string (int_to_str (sign (0 - 99)))        // -1
-let () = print_string (int_to_str (sign 0))               // 0
-let () = print_string (int_to_str (sign 42))              // 1
+let () = println (int_to_str (abs_val (0 - 42)))    // 42
+let () = println (int_to_str (min_of 7 3))           // 3
+let () = println (int_to_str (max_of 7 3))           // 7
+let () = println (int_to_str (clamp 0 10 15))        // 10
+let () = println (int_to_str (clamp 0 10 (0 - 5)))  // 0
+let () = println (int_to_str (sign (0 - 99)))        // -1
+let () = println (int_to_str (sign 0))               // 0
+let () = println (int_to_str (sign 42))              // 1
 
 // Recursive algorithms
-let () = print_string (int_to_str (factorial 10))         // 3628800
-let () = print_string (int_to_str (fib 12))               // 144
-let () = print_string (int_to_str (fib_iter 0 1 20))      // 6765
-let () = print_string (int_to_str (gcd 252 98))           // 14
-let () = print_string (int_to_str (power 3 7))            // 2187
-let () = print_string (int_to_str (sum_to 100))           // 5050
-let () = print_string (int_to_str (product_to 7))         // 5040
-let () = print_string (int_to_str (digit_sum 98765))      // 35
-let () = print_string (int_to_str (digit_count 100000))   // 6
-let () = print_string (int_to_str (range_sum 1 50))       // 1275
-let () = print_string (int_to_str (is_prime 97))          // 1
-let () = print_string (int_to_str (is_prime 100))         // 0
-let () = print_string (int_to_str (collatz 27))           // 111
+let () = println (int_to_str (factorial 10))         // 3628800
+let () = println (int_to_str (fib 12))               // 144
+let () = println (int_to_str (fib_iter 0 1 20))      // 6765
+let () = println (int_to_str (gcd 252 98))           // 14
+let () = println (int_to_str (power 3 7))            // 2187
+let () = println (int_to_str (sum_to 100))           // 5050
+let () = println (int_to_str (product_to 7))         // 5040
+let () = println (int_to_str (digit_sum 98765))      // 35
+let () = println (int_to_str (digit_count 100000))   // 6
+let () = println (int_to_str (range_sum 1 50))       // 1275
+let () = println (int_to_str (is_prime 97))          // 1
+let () = println (int_to_str (is_prime 100))         // 0
+let () = println (int_to_str (collatz 27))           // 111
 
 // Nested let rec
-let () = print_string (int_to_str (triangle 10))          // 55
-let () = print_string (int_to_str (nested_product 8))     // 40320
+let () = println (int_to_str (triangle 10))          // 55
+let () = println (int_to_str (nested_product 8))     // 40320
 
 // Mutual recursion
-let () = print_string (int_to_str (even 12))              // 1
-let () = print_string (int_to_str (odd 13))               // 1
-let () = print_string (int_to_str (even 7))               // 0
+let () = println (int_to_str (even 12))              // 1
+let () = println (int_to_str (odd 13))               // 1
+let () = println (int_to_str (even 7))               // 0
 
 // Higher-order functions
-let () = print_string (int_to_str (compose add1 double 5)) // add1(double 5) = 11
-let () = print_string (int_to_str (compose square add1 3)) // square(add1 3) = 16
-let () = print_string (int_to_str (twice  add1 40))        // add1(add1 40)  = 42
-let () = print_string (int_to_str (thrice add1 39))        // add1(add1(add1 39)) = 42
-let () = print_string (int_to_str (both   square 5))       // 25 + 25 = 50
-let () = print_string (int_to_str (flip   sub 3 13))       // sub 13 3 = 10
-let () = print_string (int_to_str (call_with add1 41))     // 42
+let () = println (int_to_str (compose add1 double 5)) // add1(double 5) = 11
+let () = println (int_to_str (compose square add1 3)) // square(add1 3) = 16
+let () = println (int_to_str (twice  add1 40))        // add1(add1 40)  = 42
+let () = println (int_to_str (thrice add1 39))        // add1(add1(add1 39)) = 42
+let () = println (int_to_str (both   square 5))       // 25 + 25 = 50
+let () = println (int_to_str (flip   sub 3 13))       // sub 13 3 = 10
+let () = println (int_to_str (call_with add1 41))     // 42
 
 // Polymorphic functions
-let () = print_string (int_to_str (id 99))                            // 99
-let () = print_string (int_to_str (const 42 100))                     // 42
-let () = print_string (int_to_str (if const true false then 1 else 0)) // 1
+let () = println (int_to_str (id 99))                            // 99
+let () = println (int_to_str (const 42 100))                     // 42
+let () = println (int_to_str (if const true false then 1 else 0)) // 1
 
 // Partial application
-let () = print_string (int_to_str (add5  37))             // add 5 37 = 42
-let () = print_string (int_to_str (triple 14))             // mul 3 14 = 42
+let () = println (int_to_str (add5  37))             // add 5 37 = 42
+let () = println (int_to_str (triple 14))             // mul 3 14 = 42
 
 // Lambda values
-let () = print_string (int_to_str ((get_inc    ()) 41))   // 42
-let () = print_string (int_to_str ((get_double ()) 21))   // 42
+let () = println (int_to_str ((get_inc    ()) 41))   // 42
+let () = println (int_to_str ((get_double ()) 21))   // 42
 
 // String bindings
-let () = print_string ok_str                               // ok
-let () = print_string done_str                             // done
+let () = println ok_str                               // ok
+let () = println done_str                             // done

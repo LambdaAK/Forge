@@ -58,15 +58,12 @@ let keyword_tests =
     ("and", And);
     ("fn", Fn);
     ("for", For);
-    ("switch", Switch);
     ("case", Case);
     ("do", Do);
-    ("enum", Enum);
     ("of", Of);
     ("type", Type);
     ("val", Val);
     ("with", With);
-    ("inter", Inter);
     ("trait", Trait);
     ("impl", Impl);
     ("where", Where);

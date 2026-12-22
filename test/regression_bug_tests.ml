@@ -112,7 +112,7 @@ let bug1_block_error_propagation =
 
     ( "block with no errors evaluates to last expression" >:: fun _ ->
       let result = eval_expr_in_empty_env "{ 1; 2; 99 }" in
-      assert_equal (Ok (IntegerValue 99)) result );
+      assert_equal (Ok (IntegerValue 99L)) result );
   ]
 
 (* -------------------------------------------------------------------------- *)
@@ -144,7 +144,7 @@ let bug2_div_by_zero =
           assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
 
     ( "normal division still works" >:: fun _ ->
-      assert_equal (Ok (IntegerValue 5)) (eval_expr_in_empty_env "10 / 2") );
+      assert_equal (Ok (IntegerValue 5L)) (eval_expr_in_empty_env "10 / 2") );
   ]
 
 (* -------------------------------------------------------------------------- *)
@@ -175,7 +175,7 @@ let bug3_mod_by_zero =
           assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
 
     ( "normal modulo still works" >:: fun _ ->
-      assert_equal (Ok (IntegerValue 1)) (eval_expr_in_empty_env "7 % 3") );
+      assert_equal (Ok (IntegerValue 1L)) (eval_expr_in_empty_env "7 % 3") );
   ]
 
 (* -------------------------------------------------------------------------- *)
@@ -194,7 +194,7 @@ let bug4_comprehension_pattern_filter =
       (match result with
       | Ok (ListValue vs) ->
           assert_equal 3 (List.length vs);
-          List.iter (fun v -> assert_equal (IntegerValue 42) v) vs
+          List.iter (fun v -> assert_equal (IntegerValue 42L) v) vs
       | Ok other ->
           assert_failure ("Expected ListValue of 3 items, got: " ^ string_of_value other)
       | Error e ->
@@ -317,7 +317,7 @@ let bug6_subst_capture_avoidance =
         end
       |} in
       let result = eval_program_then_expr program "method_a 0" in
-      assert_equal (Ok (IntegerValue 999)) result );
+      assert_equal (Ok (IntegerValue 999L)) result );
   ]
 
 (* -------------------------------------------------------------------------- *)

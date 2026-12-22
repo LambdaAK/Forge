@@ -155,6 +155,9 @@ module ParserUtils = struct
 
   let furthest_index = ref (-1)
 
+  (** Line of the token that has this many tokens from it to the end. *)
+  let line_of_remaining : (int -> int) ref = ref (fun _ -> 0)
+
   let note_failure (tokens : token_type list) : unit =
     match !suffix_index with
     | None -> ()
@@ -1643,7 +1646,7 @@ end = struct
      return (TraitVal (name, ct)))
     <|> trait_let_row_parser
 
-  (** One trait/inter type parameter: [a] or [m<_>] / [f<_, _>] (kind = count of
+  (** One trait type parameter: [a] or [m<_>] / [f<_, _>] (kind = count of
       [_]). Without a kind annotation, arity is [-1] (inferred).
 
       Kind slots use [_] or [_] as [Id "_"]: the lexer treats a lone [_] as an
@@ -1686,7 +1689,7 @@ end = struct
     <|> return []
 
   let class_defn_parser () : defn parser =
-    let* () = expect_token Inter <|> expect_token Trait in
+    let* () = expect_token Trait in
     let* class_name = qualified_id_parser in
     let* params = trait_param_list_parser in
     let* requires =
@@ -1696,14 +1699,9 @@ end = struct
       <|> return []
     in
     let* items =
-      (let* () = expect_token Where in
-       let* ms = parse_one_or_more_opt_commas trait_item_parser in
-       let* () = expect_token End in
-       return ms)
-      <|>
-      let* () = expect_token LBrace in
+      let* () = expect_token Where in
       let* ms = parse_one_or_more_opt_commas trait_item_parser in
-      let* () = expect_token RBrace in
+      let* () = expect_token End in
       return ms
     in
     return (ClassDef (class_name, params, requires, items))
@@ -1752,7 +1750,7 @@ end = struct
         | Some _ ->
             failwith
               "parser: return type annotations are not allowed on impl method \
-               equations (types come from the inter/trait)"
+               equations (types come from the trait)"
       in
       let* () = expect_token Equals in
       let* rhs = ExprParser.expr_parser in
@@ -1761,60 +1759,17 @@ end = struct
     in
     let* () = expect_token Impl in
     let* cls = qualified_id_parser in
-    let impl_requires_and_where_parser :
-        ((string * compound_type) list * bool) parser =
-      (let* () = expect_token Requires in
-       let* rs = parse_sep_delim requires_super_parser Comma in
-       return (rs, false))
-      <|>
-      (let* () = expect_token Where in
-       let* starts_let = check_tokens Let in
-       if starts_let then return ([], true)
-       else
-         let* rs = parse_sep_delim requires_super_parser Comma in
-         let* () = expect_token Where in
-         return (rs, true))
-      <|> return ([], false)
-    in
-    let impl_body_where_parser (head_ty : compound_type) : defn parser =
-      let* requires, has_body_where = impl_requires_and_where_parser in
-      let* () = if has_body_where then return () else expect_token Where in
-      let* impls = parse_one_or_more_opt_commas impl_row_parser in
-      let* () = expect_token End in
-      return (InstanceDef (cls, head_ty, requires, impls))
-    in
-    let impl_body_brace_parser (head_ty : compound_type) : defn parser =
-      let* requires =
-        (let* () = expect_token Requires in
-         let* rs = parse_sep_delim requires_super_parser Comma in
-         return rs)
-        <|>
-        (let* () = expect_token Where in
-         let* rs = parse_sep_delim requires_super_parser Comma in
-         return rs)
-        <|> return []
-      in
-      let* () = expect_token LBrace in
-      let* impls = parse_one_or_more_opt_commas impl_row_parser in
-      let* () = expect_token RBrace in
-      return (InstanceDef (cls, head_ty, requires, impls))
-    in
-    (let* () =
-       expect_token_get_data (function
-         | Relop s when s = "<" -> Some ()
-         | _ -> None)
-     in
-     let* head_ty = CompoundTypeParser.compound_type_parser in
-     let* () =
-       expect_token_get_data (function
-         | Relop s when s = ">" -> Some ()
-         | _ -> None)
-     in
-     impl_body_where_parser head_ty)
-    <|>
     let* () = expect_token For in
     let* head_ty = CompoundTypeParser.compound_type_parser in
-    (impl_body_brace_parser head_ty) <|> impl_body_where_parser head_ty
+    let* requires =
+      (let* () = expect_token Requires in
+       parse_sep_delim requires_super_parser Comma)
+      <|> return []
+    in
+    let* () = expect_token Where in
+    let* impls = parse_one_or_more_opt_commas impl_row_parser in
+    let* () = expect_token End in
+    return (InstanceDef (cls, head_ty, requires, impls))
 
   let constructor_parser : (string * compound_type option) parser =
     let* () = expect_token Pipe in
@@ -2191,10 +2146,18 @@ end = struct
 
   and defns_parser : defn list parser =
    fun tokens ->
-    (rec_group_with_records_parser ()
-    <|> let* d = defn_parser in
-        return [ d ])
-      tokens
+    let result =
+      (rec_group_with_records_parser ()
+      <|> let* d = defn_parser in
+          return [ d ])
+        tokens
+    in
+    (match result with
+    | Some (ds, _) when !Loc.enabled ->
+        let line = !line_of_remaining (List.length tokens) in
+        List.iter (fun d -> Loc.record d line) ds
+    | _ -> ());
+    result
 end
 
 and ExprOrDefnParser : sig
@@ -2245,6 +2208,7 @@ and parse_one_program (tokens : Lex.token list) : program =
     else if i < total then arr.(i).Lex.line
     else arr.(total - 1).Lex.line
   in
+  line_of_remaining := (fun n -> line_of_index (max 0 (total - n)));
   let near i =
     if i >= total then "unexpected end of input"
     else "syntax error near `" ^ Lex.source_of_token_type arr.(i).Lex.token_type ^ "`"

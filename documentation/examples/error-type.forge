@@ -1,2 +1,2 @@
 let label n = "item " ^ n
-let () = print_string (label 3)
+let () = println (label 3)

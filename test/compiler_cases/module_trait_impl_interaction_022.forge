@@ -12,4 +12,4 @@ mod A where
 end
 
 use A.B.C
-let () = print_string (int_to_str (twice x))
+let () = println (int_to_str (twice x))

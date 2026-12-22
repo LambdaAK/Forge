@@ -3,7 +3,7 @@ import CodeBlock from '../components/CodeBlock';
 import DocsLayout from '../components/DocsLayout';
 
 const sampleProgram = `let () = println (int_to_str (str_length "hello"))
-let () = println (str_concat "hello" " world")
+let () = println ("hello" ^ " world")
 let () = println (str_slice "hello" 1 3)
 
 let xs = [10, 20, 30]
@@ -17,7 +17,7 @@ let () = println (int_to_str total)`;
 
 const runProgram = `cat > programs/stdlib_demo.forge <<'FORGE'
 let () = println (int_to_str (str_length "hello"))
-let () = println (str_concat "hello" " world")
+let () = println ("hello" ^ " world")
 let () = println (str_slice "hello" 1 3)
 let xs = [10, 20, 30]
 let () = println (int_to_str (list_length xs))
@@ -81,7 +81,6 @@ function StandardLibraryPage() {
               <td>Strings</td>
               <td>
                 <code className="inline-code">str_length</code>,{' '}
-                <code className="inline-code">str_concat</code>,{' '}
                 <code className="inline-code">str_slice</code>
               </td>
             </tr>

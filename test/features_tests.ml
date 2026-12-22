@@ -61,16 +61,16 @@ let trait_tests =
       )
       "42\n";
     ok "default method"
-      "trait Greet<a> where\n  val name : a -> String\n  val greet : a -> String\n  let greet x = \"hello \" ^ name x\nend\nimpl Greet for Int where\n  name n = int_to_str n\nend\nlet () = print_string (greet 5)"
+      "trait Greet<a> where\n  val name : a -> String\n  val greet : a -> String\n  let greet x = \"hello \" ^ name x\nend\nimpl Greet for Int where\n  name n = int_to_str n\nend\nlet () = println (greet 5)"
       "hello 5\n";
     ok "overridden default method"
-      "trait Greet<a> where\n  val name : a -> String\n  val greet : a -> String\n  let greet x = \"hello \" ^ name x\nend\nimpl Greet for Int where\n  name n = int_to_str n,\n  greet n = \"hi \" ^ name n\nend\nlet () = print_string (greet 5)"
+      "trait Greet<a> where\n  val name : a -> String\n  val greet : a -> String\n  let greet x = \"hello \" ^ name x\nend\nimpl Greet for Int where\n  name n = int_to_str n,\n  greet n = \"hi \" ^ name n\nend\nlet () = println (greet 5)"
       "hi 5\n";
     ok "operator method"
       "trait Combine<a> where\n  val (<+>) : a -> a -> a\nend\nimpl Combine for Int where\n  (<+>) a b = a * 10 + b\nend\nlet () = println (1 <+> 2)"
       "12\n";
     ok "superclass requires"
-      "trait Named<a> where\n  val name : a -> String\nend\ntrait Loud<a> requires Named<a> where\n  val shout : a -> String\nend\nimpl Named for Int where\n  name n = int_to_str n\nend\nimpl Loud for Int where\n  shout n = name n ^ \"!\"\nend\nlet () = print_string (shout 3)"
+      "trait Named<a> where\n  val name : a -> String\nend\ntrait Loud<a> requires Named<a> where\n  val shout : a -> String\nend\nimpl Named for Int where\n  name n = int_to_str n\nend\nimpl Loud for Int where\n  shout n = name n ^ \"!\"\nend\nlet () = println (shout 3)"
       "3!\n";
     ok "impl with requires on element type"
       (size_trait
@@ -107,10 +107,9 @@ let trait_tests =
     ok "Semigroup for user type"
       "type Sum = | Sum of Int\nimpl Semigroup for Sum where\n  mappend a b = case (a, b) do | (Sum x, Sum y) -> Sum (x + y),\n  (++) a b = mappend a b\nend\nlet () = println (case Sum 1 ++ Sum 2 do | Sum v -> v)"
       "3\n";
-    ok "Monoid empty for String" "let () = print_string (empty ^ \"x\")" "x\n";
-    ok "inter brace syntax"
-      "inter Size<a> {\n  val size : a -> Int\n}\nimpl Size for Int {\n  size n = n + 1\n}\nlet () = println (size 1)"
-      "2\n";
+    ok "Monoid empty for String" "let () = println (empty ^ \"x\")" "x\n";
+    ok "former keywords are names" "let switch = 1\nlet enum = 2\nlet inter = 3\nlet () = println (switch + enum + inter)" "6\n";
+    ok "<> can be user-defined" "let (<>) a b = a - b\nlet () = println (5 <> 3)" "2\n";
   ]
 
 let trait_errors =
@@ -151,21 +150,9 @@ let macro_tests =
       "5\n";
     ok "macro brackets and braces"
       "macro_rules! add where\n  ($a:expr, $b:expr) => $a + $b\nend\nlet () = println (add!(1, 2) + add![3, 4] + add!{5, 6})" "21\n";
-    ok "repetition collects list" "macro_rules! collect where\n  ($($x:expr),*) => $x\nend\nlet () = println (list_length (collect!(1, 2, 3, 4)))"
+    ok "repetition collects list" "macro_rules! collect where\n  ($($x:expr),*) => [$($x),*]\nend\nlet () = println (list_length (collect!(1, 2, 3, 4)))"
       "4\n";
     ok "repetition transcribed" "macro_rules! sum where\n  ($($x:expr),*) => 0 $(+ $x)*\nend\nlet () = println (sum!(1, 2, 3))" "6\n";
-    ok "count_args builtin" "let () = println (count_args!(a, b, c))" "3\n";
-    ok "count_args empty" "let () = println (count_args!())" "0\n";
-    ok "vec builtin" "let () = println (list_length (vec!(1, 2, 3)))" "3\n";
-    (* README: stringify! yields "a string representation of argument
-       expression ASTs" (not source text), so only check it is a string that
-       mentions both operands. *)
-    ( "stringify builtin" >:: fun _ ->
-      let src = "let s = stringify!(1 + 2)\nlet () = println (str_length s > 0)" in
-      assert_both ~expected:"true\n" "stringify" src;
-      let r = interp "let () = print_string (stringify!(17 + 25))" in
-      assert_bool ("mentions operands: " ^ r.out) (contains r.out "17" && contains r.out "25") );
-    ok "concat builtin" "let () = print_string (concat!(\"a\", \"b\", \"c\"))" "abc\n";
     ok "macro using another macro" "macro_rules! one where\n  () => 1\nend\nmacro_rules! two where\n  () => one!() + one!()\nend\nlet () = println (two!())"
       "2\n";
     ok "macro ident fragment" "macro_rules! get where\n  ($x:ident) => $x\nend\nlet value = 9\nlet () = println (get!(value))" "9\n";
@@ -212,7 +199,7 @@ let module_tests =
       "type rec Value = | Num of Int | Clo of Lam\nand Lam = { params: List<String>, env: List<(String, Value)> }\ntype rec Tree<a> = | Leaf | Node of Info<a>\nand Info<a> = { v: a, kids: List<Tree<a>> }\nlet v = Clo { params: [\"x\"], env: [(\"y\", Num 1)] }\nlet l : Lam = { params: [], env: [] }\nlet rec sum t = case t do | Leaf -> 0 | Node i -> i.v + reduce_left (fn a -> fn k -> a + sum k) 0 i.kids\nlet () = println (case v do | Clo r -> list_length r.params + list_length r.env | _ -> 0, list_length l.env, sum (Node { v: 1, kids: [Leaf, Node { v: 2, kids: [] }] }))"
       "(2, 0, 3)\n";
     ok "impl for a named record type"
-      "type P = { x: Int, y: Int }\nimpl Show for P where\n  show p = \"P(\" ^ int_to_str p.x ^ \")\"\nend\nlet p : P = { x: 1, y: 2 }\nlet () = print_string (show p)"
+      "type P = { x: Int, y: Int }\nimpl Show for P where\n  show p = \"P(\" ^ int_to_str p.x ^ \")\"\nend\nlet p : P = { x: 1, y: 2 }\nlet () = println (show p)"
       "P(1)\n";
     ok "annotated patterns in case arms, functions and lets"
       "let f o = case o do | Some (x : Int) -> x + 1 | None -> 0\nlet g = fn (a, (b : String)) -> a ^ b\nlet h p = let (x, (_ : Int)) = p in x\nlet () = println (f (Some 41), g (\"a\", \"b\"), h (true, 2))"

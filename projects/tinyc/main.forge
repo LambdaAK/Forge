@@ -21,7 +21,7 @@ import "samples.forge"
 
 use Ast
 
-let say s = print_string s
+let say s = println s
 
 // The front end: source text to a checked program, or the first error.
 let front_end src =

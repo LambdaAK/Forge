@@ -19,4 +19,4 @@ mod Boxed where
   let out = render (Box 42)
 end
 
-let () = print_string Boxed.out
+let () = println Boxed.out
