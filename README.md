@@ -116,7 +116,7 @@ A **trait declaration** introduces a class name, optional type parameters, optio
 An **instance** is written **`impl Trait for Type where … end`**:
 
 - **`Type`** is the implementing type: monomorphic (`Int`, `Bool`, `String`, …), a type constructor applied to parameters (`List<a>`, `Option<a>`), etc., as allowed by the typechecker.
-- Inside **`where … end`**, you give one equation per method required by the trait (unless the trait gave a default `let` you are happy to inherit), written like a function definition without `let` — `show x = …`, `(++) x y = …` — and separated by commas.
+- Inside **`where … end`**, you give one equation per method required by the trait (unless the trait gave a default `let` you are happy to inherit), written like a function definition without `let` — `show x = …`, `(++) x y = …` — each starting on a new line (or separated by commas).
 - Instances may be **parameterized**: for example, `impl Semigroup for List<a>` in the prelude implements the trait for all element types `a` at once.
 
 Illustrative fragments (same ideas as [`prelude/prelude.forge`](prelude/prelude.forge)):

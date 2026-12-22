@@ -211,6 +211,7 @@ let rec bound_ids_in_sub_pat : sub_pat -> string list = function
 
 and bound_ids_in_pat : pat -> string list = function
   | SubPat sp -> bound_ids_in_sub_pat sp
+  | LocPat (_, p) -> bound_ids_in_pat p
   | ConsPat (sp, p) -> bound_ids_in_sub_pat sp @ bound_ids_in_pat p
 
 let collect_value_bindings (path : string list) (pat : pat) (sym : symbols) :
@@ -330,6 +331,7 @@ and rewrite_pat_local (sym : symbols) (path : string list)
     (uses : string list list) (p : pat) : pat =
   match p with
   | SubPat sp -> SubPat (rewrite_sub_pat_local sym path uses sp)
+  | LocPat (l, p) -> LocPat (l, rewrite_pat_local sym path uses p)
   | ConsPat (sp, rest) ->
       ConsPat
         (rewrite_sub_pat_local sym path uses sp, rewrite_pat_local sym path uses rest)
@@ -358,6 +360,7 @@ and qualify_pat_top (sym : symbols) (path : string list) (uses : string list lis
     (p : pat) : pat =
   match p with
   | SubPat sp -> SubPat (qualify_sub_pat_top sym path uses sp)
+  | LocPat (l, p) -> LocPat (l, qualify_pat_top sym path uses p)
   | ConsPat (sp, rest) ->
       ConsPat
         (qualify_sub_pat_top sym path uses sp, qualify_pat_top sym path uses rest)
@@ -436,7 +439,7 @@ let rec rewrite_expr (sym : symbols) (path : string list)
           bindings'
       in
       BindMutRec (bindings'', rewrite_expr sym path uses bound' body)
-  | Switch (scrut, branches) ->
+  | Switch (scrut, branches, pos) ->
       Switch
         ( rewrite_expr sym path uses bound scrut,
           List.map
@@ -444,7 +447,8 @@ let rec rewrite_expr (sym : symbols) (path : string list)
               let p' = rewrite_pat_local sym path uses p in
               let bound' = add_pat_bound_ids bound p' in
               (p', rewrite_expr sym path uses bound' rhs))
-            branches )
+            branches,
+          pos )
   | Block parts ->
       let rec rewrite_parts bound_acc acc = function
         | [] -> List.rev acc
@@ -539,10 +543,10 @@ and rewrite_term (sym : symbols) (path : string list) (uses : string list list)
   match t with
   | Mul (a, b) ->
       Mul (rewrite_term sym path uses bound a, rewrite_app_factor sym path uses bound b)
-  | Div (a, b) ->
-      Div (rewrite_term sym path uses bound a, rewrite_app_factor sym path uses bound b)
-  | Mod (a, b) ->
-      Mod (rewrite_term sym path uses bound a, rewrite_app_factor sym path uses bound b)
+  | Div (a, b, l) ->
+      Div (rewrite_term sym path uses bound a, rewrite_app_factor sym path uses bound b, l)
+  | Mod (a, b, l) ->
+      Mod (rewrite_term sym path uses bound a, rewrite_app_factor sym path uses bound b, l)
   | CustomTerm (op, a, b) ->
       CustomTerm
         ( op,

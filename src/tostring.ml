@@ -5,6 +5,7 @@ let indentations_with_newline (level : int) = "\n" ^ indentations level
 
 let rec string_of_pat : pat -> string = function
   | SubPat sub_pat -> string_of_sub_pat sub_pat
+  | LocPat (_, p) -> string_of_pat p
   | ConsPat (p1, p2) ->
       "Cons Pattern ("
       ^ indentations_with_newline 1
@@ -142,7 +143,7 @@ let rec string_of_expr (e : expr) (level : int) : string =
       ^ parts_string
       ^ indentations_with_newline level
       ^ ")"
-  | Switch (e, branches) ->
+  | Switch (e, branches, _) ->
       let e_string : string = string_of_expr e (level + 1) in
       let branches_string : string =
         String.concat
@@ -376,7 +377,7 @@ and string_of_arith_term (at : term) (level : int) =
       ^ string_of_app_factor af (level + 1)
       ^ indentations_with_newline level
       ^ ")"
-  | Div (f, af) ->
+  | Div (f, af, _) ->
       "Div ("
       ^ indentations_with_newline (level + 1)
       ^ string_of_arith_term f (level + 1)
@@ -385,7 +386,7 @@ and string_of_arith_term (at : term) (level : int) =
       ^ string_of_app_factor af (level + 1)
       ^ indentations_with_newline level
       ^ ")"
-  | Mod (f, af) ->
+  | Mod (f, af, _) ->
       "Mod ("
       ^ indentations_with_newline (level + 1)
       ^ string_of_arith_term f (level + 1)

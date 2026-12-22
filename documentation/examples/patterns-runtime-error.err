@@ -1,2 +1,2 @@
 warning: in `first`: this case is not exhaustive: `[]` is not matched
-error: runtime error: no pattern matched
+error: patterns-runtime-error.forge:1: runtime error: no pattern matched
