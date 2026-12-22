@@ -61,7 +61,7 @@ type front = {
 let source_line ~(file : string) ~(prefix_lines : int) (l : Loc.t) : string * int =
   match l.Loc.file with
   | Some f -> (f, l.line)
-  | None when l.line <= prefix_lines -> ("prelude.forge", l.line)
+  | None when l.line <= prefix_lines -> (Loc.prelude_file, l.line)
   | None -> (file, l.line - prefix_lines)
 
 (** The file and line of the name [d] defines: from the spans recorded while
@@ -105,7 +105,7 @@ and user_defn_line (fr : front) (d : Cexpr.c_defn) : int option =
     | EListEnumeration (a, b) ->
         first [ a; b ]
     | ETernary (a, b, c) -> first [ a; b; c ]
-    | ESwitch (a, brs) -> first (a :: List.map snd brs)
+    | ESwitch (a, brs, _) -> first (a :: List.map snd brs)
     | EVector es -> first es
     | ERecordLit fs -> first (List.map snd fs)
     | EFieldAccess (a, _) -> first_pos a
@@ -134,20 +134,7 @@ and user_defn_line (fr : front) (d : Cexpr.c_defn) : int option =
 (** A type error in [d]: [file:line: type error in `f`: <what clashed>],
     without the echo of the whole (desugared) definition. *)
 let defn_type_error (fr : front) (d : Cexpr.c_defn) (e : Typecheck.type_error) : string =
-  let msg = Diag.clean (Typecheck.string_of_type_check_error e) in
-  let msg =
-    Diag.strip_prefix ~prefix:"Type inference failed while checking definition: " msg
-  in
-  let msg =
-    let cut = "\n  in: " in
-    let n = String.length cut in
-    let rec find i =
-      if i + n > String.length msg then None
-      else if String.sub msg i n = cut then Some i
-      else find (i + 1)
-    in
-    match find 0 with Some i -> String.sub msg 0 i | None -> msg
-  in
+  let msg = Diag.clean_type_error (Typecheck.string_of_type_check_error e) in
   let name =
     match d with
     | Cexpr.CDefn (Cexpr.CIdPat x, _, _, _, _, _) | Cexpr.CDefnRec (Cexpr.CIdPat x, _, _, _, _, _)
@@ -198,6 +185,7 @@ let front_end ?(prelude = true) (src_path : string) : front =
   let prefix_lines = Diag.lines_in_prefix file_contents delta in
   Loc.reset ();
   Loc.enabled := true;
+  Loc.resolve := source_line ~file:src_path ~prefix_lines;
   Fun.protect ~finally:(fun () -> Loc.enabled := false) @@ fun () ->
   try
   let full_tokens =

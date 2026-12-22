@@ -146,7 +146,7 @@ let handle_command cmd static_env _dynamic_env type_env history =
             | Ok t ->
                 print_colored color_blue "Type: ";
                 print_colored_line color_cyan (string_of_c_type t)
-            | Error e -> print_error (Language.Diag.clean (string_of_type_check_error e)));
+            | Error e -> print_error (Language.Repl_kernel.type_error_text e));
             NoChange
         | Some (Definition _, []) ->
             print_error "Use :type with expressions, not definitions";
@@ -250,7 +250,7 @@ let load_file_into_env filename static_env dynamic_env type_env =
           print_colored_line color_green ("Loaded " ^ filename);
           (ms, md, mt)
       | Language.Typecheck.Error e ->
-          print_error (Language.Diag.clean (string_of_type_check_error e));
+          print_error (Language.Repl_kernel.type_error_text e);
           (static_env, dynamic_env, type_env)
   with e ->
     let msg =

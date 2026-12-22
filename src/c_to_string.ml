@@ -243,7 +243,7 @@ let rec string_of_expr : c_expr -> string = function
   | ETernary (cond, t_branch, f_branch) ->
       "if " ^ string_of_expr cond ^ " then " ^ string_of_expr t_branch
       ^ " else " ^ string_of_expr f_branch
-  | ESwitch (e, branches) ->
+  | ESwitch (e, branches, _) ->
       "match " ^ string_of_expr e ^ " with\n"
       ^ String.concat "\n"
           (List.map
@@ -256,8 +256,8 @@ let rec string_of_expr : c_expr -> string = function
         | CPlus -> "+"
         | CMinus -> "-"
         | CMul -> "*"
-        | CDiv -> "/"
-        | CMod -> "%"
+        | CDiv _ -> "/"
+        | CMod _ -> "%"
         | CConcat -> "^"
         | CEQ -> "="
         | CNE -> "!="

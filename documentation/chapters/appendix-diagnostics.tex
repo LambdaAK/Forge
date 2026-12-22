@@ -109,7 +109,11 @@ is used is ambiguous here}). An annotation resolves it:
 
 \section{Run-time errors}
 
-Run-time errors start with \texttt{runtime error:}.
+A run-time error has the form \texttt{file:line: runtime error:} and the
+message, where the line is that of the \tc{case}, the pattern or the division
+that failed. Inside a function of the prelude, the error names the function
+instead: \texttt{runtime error: no pattern matched in
+\textasciigrave list\_head\textasciigrave}.
 
 \begin{center}\small
 \begin{tabularx}{\textwidth}{@{}l X@{}}

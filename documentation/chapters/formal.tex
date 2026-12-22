@@ -34,7 +34,7 @@ typewriter type.
 \prodn{trait}{\kw{trait} \nt{Name} \tk{<} \nt{tparam} \tk{>} $[$\kw{requires} \nt{constraints}$]$ \kw{where} $\{$ \nt{titem} $\}$ \kw{end}}
 \prodn{tparam}{\nt{tyvar} $|$ \nt{tyvar} \tk{<\_>}}
 \prodn{titem}{\kw{val} \nt{name} \tk{:} \nt{type} $|$ \kw{let} \nt{name} $\{$ \nt{param} $\}$ \tk{=} \nt{expr}}
-\prodn{impl}{\kw{impl} \nt{Name} \kw{for} \nt{type} $[$\kw{requires} \nt{constraints}$]$ \kw{where} \nt{method} $\{$ \tk{,} \nt{method} $\}$ \kw{end}}
+\prodn{impl}{\kw{impl} \nt{Name} \kw{for} \nt{type} $[$\kw{requires} \nt{constraints}$]$ \kw{where} $[$ \nt{method} $\{$ \tk{,} \nt{method} $\}$ $]$ \kw{end}}
 \prodn{method}{\nt{name} $\{$ \nt{param} $\}$ \tk{=} \nt{expr}}
 \prodn{constraints}{\nt{Name}\tk{<}\nt{type}\tk{>} $\{$ \tk{,} \nt{Name}\tk{<}\nt{type}\tk{>} $\}$}
 \end{ebnf}

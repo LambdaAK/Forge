@@ -257,7 +257,7 @@ let rec first_offset (e : c_expr) : int option =
   | EBindMutRec (bs, b) -> first (List.map (fun (_, _, e, _, _) -> e) bs @ [ b ])
   | EBlock _ -> None
   | ETernary (a, b, c) -> first [ a; b; c ]
-  | ESwitch (s, brs) -> first (s :: List.map snd brs)
+  | ESwitch (s, brs, _) -> first (s :: List.map snd brs)
   | EVector es -> first es
   | EListComprehension (b, gs) -> first (b :: List.map snd gs)
   | ERecordLit fs -> first (List.map snd fs)
@@ -291,7 +291,7 @@ let check_defn (cx : ctx) (d : c_defn) : warning list =
   in
   let rec walk (e : c_expr) : unit =
     match e with
-    | ESwitch (s, brs) ->
+    | ESwitch (s, brs, _) ->
         check_switch e s brs;
         walk s;
         List.iter (fun (_, b) -> walk b) brs

@@ -247,8 +247,9 @@ let error_surface_tests : test list =
       (fun i expr ->
         (Printf.sprintf "err_type_%03d" i) >:: fun _ ->
         let msg = eval_error ~state:(Lazy.force st) ~expr in
+        assert_bool ("internals shown for: " ^ expr) (not (contains_sub msg "constraints"));
         assert_bool ("Expected type error surface for: " ^ expr)
-          (contains_sub msg "Type inference failed"
+          (contains_sub msg "cannot match "
           || contains_sub msg "Type mismatch"
           || contains_sub msg "Field "
           || contains_sub msg "Other error"

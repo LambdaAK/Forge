@@ -48,7 +48,8 @@ type fctx = {
   mutable blocks : (string * block) list;  (** finished blocks, last first *)
   mutable label : string;  (** the open block *)
   mutable instrs : instr list;  (** its instructions, last first *)
-  mutable abort_label : string option;  (** shared "no pattern matched" block *)
+  mutable aborts : (string * string) list;
+      (** where a match can fail, and the label of the block that reports it *)
 }
 
 let counter = ref 0
@@ -57,7 +58,7 @@ let fresh (prefix : string) : string =
   incr counter;
   Printf.sprintf "%s%d" prefix !counter
 
-let new_fctx () = { blocks = []; label = "entry"; instrs = []; abort_label = None }
+let new_fctx () = { blocks = []; label = "entry"; instrs = []; aborts = [] }
 let emit (fc : fctx) (i : instr) : unit = fc.instrs <- i :: fc.instrs
 
 let assign (fc : fctx) (r : rhs) : operand =
@@ -73,19 +74,24 @@ let open_block (fc : fctx) (l : string) : unit =
   fc.instrs <- []
 
 (** Label of a block that reports a failed match (a run-time error). *)
-let abort_label (fc : fctx) : string =
-  match fc.abort_label with
+let abort_label (fc : fctx) (w : string) : string =
+  match List.assoc_opt w fc.aborts with
   | Some l -> l
   | None ->
       let l = fresh "nomatch" in
-      fc.abort_label <- Some l;
+      fc.aborts <- (w, l) :: fc.aborts;
       l
+
+let where_pat (p : pat) : string =
+  match PatTbl.find_opt pat_where p with Some w -> w | None -> ""
 
 let finish (fc : fctx) : (string * block) list =
   let extra =
-    match fc.abort_label with
-    | Some l -> [ (l, { label = l; instrs = [ VoidCall ("abort", []) ]; term = Unreachable }) ]
-    | None -> []
+    List.rev_map
+      (fun (w, l) ->
+        let msg = ConstStr (Loc.runtime_message w "no pattern matched") in
+        (l, { label = l; instrs = [ VoidCall ("abort", [ msg ]) ]; term = Unreachable }))
+      fc.aborts
   in
   List.rev fc.blocks @ extra
 
@@ -96,6 +102,10 @@ let add_func (f : func_def) : unit = funcs := f :: !funcs
 (** Return [r] (of type [t]) from the function being built. *)
 let ret (fc : fctx) (t : Tast.ty) (r : operand) : unit =
   if ity t = Unit then close fc (Ret None) else close fc (Ret (Some r))
+
+(** Division checks for zero, and says [w] if it is. *)
+let divide (fc : fctx) (f : string) (w : string) (a : operand) (b : operand) : operand =
+  assign fc (Call (f, [ a; b; ConstStr (Loc.runtime_message w "division by zero") ]))
 
 (** A direct call; [Unit]-returning functions are void. *)
 let call (fc : fctx) (sym : string) (args : operand list) (rt : Min_ir.ty) : operand =
@@ -162,7 +172,7 @@ let rec vars_in (acc : string list ref) (e : expr) : unit =
   | LetRec (bs, b) ->
       List.iter (fun (_, x) -> go x) bs;
       go b
-  | Case (s, brs) ->
+  | Case (s, brs, _) ->
       go s;
       List.iter (fun (_, b) -> go b) brs
   | If (a, b, c) ->
@@ -594,7 +604,7 @@ let rec lower (fc : fctx) (env : env) (e : expr) : operand =
       lower fc (SM.add x (BKnown k) env) body
   | Let (p, e1, e2) ->
       let v = lower fc env e1 in
-      let env = match_pat fc env p v (abort_label fc) in
+      let env = match_pat fc env p v (abort_label fc (where_pat p)) in
       lower fc env e2
   | LetRec (bs, body) ->
       List.iter
@@ -608,7 +618,7 @@ let rec lower (fc : fctx) (env : env) (e : expr) : operand =
       let env_rec = List.fold_left (fun env (x, k) -> SM.add x (BKnown k) env) env ks in
       List.iter2 (fun (_, k) (_, lam) -> gen_direct k env_rec lam) ks bs;
       lower fc env_rec body
-  | Case (s, brs) ->
+  | Case (s, brs, w) ->
       let v = lower fc env s in
       let join = fresh "L" in
       let results =
@@ -623,7 +633,7 @@ let rec lower (fc : fctx) (env : env) (e : expr) : operand =
             (from, r))
           brs
       in
-      close fc (Br (abort_label fc));
+      close fc (Br (abort_label fc w));
       open_block fc join;
       phi fc e.ty results
   | If (c, a, b) ->
@@ -696,7 +706,7 @@ and gen_direct (k : known) (env : env) (lam : expr) : unit =
   let env = List.fold_left (fun env (c, t, x) -> SM.add x (BVal (Local c, t)) env) env caps in
   let args = List.map (fun (p : pat) -> (fresh "a", ity p.pty, p)) ps in
   let env =
-    List.fold_left (fun env (a, _, p) -> match_pat fc env p (Local a) (abort_label fc)) env args
+    List.fold_left (fun env (a, _, p) -> match_pat fc env p (Local a) (abort_label fc (where_pat p))) env args
   in
   let r = lower fc env body in
   ret fc body.ty r;
@@ -778,8 +788,8 @@ and lower_bop fc env (t : Tast.ty) (op : c_bop) (a : expr) (b : expr) : operand 
       | CPlus -> bin Add
       | CMinus -> bin Sub
       | CMul -> bin Mul
-      | CDiv -> bin Div
-      | CMod -> bin Mod
+      | CDiv w -> divide fc "ls_idiv" w av bv
+      | CMod w -> divide fc "ls_imod" w av bv
       | CCons -> assign fc (ListCons { elem_ty = ity a.ty; head = av; tail = bv })
       | CConcat -> assign fc (Call ("str_concat", [ av; bv ]))
       | CEQ -> equal_values fc a.ty av bv
@@ -904,7 +914,7 @@ let program (items : Tast.program) : Min_ir.prog =
     (function
       | Tast.Val (p, e) ->
           let v = lower fc SM.empty e in
-          let env = match_pat fc SM.empty p v (abort_label fc) in
+          let env = match_pat fc SM.empty p v (abort_label fc (where_pat p)) in
           List.iter
             (fun (x, t) ->
               match SM.find_opt x env with

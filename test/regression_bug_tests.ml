@@ -86,11 +86,11 @@ let bug1_block_error_propagation =
     ( "non-last expr with pattern match failure propagates error" >:: fun _ ->
       let result = eval_expr_in_empty_env "{ (case [] do | h :: _ -> h); 99 }" in
       (match result with
-      | Error (OtherError _) -> ()
+      | Error (Located (_, "no pattern matched")) -> ()
       | Ok v ->
           assert_failure ("Expected error, got Ok: " ^ string_of_value v)
       | Error e ->
-          assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
+          assert_failure ("Expected Located, got: " ^ string_of_eval_error e)) );
 
     ( "non-last expr with unbound variable propagates error" >:: fun _ ->
       let result = eval_expr_in_empty_env "{ undefined_var_xyz; 42 }" in
@@ -104,11 +104,11 @@ let bug1_block_error_propagation =
     ( "error in second-of-three block expressions propagates" >:: fun _ ->
       let result = eval_expr_in_empty_env "{ 1; (case [] do | h :: _ -> h); 3 }" in
       (match result with
-      | Error (OtherError _) -> ()
+      | Error (Located (_, "no pattern matched")) -> ()
       | Ok v ->
           assert_failure ("Expected error, got Ok: " ^ string_of_value v)
       | Error e ->
-          assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
+          assert_failure ("Expected Located, got: " ^ string_of_eval_error e)) );
 
     ( "block with no errors evaluates to last expression" >:: fun _ ->
       let result = eval_expr_in_empty_env "{ 1; 2; 99 }" in
@@ -128,20 +128,20 @@ let bug2_div_by_zero =
     ( "integer division by zero returns eval error" >:: fun _ ->
       let result = eval_expr_in_empty_env "1 / 0" in
       (match result with
-      | Error (OtherError msg) -> assert_bool "message mentions zero" (String.length msg > 0)
+      | Error (Located (_, msg)) -> assert_equal ~printer:Fun.id "division by zero" msg
       | Ok v ->
-          assert_failure ("Expected OtherError, got Ok: " ^ string_of_value v)
+          assert_failure ("Expected Located, got Ok: " ^ string_of_value v)
       | Error e ->
-          assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
+          assert_failure ("Expected Located, got: " ^ string_of_eval_error e)) );
 
     ( "division by zero via variable returns eval error" >:: fun _ ->
       let result = eval_expr_in_empty_env "let x = 0 in 5 / x" in
       (match result with
-      | Error (OtherError _) -> ()
+      | Error (Located (_, "division by zero")) -> ()
       | Ok v ->
-          assert_failure ("Expected OtherError, got Ok: " ^ string_of_value v)
+          assert_failure ("Expected Located, got Ok: " ^ string_of_value v)
       | Error e ->
-          assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
+          assert_failure ("Expected Located, got: " ^ string_of_eval_error e)) );
 
     ( "normal division still works" >:: fun _ ->
       assert_equal (Ok (IntegerValue 5L)) (eval_expr_in_empty_env "10 / 2") );
@@ -159,20 +159,20 @@ let bug3_mod_by_zero =
     ( "modulo by zero returns eval error" >:: fun _ ->
       let result = eval_expr_in_empty_env "5 % 0" in
       (match result with
-      | Error (OtherError _) -> ()
+      | Error (Located (_, "division by zero")) -> ()
       | Ok v ->
-          assert_failure ("Expected OtherError, got Ok: " ^ string_of_value v)
+          assert_failure ("Expected Located, got Ok: " ^ string_of_value v)
       | Error e ->
-          assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
+          assert_failure ("Expected Located, got: " ^ string_of_eval_error e)) );
 
     ( "modulo by zero via variable returns eval error" >:: fun _ ->
       let result = eval_expr_in_empty_env "let n = 0 in 10 % n" in
       (match result with
-      | Error (OtherError _) -> ()
+      | Error (Located (_, "division by zero")) -> ()
       | Ok v ->
-          assert_failure ("Expected OtherError, got Ok: " ^ string_of_value v)
+          assert_failure ("Expected Located, got Ok: " ^ string_of_value v)
       | Error e ->
-          assert_failure ("Expected OtherError, got: " ^ string_of_eval_error e)) );
+          assert_failure ("Expected Located, got: " ^ string_of_eval_error e)) );
 
     ( "normal modulo still works" >:: fun _ ->
       assert_equal (Ok (IntegerValue 1L)) (eval_expr_in_empty_env "7 % 3") );

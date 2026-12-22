@@ -44,7 +44,7 @@ and desc =
   | Lam of pat * expr
   | Let of pat * expr * expr
   | LetRec of (string * expr) list * expr
-  | Case of expr * (pat * expr) list
+  | Case of expr * (pat * expr) list * string  (** where: see {!Loc.where} *)
   | If of expr * expr * expr
   | Bop of c_bop * expr * expr
   | Tuple of expr list
@@ -53,6 +53,17 @@ and desc =
   | Record of (string * expr) list  (** all fields, in source (evaluation) order *)
   | Field of expr * string
   | Update of expr * (string * expr) list
+
+(** Where the patterns of [Let], [Lam] and [Val] that can fail are, by
+    physical identity. *)
+module PatTbl = Hashtbl.Make (struct
+  type t = pat
+
+  let equal = ( == )
+  let hash = Hashtbl.hash
+end)
+
+let pat_where : string PatTbl.t = PatTbl.create 64
 
 type item =
   | Fun of string * expr  (** a top-level function: its body is a [Lam] *)
@@ -107,7 +118,7 @@ let rec show (e : expr) : string =
   | Let (p, a, b) -> "(let " ^ show_pat p ^ " = " ^ show a ^ " in " ^ show b ^ ")"
   | LetRec (bs, b) ->
       "(let rec " ^ String.concat " and " (List.map (fun (x, a) -> x ^ " = " ^ show a) bs) ^ " in " ^ show b ^ ")"
-  | Case (s, brs) ->
+  | Case (s, brs, _) ->
       "(case " ^ show s ^ " of " ^ String.concat " | " (List.map (fun (p, b) -> show_pat p ^ " -> " ^ show b) brs) ^ ")"
   | If (c, a, b) -> "(if " ^ show c ^ " then " ^ show a ^ " else " ^ show b ^ ")"
   | Bop (_, a, b) -> "(" ^ show a ^ " <op> " ^ show b ^ ")"

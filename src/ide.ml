@@ -539,7 +539,7 @@ let analyze ~(src_path : string) ~(source : string) : string =
             in
             List.iter (fun (_, _, e1, _, _) -> walk sc e1) bs;
             walk sc body
-        | ESwitch (s, brs) ->
+        | ESwitch (s, brs, _) ->
             walk scope s;
             List.iter
               (fun (p, body) ->

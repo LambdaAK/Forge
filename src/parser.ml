@@ -158,6 +158,16 @@ module ParserUtils = struct
   (** Line of the token that has this many tokens from it to the end. *)
   let line_of_remaining : (int -> int) ref = ref (fun _ -> 0)
 
+  (** Set while [line_of_remaining] is valid (macro bodies are parsed later,
+      from their own token lists). *)
+  let parsing_file = ref false
+
+  (** Position of the first of [tokens], when a source file is being parsed. *)
+  let position (tokens : token_type list) : pos =
+    if !Loc.enabled && !parsing_file then
+      Some (!Loc.file, !line_of_remaining (List.length tokens))
+    else None
+
   let note_failure (tokens : token_type list) : unit =
     match !suffix_index with
     | None -> ()
@@ -236,14 +246,15 @@ module ParserUtils = struct
         | Relop s -> CustomRelExpr (s, rel_expr, arith_expr)
         | _ -> failwith "impossible")
 
+  (* Each factor comes with the tokens it starts at. *)
   let combine_factors_into_term factors mulops =
     combine_expressions factors mulops
-      (fun f -> Factor f)
-      (fun term factor mulop ->
+      (fun (f, _) -> Factor f)
+      (fun term (factor, at) mulop ->
         match mulop with
         | Mulop "*" -> Mul (term, factor)
-        | Mulop "/" -> Div (term, factor)
-        | Mulop "%" -> Mod (term, factor)
+        | Mulop "/" -> Div (term, factor, position at)
+        | Mulop "%" -> Mod (term, factor, position at)
         | Mulop s -> CustomTerm (s, term, factor)
         | _ -> failwith "impossible")
 
@@ -614,7 +625,23 @@ end = struct
           let* pat = pat_parser () in
           return (ConsPat (sub_pat, pat))
 
-    let pat_parser : pat parser = pat_parser ()
+    (** Whether a value of its type may fail to match (constructors count,
+        whatever their type). *)
+    let rec refutable : pat -> bool = function
+      | ConsPat _ | LocPat _ -> true
+      | SubPat sp -> (
+          match sp with
+          | IdPat _ | UnitPat | WildcardPat | InfixPat _ -> false
+          | VectorPat ps -> List.exists refutable ps
+          | RecordPat fs -> List.exists (fun (_, p) -> refutable p) fs
+          | Pat p | AnnotPat (p, _) -> refutable p
+          | IntPat _ | CharPat _ | StringPat _ | BoolPat _ | NilPat | VariantPat _ -> true)
+
+    let pat_parser : pat parser =
+     fun tokens ->
+      match pat_parser () tokens with
+      | Some (p, rest) when !Loc.enabled && refutable p -> Some (LocPat (position tokens, p), rest)
+      | r -> r
   end
 
   include PatParser
@@ -949,7 +976,12 @@ end = struct
   let term_op_parser : term parser =
     (* first, parse app_factors separated by delimiters *)
     let* app_factors, seps =
-      parse_with_delims signed_app_factor_parser (function
+      parse_with_delims
+        (fun tokens ->
+          (let* af = signed_app_factor_parser in
+           return (af, tokens))
+            tokens)
+        (function
         | Plus | Minus | Times | Mod | Divide | Mulop _ -> true
         | _ -> false)
     in
@@ -1228,12 +1260,13 @@ end = struct
       Branches have the form
       | pat -> expr
     *)
-    let* () = expect_token Case in
+    fun tokens ->
+    (let* () = expect_token Case in
     let* e = expr_parser () in
     let* () = expect_token Do in
     (* parse the branches (at least one) *)
     let* branches = parse_several (branch_parser ()) in
-    if branches = [] then fail else return (Switch (e, branches))
+    if branches = [] then fail else return (Switch (e, branches, position tokens))) tokens
 
   and expr_parser () : expr parser =
     block_parser () <|> function_parser () <|> bind_rec_parser ()
@@ -1767,7 +1800,7 @@ end = struct
       <|> return []
     in
     let* () = expect_token Where in
-    let* impls = parse_one_or_more_opt_commas impl_row_parser in
+    let* impls = parse_one_or_more_opt_commas impl_row_parser <|> return [] in
     let* () = expect_token End in
     return (InstanceDef (cls, head_ty, requires, impls))
 
@@ -2209,6 +2242,8 @@ and parse_one_program (tokens : Lex.token list) : program =
     else arr.(total - 1).Lex.line
   in
   line_of_remaining := (fun n -> line_of_index (max 0 (total - n)));
+  parsing_file := true;
+  Fun.protect ~finally:(fun () -> parsing_file := false) @@ fun () ->
   let near i =
     if i >= total then "unexpected end of input"
     else "syntax error near `" ^ Lex.source_of_token_type arr.(i).Lex.token_type ^ "`"
