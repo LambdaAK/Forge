@@ -23,6 +23,7 @@ type eval_error =
   | UnboundVariable of string
   | TypeError of string
   | OtherError of string
+  | Located of string * string  (** where (see {!Loc.where}), message *)
 
 (** [eval_result] is a monad that represents the result of an evaluation.
     - [Ok x] represents a successful evaluation with result [x]
@@ -56,6 +57,9 @@ let ( >>= ) (x : 'a eval_result) (f : 'a -> 'b eval_result) : 'b eval_result =
       return (x + y)
     ]} *)
 let ( let* ) = ( >>= )
+
+(** The value a pattern must match does not. *)
+let no_match (p : c_pat) : 'a eval_result = Error (Located (Loc.where_pat p, "no pattern matched"))
 
 (** [unwrap_eval_result result] unwraps an eval_result, returning the value if
     successful or failing with an error message if the result is an error.
@@ -565,7 +569,7 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
             eval_vector (v :: acc) rest
       in
       eval_vector [] expressions
-  | ESwitch (e, branches) -> (
+  | ESwitch (e, branches, w) -> (
       let* v_raw : value = eval_c_expr e env in
       let v = resolve_tc_method_value env v_raw in
       (* see if v matches any pattern in branches *)
@@ -581,7 +585,7 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
       in
 
       match find_bindings_and_body_if_possible branches v with
-      | None -> Error (OtherError "no pattern matched")
+      | None -> Error (Located (w, "no pattern matched"))
       | Some (bindings, e) -> eval_c_expr e (bindings @ env))
   | ETernary (e1, e2, e3) -> (
       let* v1 : value = eval_c_expr e1 env in
@@ -613,14 +617,14 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
               (* Regular function application *)
               match bind_pat p v2 with
               | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-              | None -> Error (OtherError "no pattern matched")))
+              | None -> no_match p))
       (* recursive function *)
       | RecursiveFunctionClosure (env'_ref, p, _, e) -> (
           let env' : env = !env'_ref in
           let env_for_body = env' in
           match bind_pat p v2 with
           | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-          | None -> Error (OtherError "no pattern matched"))
+          | None -> no_match p)
       | TypeClassMethod (cls_name, method_name) ->
           dispatch_typeclass_method_args env cls_name method_name [ v2 ]
       | TypeClassMethodPending (cls_name, method_name, applied_args) ->
@@ -653,7 +657,7 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
             bind_pat pattern v1_rec
           in
           match recursive_bindings_option with
-          | None -> Error (OtherError "no pattern matched")
+          | None -> no_match pattern
           | Some recursive_bindings ->
               env_ref := recursive_bindings @ env;
               eval_c_expr e2 (recursive_bindings @ env))
@@ -661,7 +665,7 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
           (* evaluate a regular let expression *)
           let new_bindings_option : env option = bind_pat pattern v1_rec in
           match new_bindings_option with
-          | None -> Error (OtherError "no pattern matched")
+          | None -> no_match pattern
           | Some new_bindings -> eval_c_expr e2 (new_bindings @ env)))
   | EBindMutRec (bindings, body) ->
       (* For mutually recursive bindings: 1. Evaluate all bodies to get closures
@@ -686,8 +690,7 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
               in
               match bind_pat pat value_rec with
               | None ->
-                  Error
-                    (OtherError "no pattern matched")
+                  no_match pat
               | Some new_bindings ->
                   process_bindings ((new_bindings, env_ref_opt) :: acc) rest)
         in
@@ -764,13 +767,13 @@ and apply_function_value env v_fn v_arg : value eval_result =
       | _ -> (
           match bind_pat p v_arg with
           | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-          | None -> Error (OtherError "no pattern matched")))
+          | None -> no_match p))
   | RecursiveFunctionClosure (env'_ref, p, _, e) -> (
       let env' : env = !env'_ref in
       let env_for_body = env' in
       match bind_pat p v_arg with
       | Some env'' -> eval_c_expr e (env'' @ env_for_body)
-      | None -> Error (OtherError "no pattern matched"))
+      | None -> no_match p)
   | TypeClassMethod (cls_name, method_name) ->
       dispatch_typeclass_method_args env cls_name method_name [ v_arg ]
   | TypeClassMethodPending (cls_name, method_name, applied_args) ->
@@ -1077,11 +1080,11 @@ and eval_bop (op : c_bop) (e1 : c_expr) (e2 : c_expr) (env : env) :
       | CPlus, IntegerValue a, IntegerValue b -> IntegerValue (Int64.add a b) |> return
       | CMinus, IntegerValue a, IntegerValue b -> IntegerValue (Int64.sub a b) |> return
       | CMul, IntegerValue a, IntegerValue b -> IntegerValue (Int64.mul a b) |> return
-      | CDiv, IntegerValue a, IntegerValue b ->
-          if Int64.equal b 0L then Error (OtherError "division by zero")
+      | CDiv w, IntegerValue a, IntegerValue b ->
+          if Int64.equal b 0L then Error (Located (w, "division by zero"))
           else IntegerValue (Int64.div a b) |> return
-      | CMod, IntegerValue a, IntegerValue b ->
-          if Int64.equal b 0L then Error (OtherError "division by zero")
+      | CMod w, IntegerValue a, IntegerValue b ->
+          if Int64.equal b 0L then Error (Located (w, "division by zero"))
           else IntegerValue (Int64.rem a b) |> return
       | CConcat, StringValue s1, StringValue s2 ->
           StringValue (s1 ^ s2) |> return
@@ -1130,7 +1133,7 @@ and initial_env () : (string * value) list eval_result =
   let rec map_env acc = function
     | [] -> Ok (List.rev acc @ built_ins_values)
     | (id, code) :: rest -> (
-        match eval_c_empty_env code with
+        match Loc.in_builtin id (fun () -> eval_c_empty_env code) with
         | Ok v -> map_env ((id, v) :: acc) rest
         | Error e ->
             Error
@@ -1266,7 +1269,7 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
       let* value = eval_c_expr body env in
       (* Try to bind the pattern to the value *)
       match bind_pat pat value with
-      | None -> Error (OtherError "no pattern matched")
+      | None -> no_match pat
       | Some new_bindings ->
           List.iter
             (fun (_, v) -> backpatch_recursive_closures new_bindings v)
@@ -1285,7 +1288,7 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
       in
       (* Try to bind the pattern to the recursive value *)
       match bind_pat pat value_rec with
-      | None -> Error (OtherError "no pattern matched")
+      | None -> no_match pat
       | Some new_bindings ->
           (* If it's a recursive function, backpatch the environment *)
           (match value_rec with
@@ -1316,9 +1319,7 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
               in
               match bind_pat pat value_rec with
               | None ->
-                  Error
-                    (OtherError
-                       "no pattern matched")
+                  no_match pat
               | Some new_bindings ->
                   process_defns ((new_bindings, env_ref_opt) :: acc) rest)
         in
@@ -1441,8 +1442,8 @@ and string_of_bop = function
   | CPlus -> "+"
   | CMinus -> "-"
   | CMul -> "*"
-  | CDiv -> "/"
-  | CMod -> "%"
+  | CDiv _ -> "/"
+  | CMod _ -> "%"
   | CConcat -> "^"
   | CEQ -> "=="
   | CNE -> "!="
@@ -1483,3 +1484,5 @@ and string_of_eval_error = function
   | UnboundVariable s -> "Unbound variable: " ^ s
   | TypeError s -> "Type error: " ^ s
   | OtherError s -> "Error: " ^ s
+  | Located (w, s) ->
+      "Error: " ^ if String.starts_with ~prefix:"in " w then s ^ " " ^ w else s

@@ -7,7 +7,7 @@ open Forge_test_util
 
 type expected =
   | Prints of string
-  | Stops of string * string  (** standard output, then the run-time error *)
+  | Stops of string * string  (** standard output, then the error *)
   | Rejected of string  (** the message, both back ends; [DIR] is the program's directory *)
 
 let replace ~sub ~by s =
@@ -51,8 +51,14 @@ let case ?(others = []) name (src : string) (expected : expected) =
       check "interpreter" 0 out "" interpreted;
       native 0 out ""
   | Stops (out, msg) ->
-      let err = "error: runtime error: " ^ msg ^ "\n" in
-      check "interpreter" 1 out err interpreted;
+      let err = "error: " ^ msg ^ "\n" in
+      (* Warnings are tested elsewhere. *)
+      let errors s =
+        String.split_on_char '\n' s
+        |> List.filter (fun l -> not (String.starts_with ~prefix:"warning: " l))
+        |> String.concat "\n"
+      in
+      check "interpreter" 1 out err { interpreted with err = errors interpreted.err };
       native 1 out err
   | Rejected msg ->
       check "interpreter" 1 "" ("error: " ^ msg ^ "\n") interpreted;
@@ -138,10 +144,10 @@ let values =
          ])
       (Prints "[3, 3, 0]\n[true, false, false, true]\n[97, 0, 98, 0, 98]\n2\na\000b");
     case "a top-level let that cannot match" "let Some z = None\nlet () = println (z + 1)"
-      (Stops ("", "no pattern matched"));
+      (Stops ("", "main.forge:1: runtime error: no pattern matched"));
     case "a local let that cannot match"
       "let () = print \"go\\n\"\nlet f u = { let Some (x, y) = None in if x then y ^ \"a\" else \"b\" }\nlet () = println (f ())"
-      (Stops ("go\n", "no pattern matched"));
+      (Stops ("go\n", "main.forge:2: runtime error: no pattern matched"));
     case "a polymorphic function bound by a pattern"
       (lines
          [
@@ -200,7 +206,7 @@ let recursion =
          ])
       (Prints "(0, true, done)\n");
     case "endless recursion is reported" "let rec f n = n :: f (n + 1)\nlet () = println (f 0)"
-      (Stops ("", "stack overflow (too deep a recursion; FORGE_STACK_MB sets the stack size)"));
+      (Stops ("", "runtime error: stack overflow (too deep a recursion; FORGE_STACK_MB sets the stack size)"));
   ]
 
 let trait_q = "trait Q<a> where\n  val q : a -> Int\n  val w : a -> Int\nend\n"
@@ -269,6 +275,86 @@ let modules =
       (Rejected "main.forge:4: type error in `M.bad`: cannot match String with Int");
   ]
 
+let impls =
+  let q = "trait Q<a> where\n  val q : a -> Int\n  val w : a -> a -> Int\nend\n" in
+  [
+    case "methods on lines of their own"
+      (q ^ "impl Q for Int where\n  q x = x\n  w x y = x + y\nend\nlet () = println (q 1 + w 1 2)")
+      (Prints "4\n");
+    case "methods separated by commas"
+      (q ^ "impl Q for Int where q x = x, w x y = x + y end\nlet () = println (q 1 + w 1 2)")
+      (Prints "4\n");
+    case "bodies over several lines, operators, patterns"
+      (lines
+         [
+           "type T = | A | B of Int";
+           q ^ "impl Q for T where";
+           "  q x = case x do | A -> 0 | B n -> n";
+           "  // between";
+           "  w (B n) _ =";
+           "    let k = 1 in";
+           "    let f";
+           "      x = x + k in";
+           "    f n";
+           "end";
+           "trait Op<a> where";
+           "  val (<+>) : a -> a -> a";
+           "  val neg : a -> a";
+           "end";
+           "impl Op for Int where";
+           "  neg x = {";
+           "    let g y = 0 - y in";
+           "    g x";
+           "  }";
+           "  (<+>) a b = a + b";
+           "end";
+           "let () = println (q (B 3) + w (B 1) A, 1 <+> neg 5)";
+         ])
+      (Prints "(5, -4)\n");
+    case "an empty impl"
+      "trait D<a> where\n  val d : a -> Int\n  let d x = 1\nend\nimpl D for Int where\nend\nlet () = println (d 5)"
+      (Prints "1\n");
+    case "an empty impl without defaults" (q ^ "impl Q for Int where end")
+      (Rejected "main.forge:5: impl of Q is missing method: q");
+  ]
+
+let no_match = "runtime error: no pattern matched"
+let by_zero = "runtime error: division by zero"
+
+let error_lines =
+  [
+    case "a case" "let f x =\n  1 + (\n  case x do\n  | [] -> 1)\nlet () = println (f [])\nlet () = println (f [1])"
+      (Stops
+         ("2\n", "main.forge:3: " ^ no_match));
+    case "two places in one function"
+      "let f a b =\n  let Some x = a in\n  let Some y = b in\n  x + y\nlet () = println (f (Some 1) (Some 2))\nlet () = println (f (Some 1) None)"
+      (Stops ("3\n", "main.forge:3: " ^ no_match));
+    case "a parameter" "let one = 1\nlet f (Some x) = x\nlet () = println (f (Some one))\nlet () =\n  println (f None)"
+      (Stops ("1\n", "main.forge:2: " ^ no_match));
+    case "a top-level pattern" "let () = println 1\n\nlet (1, x) = (2, 3)" (Stops ("1\n", "main.forge:3: " ^ no_match));
+    case "a division" "let f a b =\n  a\n  / b\nlet () = println (f 6 3)\nlet () = println (f 1 0)"
+      (Stops ("2\n", "main.forge:3: " ^ by_zero));
+    case "a remainder" "let f a =\n  1 + a % 0\nlet () = println (f 6)" (Stops ("", "main.forge:2: " ^ by_zero));
+    case "a trait method"
+      "trait Q<a> where\n  val q : a -> Int\nend\nimpl Q for Int where\n  q x =\n    1 / x\nend\nlet () = println (q 0)"
+      (Stops ("", "main.forge:6: " ^ by_zero));
+    case "a module" "mod M where\n  let f x =\n    1 / x\nend\nlet () = println (M.f 0)"
+      (Stops ("", "main.forge:3: " ^ by_zero));
+    case "a macro: the definition that uses it"
+      "macro_rules! dv where\n  ($a:expr) => $a / 0\nend\nlet () = println 1\nlet () = println (dv!(3))"
+      (Stops ("1\n", "main.forge:5: " ^ by_zero));
+    case "an imported file"
+      ~others:[ ("lib.forge", "let ok = 1\nlet inv x =\n  1 / x\n") ]
+      "import \"lib\"\nlet () = println (inv 0)"
+      (Stops ("", "DIR/lib.forge:3: " ^ by_zero));
+    case "a function of the prelude" "let () = println (list_nth [1] 5)" (Stops ("", no_match ^ " in `list_nth`"));
+    case "an operator as a function" "let () = println ((/) 1 0)" (Stops ("", by_zero ^ " in `/`"));
+    case "an unknown escape in a string" "let a = 1\nlet s = \"a\\qb\""
+      (Rejected "main.forge:2: unknown escape \\q (write \\\\ for a backslash)");
+    case "an unknown escape in a character" "let c = '\\q'"
+      (Rejected "main.forge:1: unknown escape \\q (write \\\\ for a backslash)");
+  ]
+
 let () =
   run_test_tt_main
     ("both back ends"
@@ -278,4 +364,6 @@ let () =
            "recursion" >::: recursion;
            "declarations" >::: declarations;
            "modules" >::: modules;
+           "impls" >::: impls;
+           "error lines" >::: error_lines;
          ])

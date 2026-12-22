@@ -70,7 +70,7 @@ let rec min_lo_spanned_id_byte (e : c_expr) : int option =
           | Expr ex -> min2 acc (min_lo_spanned_id_byte ex)
           | Defn _ -> acc)
         None parts
-  | ESwitch (scr, brs) ->
+  | ESwitch (scr, brs, _) ->
       List.fold_left
         (fun acc (_, be) -> min2 acc (min_lo_spanned_id_byte be))
         (min_lo_spanned_id_byte scr) brs
@@ -130,7 +130,7 @@ let rec min_lo_spanned_id_byte_from (byte_min : int) (e : c_expr) : int option =
           | Expr ex -> min2 acc (min_lo_spanned_id_byte_from byte_min ex)
           | Defn _ -> acc)
         None parts
-  | ESwitch (scr, brs) ->
+  | ESwitch (scr, brs, _) ->
       List.fold_left
         (fun acc (_, be) -> min2 acc (min_lo_spanned_id_byte_from byte_min be))
         (min_lo_spanned_id_byte_from byte_min scr) brs
@@ -175,7 +175,7 @@ let rec expr_contains_eid (e : c_expr) : bool =
       List.exists
         (function Expr ex -> expr_contains_eid ex | Defn _ -> false)
         parts
-  | ESwitch (scr, brs) ->
+  | ESwitch (scr, brs, _) ->
       expr_contains_eid scr
       || List.exists (fun (_, be) -> expr_contains_eid be) brs
   | EVector es -> List.exists expr_contains_eid es
@@ -515,7 +515,7 @@ let cursor_on_curried_param ~(user_byte_lo : int) (full_tokens : Lex.token list)
     | Some m -> offset < m
     | None -> (
         match (param_pat, immediate_body) with
-        | CIdPat p, ESwitch (EId (scr, _), _) when String.equal p scr -> true
+        | CIdPat p, ESwitch (EId (scr, _), _, _) when String.equal p scr -> true
         (* [let f x y =] peels as [EFunction(x, EFunction(y, rhs))]: when there
            are no spanned ids yet, [expr_contains_eid] on the inner lambda is
            still true, which wrongly rejects the outer parameter (e.g. [func] in
@@ -847,7 +847,7 @@ let rec visit_expr (env : static_env) (type_env : type_env) (user_byte_lo : int)
           match visit_expr env type_env user_byte_lo lex_id offset full_tokens a with
           | Some _ as r -> r
           | None -> visit_expr env type_env user_byte_lo lex_id offset full_tokens b)
-      | ESwitch (scr, branches) -> (
+      | ESwitch (scr, branches, _) -> (
           match visit_expr env type_env user_byte_lo lex_id offset full_tokens scr with
           | Some _ as r -> r
           | None ->

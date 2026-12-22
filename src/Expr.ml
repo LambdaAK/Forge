@@ -36,9 +36,14 @@ and factor_type =
   | TypeApp of string * compound_type list
   | RecordTypeWritten of (string * compound_type) list (* {x: int, y: bool} *)
 
+(** Where something was written: an imported file ([None] for the main one)
+    and a line. [None] when not known (code made by a macro, the REPL). *)
+type pos = (string option * int) option
+
 type pat =
   | ConsPat of sub_pat * pat
   | SubPat of sub_pat
+  | LocPat of pos * pat (* a pattern that can fail to match *)
 
 and sub_pat =
   | IdPat of string
@@ -105,7 +110,7 @@ and expr =
   | Bind of pat * compound_type option * expr * expr * compound_type option (* pat, type_annotation, e1, e2, return_type *)
   | BindRec of pat * compound_type option * expr * expr * compound_type option (* pat, type_annotation, e1, e2, return_type *)
   | BindMutRec of (pat * compound_type option * expr * compound_type option * int) list * expr (* mutually recursive bindings and body *)
-  | Switch of expr * switch_branch list
+  | Switch of expr * switch_branch list * pos
   | Block of expr_or_defn list
 
 (** Trait member: abstract [val] or default [let] (body may use [BindRec] desugar). *)
@@ -146,8 +151,8 @@ and arith_expr =
 and term =
   (* *... /... %... *)
   | Mul of term * app_factor
-  | Div of term * app_factor
-  | Mod of term * app_factor
+  | Div of term * app_factor * pos
+  | Mod of term * app_factor * pos
   | CustomTerm of string * term * app_factor
   | Factor of app_factor
 

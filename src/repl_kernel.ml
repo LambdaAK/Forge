@@ -58,6 +58,10 @@ let is_internal_repl_binding name =
 let filter_repl_bindings bindings =
   List.filter (fun (name, _) -> not (is_internal_repl_binding name)) bindings
 
+(** A type error, as the user sees it. *)
+let type_error_text (e : TC.type_error) : string =
+  Diag.clean_type_error (TC.string_of_type_check_error e)
+
 let process_condensed_defns ?after_step (static_env : static_env)
     (dynamic_env : env) (type_env : TC.type_env) (c_defns : c_defn list) :
     (static_env * env * TC.type_env * static_env * env * TC.type_env) TC.type_check_result
@@ -159,7 +163,7 @@ let eval_user_input (static_env : static_env) (dynamic_env : env) (type_env : TC
         in
         let c_defns = condense_user_defns program in
         (match process_condensed_defns static_env dynamic_env type_env c_defns with
-        | TC.Error e -> fail (TC.string_of_type_check_error e)
+        | TC.Error e -> fail (type_error_text e)
         | TC.Ok (se, de, te, new_s, new_d, _new_te) ->
             remember_user_defns_for_condense program c_defns;
             let bindings = collect_bindings new_s new_d in
@@ -179,7 +183,7 @@ let eval_user_input (static_env : static_env) (dynamic_env : env) (type_env : TC
             let expr = expand_expr_in_context context_defns expr in
             let c_expr = condense_expr expr in
             match TC.type_of_c_expr static_env type_env c_expr with
-            | TC.Error e -> fail (TC.string_of_type_check_error e)
+            | TC.Error e -> fail (type_error_text e)
             | TC.Ok t ->
                 let c_expr =
                   TC.elaborate_expr ~rewrite_constrained_calls:true static_env
@@ -200,7 +204,7 @@ let eval_user_input (static_env : static_env) (dynamic_env : env) (type_env : TC
             in
             let c_defns = condense_user_defns defs in
             match process_condensed_defns static_env dynamic_env type_env c_defns with
-            | TC.Error e -> fail (TC.string_of_type_check_error e)
+            | TC.Error e -> fail (type_error_text e)
             | TC.Ok (se, de, te, new_s, new_d, _new_te) ->
                 remember_user_defns_for_condense defs c_defns;
                 let bindings = collect_bindings new_s new_d in

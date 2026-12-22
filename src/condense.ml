@@ -230,7 +230,7 @@ let rec mentions_free (x : string) (e : c_expr) : bool =
               && (List.exists (fun (_, _, _, b, _, _) -> go b) ds || go (EBlock rest))
           | _ -> go (EBlock rest)))
   | ETernary (a, b, c) -> go a || go b || go c
-  | ESwitch (s, brs) -> go s || List.exists (fun (p, b) -> under p b) brs
+  | ESwitch (s, brs, _) -> go s || List.exists (fun (p, b) -> under p b) brs
   | EVector es -> List.exists go es
   | EListComprehension (body, gens) ->
       let rec gen = function
@@ -245,6 +245,10 @@ let rec mentions_free (x : string) (e : c_expr) : bool =
 
 let rec condense_pat : pat -> c_pat = function
   | SubPat sub_pat -> condense_sub_pat sub_pat
+  | LocPat (pos, p) ->
+      let cp = condense_pat p in
+      Loc.record_pat cp pos;
+      cp
   | ConsPat (sub_pat, pat) ->
       let a = condense_sub_pat sub_pat in
       CConsPat (a, condense_pat pat)
@@ -283,7 +287,7 @@ and condense_sub_pat : sub_pat -> c_pat = function
       CVariantPat (name, payload_c_pat_opt)
   | AnnotPat (p, ct) -> (
       let rec strip = function
-        | SubPat (Pat p) | SubPat (VectorPat [ p ]) -> strip p
+        | SubPat (Pat p) | SubPat (VectorPat [ p ]) | LocPat (_, p) -> strip p
         | p -> p
       in
       match strip p with
@@ -592,7 +596,7 @@ and condense_expr : expr -> c_expr = function
       let names = List.map (fun (p, _, _, _, _) -> p) condensed_bindings in
       List.iter (fun (p, _, a, _, _) -> check_rec_binding names p a) condensed_bindings;
       EBindMutRec (condensed_bindings, condense_expr body)
-  | Switch (e, branches) ->
+  | Switch (e, branches, pos) ->
       let scrutinee = condense_expr e in
       ESwitch
         ( scrutinee,
@@ -600,7 +604,8 @@ and condense_expr : expr -> c_expr = function
             (fun (pat, expr) ->
               let p, check = condense_annotated_pat pat in
               (p, check (condense_expr expr)))
-            branches )
+            branches,
+          Loc.where pos )
   | Block parts ->
       block_to_lets
         (List.map
@@ -657,12 +662,12 @@ and condense_term : term -> c_expr = function
   | Mul (t, af) ->
       let a = condense_term t in
       EBop (CMul, a, condense_app_factor af)
-  | Div (t, af) ->
+  | Div (t, af, pos) ->
       let a = condense_term t in
-      EBop (CDiv, a, condense_app_factor af)
-  | Mod (t, af) ->
+      EBop (CDiv (Loc.where pos), a, condense_app_factor af)
+  | Mod (t, af, pos) ->
       let a = condense_term t in
-      EBop (CMod, a, condense_app_factor af)
+      EBop (CMod (Loc.where pos), a, condense_app_factor af)
   | Factor app_factor -> condense_app_factor app_factor
   | CustomTerm (op_string, t, af) ->
       let a = condense_term t in
@@ -819,8 +824,8 @@ let rec subst_c_expr (sub : (string * c_expr) list) (e : c_expr) : c_expr =
              | Defn d -> Defn d)
            parts)
   | ETernary (a, b, c) -> ETernary (s a, s b, s c)
-  | ESwitch (scr, brs) ->
-      ESwitch (s scr, List.map (fun (p, e') -> (p, subst_c_expr (remove_captured p) e')) brs)
+  | ESwitch (scr, brs, w) ->
+      ESwitch (s scr, List.map (fun (p, e') -> (p, subst_c_expr (remove_captured p) e')) brs, w)
   | EBop (op, a, b) -> EBop (op, s a, s b)
   | EVector es -> EVector (List.map s es)
   | EListComprehension (e, gens) ->
@@ -868,7 +873,7 @@ let rec expr_refs_c_id (id : string) (e : c_expr) : bool =
         parts
   | ETernary (a, b, c) ->
       expr_refs_c_id id a || expr_refs_c_id id b || expr_refs_c_id id c
-  | ESwitch (scr, brs) ->
+  | ESwitch (scr, brs, _) ->
       expr_refs_c_id id scr
       || List.exists (fun (_, e') -> expr_refs_c_id id e') brs
   | EBop (_, a, b) -> expr_refs_c_id id a || expr_refs_c_id id b
@@ -1069,7 +1074,16 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
     in
     go acc;
     located := acc;
-    match rest with d :: _ -> Loc.enter d | [] -> Loc.current := None
+    match rest with
+    | d :: _ ->
+        Loc.enter d;
+        Loc.name :=
+          (match d with
+          | Defn (SubPat (IdPat x), _, _, _, _, _) | DefnRec (SubPat (IdPat x), _, _, _, _, _)
+          | DefnMutRec ((SubPat (IdPat x), _, _, _, _, _) :: _) ->
+              x
+          | _ -> "")
+    | [] -> Loc.current := None
   in
   let rec walk (classes : (string * class_entry) list)
       (seen_ctors : (string * int) list) (seen_instances : string list)
