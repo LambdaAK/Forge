@@ -1029,3 +1029,7 @@ Forge/                # repository root (language: Forge)
 ├── documentation/    # Forge.tex, the reference manual (make docs)
 └── website/          # React + TypeScript + Vite website/docs app
 ```
+
+## License
+
+[MIT](LICENSE)

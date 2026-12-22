@@ -4,6 +4,8 @@
 
 (generate_opam_files true)
 
+(license MIT)
+
 (package
  (name Language)
  (synopsis
