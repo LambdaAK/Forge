@@ -75,14 +75,6 @@
     val fold_right : (a -> b -> b) -> b -> f<a> -> b
   end
   
-  // Bifunctor abstracts over data types with two type parameters that can both be mapped.
-  trait Bifunctor<f<_, _>> where
-    // bimap : (a -> c) -> (b -> d) -> f<a, b> -> f<c, d>
-    //   - Maps the first type parameter with one function,
-    //   - and the second parameter with another function.
-    val bimap : (a -> c) -> (b -> d) -> f<a, b> -> f<c, d>
-  end
-  
   // Show provides a human-readable string representation of a type.
   trait Show<a> where
     val show : a -> String
@@ -199,7 +191,7 @@
   end
   
   impl Semigroup for String where
-    mappend x y = str_concat x y
+    mappend x y = x ^ y
     ,
     (++) x y = mappend x y
   end
@@ -394,18 +386,26 @@
       | (Some x, Some y) -> compare x y
   end
   
-  let println x = print_string (show x)
+  let println x = { print (show x); print "\n" }
   // The integer written in s: an optional minus sign, then decimal digits.
-  // None if s is anything else.
+  // None if s is anything else, or if the number does not fit in an Int.
   let str_to_int s =
+    // acc is minus the number read so far: the least Int has no positive twin.
     let rec digits cs acc =
       case cs do
       | [] -> Some acc
       | c :: rest ->
-          if c >= '0' && c <= '9' then digits rest (acc * 10 + (char_to_int c - 48)) else None
+          if c >= '0' && c <= '9' then
+            let d = char_to_int c - 48 in
+            if acc < -922337203685477580 || (acc == -922337203685477580 && d > 8) then None
+            else digits rest (acc * 10 - d)
+          else None
     in
     case string_to_list s do
     | [] -> None
     | '-' :: [] -> None
-    | '-' :: cs -> (case digits cs 0 do | Some n -> Some (0 - n) | None -> None)
-    | cs -> digits cs 0
+    | '-' :: cs -> digits cs 0
+    | cs ->
+        (case digits cs 0 do
+        | Some n -> if n < 0 && 0 - n < 0 then None else Some (0 - n)
+        | None -> None)

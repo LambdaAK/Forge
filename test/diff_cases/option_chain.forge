@@ -21,9 +21,9 @@ let describe r =
 
 let compute a b = parse_int a >>= (fn x -> parse_int b >>= (fn y -> safe_div x y))
 
-let () = print_string (describe (compute "84" "2"))
-let () = print_string (describe (compute "84" "0"))
-let () = print_string (describe (compute "8x" "2"))
-let () = print_string (describe (compute "" "2"))
-let () = print_string (describe (fmap (fn v -> v * 100) (compute "9" "3")))
-let () = print_string (describe (compute "1" "2" <|> Some 7))
+let () = println (describe (compute "84" "2"))
+let () = println (describe (compute "84" "0"))
+let () = println (describe (compute "8x" "2"))
+let () = println (describe (compute "" "2"))
+let () = println (describe (fmap (fn v -> v * 100) (compute "9" "3")))
+let () = println (describe (compute "1" "2" <|> Some 7))

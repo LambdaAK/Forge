@@ -49,10 +49,10 @@ let interpreter_tests =
       let r = interp "let x = 1 / 0" in
       assert_equal ~printer:string_of_status (Exited 1) r.status );
     ( "interpreter: success exit code is 0" >:: fun _ ->
-      let r = interp "let () = print_string \"hi\"" in
+      let r = interp "let () = println \"hi\"" in
       assert_equal ~printer:string_of_status (Exited 0) r.status );
     ( "interpreter: path with spaces" >:: fun _ ->
-      let r = interp ~file_name:"my program.forge" "let () = print_string \"spaces ok\"" in
+      let r = interp ~file_name:"my program.forge" "let () = println \"spaces ok\"" in
       assert_runs ~expected:"spaces ok\n" "spaces" "" r );
     ( "interpreter: runs from another working directory" >:: fun _ ->
       with_tmpdir @@ fun dir ->
@@ -62,14 +62,14 @@ let interpreter_tests =
       assert_runs ~expected:"[1, 2]\n" "other cwd" "" r );
     ( "interpreter: relative path" >:: fun _ ->
       with_tmpdir @@ fun dir ->
-      write_file (Filename.concat dir "p.forge") "let () = print_string \"rel\"";
+      write_file (Filename.concat dir "p.forge") "let () = println \"rel\"";
       let r = run_process ~cwd:dir (exe "interpreter") [ "p.forge" ] in
       assert_runs ~expected:"rel\n" "relative" "" r );
     ( "interpreter: file without trailing newline" >:: fun _ ->
-      let src = "let () = print_string \"x\"" in
+      let src = "let () = println \"x\"" in
       assert_runs ~expected:"x\n" "no newline" src (interp src) );
     ( "interpreter: nothing runs when a later definition has a type error" >:: fun _ ->
-      let r = interp "let () = print_string \"too early\"\nlet bad = 1 + \"x\"" in
+      let r = interp "let () = println \"too early\"\nlet bad = 1 + \"x\"" in
       assert_equal ~printer:string_of_status (Exited 1) r.status;
       assert_equal ~printer:(Printf.sprintf "%S") "" r.out );
     ( "interpreter: output is flushed before a runtime error" >:: fun _ ->
@@ -77,7 +77,7 @@ let interpreter_tests =
       let r = interp src in
       assert_equal ~printer:(Printf.sprintf "%S") "partial" r.out );
     ( "interpreter: large output" >:: fun _ ->
-      let src = "let rec go n = if n == 0 then () else { print_string \"line\"; go (n - 1) }\nlet () = go 20000" in
+      let src = "let rec go n = if n == 0 then () else { println \"line\"; go (n - 1) }\nlet () = go 20000" in
       let r = interp ~timeout:30.0 src in
       assert_equal ~printer:string_of_int (20000 * 5) (String.length r.out) );
     (* A call used to scan the whole environment (all of the prelude): about
@@ -142,7 +142,7 @@ let compiler_tests =
     ( "compile_forge: unwritable output directory" >:: fun _ ->
       with_tmpdir @@ fun dir ->
       let src = Filename.concat dir "ok.forge" in
-      write_file src "let () = print_string \"x\"";
+      write_file src "let () = println \"x\"";
       let r =
         run_process ~cwd:(repo ()) (exe "compile_forge") [ src; "/nonexistent_dir_forge/out" ]
       in
@@ -152,7 +152,7 @@ let compiler_tests =
       let sub = Filename.concat dir "has space" in
       Unix.mkdir sub 0o755;
       let src = Filename.concat sub "my prog.forge" in
-      write_file src "let () = print_string \"spaced\"";
+      write_file src "let () = println \"spaced\"";
       let out = Filename.concat sub "my exe" in
       let r = run_process ~timeout:120.0 ~cwd:(repo ()) (exe "compile_forge") [ src; out ] in
       (match r.status with Exited 0 -> () | _ -> assert_failure ("compile failed: " ^ describe r));
@@ -190,7 +190,7 @@ let compiler_tests =
     ( "compile_forge: default output name is a.out in the cwd" >:: fun _ ->
       with_tmpdir @@ fun dir ->
       let src = Filename.concat dir "p.forge" in
-      write_file src "let () = print_string \"default\"";
+      write_file src "let () = println \"default\"";
       let r =
         run_process ~timeout:120.0 ~cwd:dir
           ~env:(Array.append [| "FORGE_ROOT=" ^ repo () |] (Unix.environment ()))

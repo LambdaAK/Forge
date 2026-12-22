@@ -8,4 +8,4 @@ let lift1 f = fn x -> f x x
 
 let t = lift1 add2 15
 
-let () = print_string (int_to_str t)
+let () = println (int_to_str t)

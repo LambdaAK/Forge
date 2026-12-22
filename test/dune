@@ -119,6 +119,7 @@
   prelude_tests
   cli_tests
   fuzz_tests
+  both_backends_tests
   ide_tests)
  (modules
   lexer_tests
@@ -130,6 +131,7 @@
   prelude_tests
   cli_tests
   fuzz_tests
+  both_backends_tests
   ide_tests)
  (libraries Language ounit2 unix forge_test_util)
  (deps

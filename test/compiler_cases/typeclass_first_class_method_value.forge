@@ -3,9 +3,9 @@ Expected:
 8
 
 Source:
-inter Semigroup <a> {
+trait Semigroup <a> where
   val sappend : a -> a -> a
-}
+end
 
 impl Semigroup for Int where
   sappend x y = x + y
@@ -13,5 +13,5 @@ end
 
 let add7 x = sappend 7 x
 
-let () = print_string (int_to_str (add7 8))
-let () = print_string (int_to_str (add7 1))
+let () = println (int_to_str (add7 8))
+let () = println (int_to_str (add7 1))

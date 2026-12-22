@@ -7,4 +7,4 @@ let v = case person do
   | { name: "Alex" } -> 1
   | { name: "John" } -> 2
   | _ -> 3
-let () = print_string (int_to_str v)
+let () = println (int_to_str v)

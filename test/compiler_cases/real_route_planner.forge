@@ -40,7 +40,7 @@ let route =
     Stop ("E", 3),
   ]
 
-let () = print_string (int_to_str (route_distance route))
-let () = print_string (int_to_str (max_leg route))
-let () = print_string (int_to_str (count_over 10 route))
-let () = print_string (int_to_str (count_over 5 route))
+let () = println (int_to_str (route_distance route))
+let () = println (int_to_str (max_leg route))
+let () = println (int_to_str (count_over 10 route))
+let () = println (int_to_str (count_over 5 route))

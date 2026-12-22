@@ -22,4 +22,4 @@ impl Render for Chain<a> requires Render<a> where
 end
 
 let xs = Link (16, Link (16, Link (15, End)))
-let () = print_string (render xs)
+let () = println (render xs)

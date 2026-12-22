@@ -2,12 +2,12 @@ Expected:
 42
 
 Source:
-inter Show <a> {
+trait Show <a> where
   val show : a -> String
-}
+end
 
 impl Show for Int where
   show x = int_to_str x
 end
 
-let () = print_string (show 42)
+let () = println (show 42)

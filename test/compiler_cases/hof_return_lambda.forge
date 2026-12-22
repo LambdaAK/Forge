@@ -3,4 +3,4 @@ Expected:
 
 Source:
 let get_double () : Int -> Int = fn x -> x * 2
-let () = print_string (int_to_str ((get_double ()) 21))
+let () = println (int_to_str ((get_double ()) 21))

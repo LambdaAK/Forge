@@ -122,16 +122,13 @@ let location_json (l : location) : string =
 let builtin_docs =
   [
     ("print", "Print a string, without a newline.");
-    ("print_string", "Print a string followed by a newline.");
     ("int_to_str", "Decimal form of an integer.");
     ("int_to_float", "The integer as a float.");
     ("float_to_int", "Truncates toward zero.");
     ("float_to_str", "The shortest form that reads back as the same float.");
     ("char_to_str", "A one-character string.");
     ("string_to_list", "The characters of a string.");
-    ("list_of_string", "The characters of a string.");
     ("str_length", "Number of characters.");
-    ("str_concat", "Concatenation, the same as `^`.");
     ("str_slice", "`str_slice s start len`: the substring of length `len` from `start` (from 0), clamped to the string.");
     ("list_length", "Number of elements.");
     ("list_head", "The first element (a run-time error on `[]`).");
@@ -375,7 +372,7 @@ let analyze ~(src_path : string) ~(source : string) : string =
     in
     let condensed =
       try
-        Condense.condense_program
+        Condense.condense_program ~unique_types:true
           ?user_id_byte_min_after_prelude:(if delta = 0 then None else Some (prelude_n, delta))
           program
       with Failure msg ->
@@ -407,7 +404,7 @@ let analyze ~(src_path : string) ~(source : string) : string =
     let scan_tokens (toks : Lex.token list) =
       let rec go in_trait toks =
         match toks with
-        | { Lex.token_type = Lex.Trait | Lex.Inter; _ } :: ({ Lex.token_type = Lex.Id n; _ } as t) :: rest ->
+        | { Lex.token_type = Lex.Trait; _ } :: ({ Lex.token_type = Lex.Id n; _ } as t) :: rest ->
             let s =
               new_symbol ~top:true ~kind:"trait" ~qname:n ~ty:"" ~doc:(doc_for_span t.byte_start)
                 (loc_of_span (t.byte_start, t.byte_end))

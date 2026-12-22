@@ -14,7 +14,7 @@ open Ceval
 
 (** Prelude [defn list] and [List.length (condense_program prelude)] after a
     successful [merge_prelude]. User chunks are condensed as [prelude @ user] so
-    [impl] sees [inter] from the prelude, then we drop the prelude prefix. *)
+    [impl] sees [trait] from the prelude, then we drop the prelude prefix. *)
 let prelude_defns_for_condense : Expr.defn list option ref = ref None
 
 let prelude_condensed_defn_count : int ref = ref 0

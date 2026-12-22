@@ -32,7 +32,6 @@ typewriter type.
 \prodn{typedecl}{\nt{Name} $[$\tk{<} \nt{tyvar} $\{$\tk{,} \nt{tyvar}$\}$ \tk{>}$]$ \tk{=} ( \nt{type} $|$ \nt{ctor} $\{$ \nt{ctor} $\}$ )}
 \prodn{ctor}{\tk{|} \nt{Name} $[$ \kw{of} \nt{type} $]$}
 \prodn{trait}{\kw{trait} \nt{Name} \tk{<} \nt{tparam} \tk{>} $[$\kw{requires} \nt{constraints}$]$ \kw{where} $\{$ \nt{titem} $\}$ \kw{end}}
-\alt{\kw{inter} \nt{Name} \tk{<} \nt{tparam} \tk{>} \tk{\{} $\{$ \nt{titem} $\}$ \tk{\}}}
 \prodn{tparam}{\nt{tyvar} $|$ \nt{tyvar} \tk{<\_>}}
 \prodn{titem}{\kw{val} \nt{name} \tk{:} \nt{type} $|$ \kw{let} \nt{name} $\{$ \nt{param} $\}$ \tk{=} \nt{expr}}
 \prodn{impl}{\kw{impl} \nt{Name} \kw{for} \nt{type} $[$\kw{requires} \nt{constraints}$]$ \kw{where} \nt{method} $\{$ \tk{,} \nt{method} $\}$ \kw{end}}
@@ -64,7 +63,7 @@ typewriter type.
 \prodn{gen}{\nt{pattern} \tk{<-} \nt{expr} $|$ \nt{expr}}
 \prodn{stmt}{\kw{let} \nt{binding} $|$ \kw{let rec} \nt{binding} $|$ \nt{expr}}
 \end{ebnf}
-\noindent where \nt{relop} is \tk{== != <> < > <= >=} or a custom operator
+\noindent where \nt{relop} is \tk{== != < > <= >=} or a custom operator
 starting with \tk{< > = !}, \nt{addop} is \tk{+ - \^} or a custom operator
 starting with one of them, and \nt{mulop} is \tk{* / \%} or a custom operator
 starting with one of them.

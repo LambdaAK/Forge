@@ -16,5 +16,5 @@ impl Pretty for List<a> requires Pretty<a> where
   pretty xs = case xs do | [] -> "" | h :: t -> pretty h ^ " " ^ pretty t
 end
 
-let () = print_string (pretty [1, 2, 3])
-let () = print_string (pretty [true, false])
+let () = println (pretty [1, 2, 3])
+let () = println (pretty [true, false])

@@ -51,11 +51,14 @@ errors at compile time and run-time errors when the executable runs.
 \midrule
 \tc{import not found: f} & no file \tc{f} next to the importing file \\
 \tc{import cycle detected at f} & files that import each other \\
-\tc{duplicate inter/trait: T} & a trait declared twice \\
-\tc{impl missing method: m} & an \tc{impl} without method \tc{m} (and \tc{m} has no default) \\
-\tc{impl has unknown method: m} & an \tc{impl} defining a method that its trait does not declare \\
-\tc{duplicate method in impl} & a method defined twice in one \tc{impl} \\
+\tc{duplicate trait: T} & a trait declared twice \\
+\tc{impl of T is missing method: m} & an \tc{impl} without method \tc{m} (and \tc{m} has no default) \\
+\tc{impl of T has unknown method: m} & an \tc{impl} defining a method that its trait does not declare \\
+\tc{duplicate method in impl of T} & a method defined twice in one \tc{impl} \\
 \tc{duplicate impl of T for X} & two \tc{impl}s of a trait for the same type \\
+\tc{type T is already defined} & a type declared twice in a program (one of the prelude can be replaced) \\
+\tc{constructor C appears twice in type T} & a sum type with a repeated constructor \\
+\tc{`k` is not a kind of macro parameter} & \tc{\$x:k} with an unknown kind \tc{k} \\
 \tc{unknown macro m!} & invocation of a macro that is not defined \\
 \tc{no matching arm for macro m!} & no rule of the macro accepts the arguments \\
 \bottomrule
@@ -77,6 +80,7 @@ not be made equal.
 \textbf{Message} & \textbf{Cause} \\
 \midrule
 \tc{Unbound variable: x} & \tc{x} is not defined (or not yet: definitions are in order) \\
+\tc{`let rec x` uses its own value ...} & a recursive definition that is not a function \\
 \tc{Unknown type: T} & an annotation names an undeclared type \\
 \tc{Unknown constructor in pattern: C} & a pattern uses an undeclared constructor \\
 \tc{... cannot match A with B} & a value of type \tc{B} is used where \tc{A} is needed \\
@@ -115,7 +119,7 @@ Run-time errors start with \texttt{runtime error:}.
 \tc{division by zero} & \tc{/} or \tc{\%} with a zero divisor \\
 \tc{no pattern matched} & no arm of a \tc{case}, or a refutable \tc{let} or parameter pattern, matched; \tc{list_head}, \tc{list_tail} and \tc{list_nth} outside the list \\
 \tc{cannot compare functions} & \tc{==} or \tc{<} on functions \\
-\tc{stack overflow} & recursion too deep (interpreter) \\
+\tc{stack overflow} & recursion too deep; \tc{FORGE_STACK_MB} sets the stack size in megabytes (by default 128 in the interpreter, 1024 in native code) \\
 \bottomrule
 \end{tabularx}
 \end{center}

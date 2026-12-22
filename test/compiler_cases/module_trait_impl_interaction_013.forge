@@ -13,4 +13,4 @@ mod Root where
   end
 end
 
-let () = print_string (int_to_str Root.Worker.out)
+let () = println (int_to_str Root.Worker.out)

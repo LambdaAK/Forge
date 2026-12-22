@@ -16,6 +16,6 @@ end
 use Money
 
 let a = Account.deposit (dollars 12) (Account.open_account "ann")
-let () = print_string (format a.balance)
-let () = print_string (case Account.withdraw 505 a do | Some b -> format b.balance | None -> "insufficient")
-let () = print_string (case Account.withdraw (dollars 20) a do | Some b -> format b.balance | None -> "insufficient")
+let () = println (format a.balance)
+let () = println (case Account.withdraw 505 a do | Some b -> format b.balance | None -> "insufficient")
+let () = println (case Account.withdraw (dollars 20) a do | Some b -> format b.balance | None -> "insufficient")

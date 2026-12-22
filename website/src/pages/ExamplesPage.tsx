@@ -32,7 +32,7 @@ let t =
 
 let () = println (int_to_str (size t))`;
 
-const traitSnippet = `inter Render<a> where
+const traitSnippet = `trait Render<a> where
   val render : a -> string
 end
 
@@ -47,7 +47,7 @@ const macroSnippet = `macro_rules! add where
 end
 
 macro_rules! collect where
-  ($($x:expr),*) => vec!($($x),*)
+  ($($x:expr),*) => [$($x),*]
 end
 
 let sum = add!(20, 22)

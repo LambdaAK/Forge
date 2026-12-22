@@ -19,7 +19,8 @@ parameters, \fc|let f x y = e|, is shorthand for
 \fc|let f = fn x -> fn y -> e|. The left-hand side can be any pattern
 (Chapter~\ref{ch:patterns}): \fc|let (q, r) = (7 / 2, 7 % 2)|.
 \fc|let rec| makes the name visible in its own definition, and \fc|and|
-joins mutually recursive definitions.
+joins mutually recursive definitions. A definition that uses its own name must
+be a function: \fc|let rec x = x + 1| is rejected.
 
 Inside an expression, \fc|let p = e1 in e2| binds \fc|p| for \fc|e2| only.
 Definitions are \emph{polymorphic}: a name bound by \fc|let| can be used at
@@ -80,7 +81,7 @@ of the fixed operators that share its first character.
 \tc{::} & right & cons \\
 \tc{||} & right & or (short-circuit) \\
 \texttt{\&\&} & right & and (short-circuit) \\
-\tc{== != <> < > <= >=} & left & comparison; custom operators starting with \tc{<}, \tc{>}, \tc{=} or \tc{!} \\
+\tc{== != < > <= >=} & left & comparison; custom operators starting with \tc{<}, \tc{>}, \tc{=} or \tc{!} \\
 \tc{+ - ^} & left & addition, subtraction, string concatenation; custom operators starting with \tc{+}, \tc{-} or \tc{^} \\
 \tc{* / \%} & left & multiplication, division, remainder; custom operators starting with \tc{*}, \tc{/} or \tc{\%} \\
 application \tc{f x} & left & \\
@@ -92,16 +93,18 @@ application \tc{f x} & left & \\
 \paragraph{Arithmetic} \fc|+ - * / %| work on \fc|Int|, and \fc|+. -. *. /.| on \fc|Float| (with the precedence of \fc|+| and \fc|*|); integer division truncates
 toward zero, \fc|%| has the sign of its left operand, and dividing by zero is
 a run-time error.\label{sec:int-width}\index{integers!width}
-Integers wrap around on overflow. Their width is not yet the same in the two
-back ends: 63 bits in the interpreter, 64 bits in native code, so results
-that overflow 63 bits differ (an open question of the implementation).
+Integers have 64 bits and wrap around on overflow. (A literal must be below
+$2^{62}$; larger values are reached by arithmetic.)
 
-\paragraph{Comparison} \fc|==|, \fc|!=| (also written \fc|<>|), \fc|<|,
+\paragraph{Comparison} \fc|==|, \fc|!=|, \fc|<|,
 \fc|>|, \fc|<=| and \fc|>=| are \emph{structural} and work on values of any
 type except functions: numbers and characters by value, strings
 lexicographically, lists and tuples element by element, records field by
 field, and values of a sum type first by constructor, in declaration order,
-then by payload. Comparing functions is a run-time error.
+then by payload. Comparing functions is a run-time error. As in IEEE
+arithmetic, a NaN (\fc|0.0 /. 0.0|) is not equal to anything, itself
+included, and every operator but \fc|!=| is false on it; \fc|compare|, which
+must give an order, puts it before every other float.
 
 \paragraph{Strings} \fc|^| concatenates two strings.
 

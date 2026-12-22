@@ -27,4 +27,4 @@ mod ListModule where
   let out = len (append_one my_list)
 end
 
-let () = print_string (int_to_str ListModule.out)
+let () = println (int_to_str ListModule.out)

@@ -68,7 +68,7 @@ Forge is a **statically-typed functional programming language** inspired by OCam
 - **Type annotations** for clarity and documentation
 - **Comprehensive built-in operators** usable as first-class values
 - **Native compiler** (LLVM IR + Clang) alongside the interpreter
-- **Traits / typeclasses** (`trait` / `inter`, `impl … for …`, dictionary passing in the compiler)
+- **Traits / typeclasses** (`trait`, `impl … for …`, dictionary passing in the compiler)
 - **`macro_rules!` token-tree macros** with fragment matching and repetition (`*`, `+`)
 
 ## Standard prelude
@@ -78,7 +78,7 @@ By default, user programs are combined with [`prelude/prelude.forge`](prelude/pr
 - **Interpreter and `compile_forge`**: the prelude source is **prepended** to your file (skipping self-prepend when you are editing the prelude itself). Resolution searches `prelude/prelude.forge` from the current directory, the executable’s directory, and a few parent layouts—see [`src/prelude.ml`](src/prelude.ml).
 - **REPL**: the prelude is **loaded once** at startup into the environment (not re-prepended per line).
 
-The prelude defines the canonical `List`/`Option` types, standard traits (Functor, Applicative, Monad, Foldable, …), and default `Show` / `Eq` / `Ord` instances for built-in types. You can still define your own traits using either `trait … where` (prelude style) or `inter …` (see [`programs/haskell_style_typeclasses.forge`](programs/haskell_style_typeclasses.forge)).
+The prelude defines the canonical `List`/`Option` types, standard traits (Functor, Applicative, Monad, Foldable, …), and default `Show` / `Eq` / `Ord` instances for built-in types. You can still define your own traits with `trait … where … end` (see [`programs/haskell_style_typeclasses.forge`](programs/haskell_style_typeclasses.forge)).
 
 ## Language Features
 
@@ -98,9 +98,9 @@ The prelude defines the canonical `List`/`Option` types, standard traits (Functo
 
 ### Typeclasses (traits)
 
-Forge’s traits are the surface syntax for **typeclasses**: named bundles of operations (methods) that types can implement. The compiler passes **dictionaries** at call sites so polymorphic code can use the right implementation for each type. The standard prelude defines the usual hierarchy (`Functor`, `Applicative`, `Monad`, `Show`, `Eq`, `Ord`, `Semigroup`, `Monoid`, …) and instances for built-ins; your own programs can add new traits and instances with **`trait`** (or **`inter`**) and **`impl`**.
+Forge’s traits are the surface syntax for **typeclasses**: named bundles of operations (methods) that types can implement. The compiler passes **dictionaries** at call sites so polymorphic code can use the right implementation for each type. The standard prelude defines the usual hierarchy (`Functor`, `Applicative`, `Monad`, `Show`, `Eq`, `Ord`, `Semigroup`, `Monoid`, …) and instances for built-ins; your own programs can add new traits and instances with **`trait`** and **`impl`**.
 
-#### Declaring a trait: `trait` and `inter`
+#### Declaring a trait: `trait`
 
 A **trait declaration** introduces a class name, optional type parameters, optional **supertrait** constraints, and a body of method signatures (and optional default definitions):
 
@@ -108,8 +108,6 @@ A **trait declaration** introduces a class name, optional type parameters, optio
 - **Type parameters** can be simple (`<a>`, `<a, b>`) or **higher-kinded** (`<f<_>>`) for type constructors, as in `trait Functor<f<_>> where …` in the prelude.
 - **`requires`** lists traits that must already be implemented for the same type parameters (e.g. `trait Monoid<a> requires Semigroup<a> where …`). That corresponds to a superclass constraint in Haskell-style typeclasses.
 - Inside **`where … end`**, each method is introduced with **`val`** and its type (`val show : a -> String`). You can add default implementations with **`let`** in the trait body so instances may omit them unless they override.
-
-The keyword **`inter`** is an alternative, brace-oriented spelling for the same concept (see [`programs/haskell_style_typeclasses.forge`](programs/haskell_style_typeclasses.forge) and the small [`programs/typeclass_show.forge`](programs/typeclass_show.forge)). Prefer **`trait … where … end`** in new code if you want to match the prelude style.
 
 **Source order:** every trait must be **declared above** any `impl` that uses it in the same compilation unit. The parser/condenser resolves `impl` against traits seen earlier in the file (and, for the REPL, against traits from the prelude that were loaded at startup).
 
@@ -134,7 +132,7 @@ trait Monoid<a> requires Semigroup<a> where
 end
 
 impl Semigroup for String where
-  mappend x y = str_concat x y,
+  mappend x y = x ^ y,
   (++) x y = mappend x y
 end
 
@@ -175,22 +173,16 @@ Matcher metavariables can be typed with:
 
 - `expr`
 - `pat`
-- `ty` / `type`
+- `ty`
 - `ident`
-- `item`
 - `tt`
-- `literal` / `lit`
-- `path`
-- `block`
+- `literal`
 
 Example:
 
 ```text
 macro_rules! id1 where
   ($x:ident) => $x
-end
-macro_rules! use_path where
-  ($p:path) => $p
 end
 macro_rules! show_ty where
   ($t:ty) => "ok"
@@ -209,29 +201,7 @@ Example passthrough:
 
 ```text
 macro_rules! passthrough where
-  ($($x:expr),*) => vec!($($x),*)
-end
-```
-
-Compatibility behavior currently implemented:
-
-- If a repeated capture (for example `$x` from `($($x:expr),*)`) is used directly (not inside a transcriber repetition), it expands to a list literal.
-  - Example: `($($x:expr),*) => $x` expands to `[ ... ]`.
-
-#### Built-in macros
-
-Forge currently includes these built-in macros:
-
-- `count_args!(...)` -> integer count of comma-separated arguments
-- `vec!(...)` -> list literal
-- `stringify!(...)` -> string representation of argument expression ASTs
-- `concat!(...)` / `concat_str!(...)` -> concatenates string literal arguments
-
-Example:
-
-```text
-macro_rules! debug_expr where
-  ($e:expr) => concat!("DBG(", stringify!($e), ")")
+  ($($x:expr),*) => [$($x),*]
 end
 ```
 
@@ -266,7 +236,7 @@ All operators can be used as first-class values by wrapping in parentheses: `(+)
 
 **Strings**: `^` (concatenation)
 
-**Comparison**: `==`, `!=`, `<>` (same as `!=`), `<`, `>`, `<=`, `>=` — structural, on values of any type except functions (records field by field, constructors in declaration order)
+**Comparison**: `==`, `!=`, `<`, `>`, `<=`, `>=` — structural, on values of any type except functions (records field by field, constructors in declaration order)
 
 **Logical**: `&&`, `||`, and `not` (prefix)
 
@@ -288,7 +258,6 @@ Supports comprehensive pattern matching including:
 
 **I/O**:
 - `print : String -> Unit` - print a string without a newline
-- `print_string : String -> Unit` - print a string followed by a newline
 - `println : a -> Unit` (prelude, for any `a` with a `Show` instance) - print `show x` followed by a newline
 - `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option` and pairs/triples
 
@@ -300,11 +269,10 @@ Supports comprehensive pattern matching including:
 - `sqrt`, `exp`, `log : float -> float`
 - `char_to_int : char -> int`, `int_to_char : int -> char` (codes 0–255), `string_of_list : [char] -> string`, `str_to_int : string -> Option<int>`
 - `char_to_str : char -> string`
-- `string_to_list : string -> [char]` (also `list_of_string`)
+- `string_to_list : string -> [char]`
 
 **String Operations**:
 - `str_length : string -> int` - length of string
-- `str_concat : string -> string -> string` - concatenate two strings
 - `str_slice : string -> int -> int -> string` - substring (start, length)
 
 **List Operations**:
@@ -444,7 +412,7 @@ let b = choose!{42}
 
 ```text
 macro_rules! collect where
-  ($($x:expr),*) => $x
+  ($($x:expr),*) => [$($x),*]
 end
 
 let xs = collect!(1, 2, 3, 4)
@@ -454,7 +422,7 @@ let n = list_length xs
 
 ```text
 macro_rules! collect_and_count where
-  ($($x:expr),*) => count_args!($($x),*)
+  ($($x:expr),*) => list_length [$($x),*]
 end
 
 let n0 = collect_and_count!()
@@ -625,7 +593,7 @@ let () = print "no newline"
 let () = println "with newline"
 
 let () = println (int_to_str (str_length "hello"))
-let () = println (str_concat "hello" " world")
+let () = println ("hello" ^ " world")
 let () = println (str_slice "hello" 1 3)
 
 let () = println (int_to_str 99)
@@ -970,7 +938,7 @@ This will generate a coverage report showing which parts of the codebase are tes
 - **`test/eval_tests.ml`, `prelude_tests.ml`, `features_tests.ml`** — semantics, the prelude, traits / macros / modules / imports, in both back ends.
 - **`test/exhaustiveness_tests.ml`** — warnings for non-exhaustive and redundant `case` arms.
 - **`test/cli_tests.ml`** — exit codes and diagnostics of the executables.
-- **`test/macro_system_tests.ml`** — `macro_rules!` matching/expansion and builtin macro behavior.
+- **`test/macro_system_tests.ml`** — `macro_rules!` matching and expansion.
 - **`test/compiler_tests.ml`** + **`test/compiler_cases/`** — compile with `compile_forge`, run the binary, compare stdout.
 - **`test/compiler_interpreter_parity_tests.ml`**, **`test/fuzz_tests.ml`** — differential testing of the two back ends.
 - **`test/hover_ident_tests.ml`** — hover / identifier typing via `Hover_query`.

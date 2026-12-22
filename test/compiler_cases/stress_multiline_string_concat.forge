@@ -5,4 +5,4 @@ Source:
 let s1 = "abcd"
 let s2 = "efgh"
 let s = s1 ^ s2
-let () = print_string s
+let () = println s

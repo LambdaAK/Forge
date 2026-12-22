@@ -6,7 +6,7 @@ open Forge_test_util
 
 let ok name src expected = name >:: fun _ -> assert_both ~expected name src
 let pr e = Printf.sprintf "let () = println (%s)" e
-let ps e = Printf.sprintf "let () = print_string (%s)" e
+let ps e = Printf.sprintf "let () = println (%s)" e
 
 let opt_int = "let oi o = case o do | Some v -> \"Some \" ^ int_to_str v | None -> \"None\"\n"
 
@@ -51,8 +51,8 @@ let println_tests =
     ok "println list" (pr "[3, 2, 1]") "[3, 2, 1]\n";
     ok "println Ordering" (pr "compare 2 1") "GT\n";
     ok "println twice" "let () = println 1\nlet () = println 2" "1\n2\n";
-    ok "print_string adds newline" (ps "\"a\"") "a\n";
-    ok "print does not add newline" "let () = print \"a\"\nlet () = print \"b\"\nlet () = print_string \"\"" "ab\n";
+    ok "println adds newline" (ps "\"a\"") "a\n";
+    ok "print does not add newline" "let () = print \"a\"\nlet () = print \"b\"\nlet () = println \"\"" "ab\n";
   ]
 
 let eq_tests =
@@ -140,13 +140,13 @@ let types_tests =
     ok "List constructors" (pr "list_length ((::) 1 [])") "1\n";
     ok "Option constructors" "let () = println (case Some \"s\" do | Some s -> str_length s | None -> 0)" "1\n";
     ok "Ordering constructors" "let o = GT\nlet () = println (case o do | GT -> 1 | _ -> 0)" "1\n";
-    ok "user can shadow prelude println" "let println x = print_string \"mine\"\nlet () = println 1" "mine\n";
+    ok "user can shadow prelude println" "let println x = println \"mine\"\nlet () = println 1" "mine\n";
   ]
 
 (* Builtins from the README "Built-in Functions" section not covered elsewhere. *)
 let builtin_tests =
   [
-    ok "list_of_string" (pr "list_length (list_of_string \"four\")") "4\n";
+    ok "string_to_list" (pr "list_length (string_to_list \"four\")") "4\n";
     ok "string_to_list then compare" (pr "list_head (string_to_list \"zq\") == 'z'") "true\n";
     ok "map identity" (pr "map (fn x -> x) [4, 5]") "[4, 5]\n";
     ok "map to strings" (pr "map int_to_str [1, 2]") "[1, 2]\n";
@@ -170,7 +170,7 @@ let builtin_tests =
       "(LT, true)\n";
     ok "show for 4- and 5-tuples" "let () = println ((1, \"a\", 2.5, true), (1, 2, 3, 4, (5, 6)))" "((1, a, 2.5, true), (1, 2, 3, 4, (5, 6)))\n";
     ok "char_to_int and int_to_char" "let () = println (char_to_int (int_to_char 65), int_to_char 97, char_to_int 'z')" "(65, a, 122)\n";
-    ok "string_of_list inverts string_to_list" "let () = print_string (string_of_list (string_to_list \"forge\") ^ string_of_list [])" "forge\n";
+    ok "string_of_list inverts string_to_list" "let () = println (string_of_list (string_to_list \"forge\") ^ string_of_list [])" "forge\n";
     ok "constrained call in a local let under an annotation"
       "let rec ins k xs = case xs do | [] -> [k] | x :: r -> (case compare k x do | GT -> x :: ins k r | _ -> k :: xs)\nlet h ks = case ks do | k :: _ -> ins k [] | [] -> []\nlet g (ks : List<Int>) = let r = h ks in r\nlet () = println (g [2, 1])"
       "[2]\n";
@@ -178,7 +178,7 @@ let builtin_tests =
       "let rec lookup k kvs = case kvs do | [] -> 0 | (k2, v) :: rest -> if k == k2 then v else lookup k rest\nlet exec m r = let x = lookup r m in x\ntype M = { env: List<(String, Int)>, n: Int }\nlet f (m : M) r = let m2 = { m with n = lookup r m.env } in m2.n\nlet () = println (exec [(1, 10), (2, 20)] 2, f { env: [(\"a\", 1)], n: 0 } \"a\")"
       "(20, 1)\n";
     ok "constrained statement in a block"
-      "let report x = print_string (show x)\nlet run xs = { report xs; print_string \"done\" }\nlet () = run 1\nlet () = run [true]"
+      "let report x = println (show x)\nlet run xs = { report xs; println \"done\" }\nlet () = run 1\nlet () = run [true]"
       "1\ndone\n[true]\ndone\n";
     ok "local let in constrained recursion and recursive impl methods"
       "type rec Tree<a> = | Leaf of a | Node of (Int, Tree<a>)\nlet rec render t = case t do | Leaf a -> show a | Node (_, l) -> let p = \"x\" in p ^ render l\nimpl Show for Tree<a> requires Show<a> where\n  show t = case t do\n    | Leaf a -> show a\n    | Node (n, l) -> let prefix = \"n\" in prefix ^ show l\nend\nlet () = println (render (Node (1, Leaf 1)), show (Node (1, Node (2, Leaf true))))"
@@ -198,7 +198,7 @@ let builtin_tests =
     ok "char_to_str" (ps "char_to_str 'a' ^ char_to_str 'b'") "ab\n";
     ok "not false" (pr "not false") "true\n";
     ok "not as value" (pr "map not [true, false]") "[false, true]\n";
-    ok "str_concat partial" (ps "map (str_concat \"<\") [\"a\", \"b\"] |> reduce_left (fn a -> fn b -> a ^ b) \"\"") "<a<b\n";
+    ok "(^) partial" (ps "map ((^) \"<\") [\"a\", \"b\"] |> reduce_left (fn a -> fn b -> a ^ b) \"\"") "<a<b\n";
     ok "str_slice partial" (ps "(str_slice \"abcdef\" 2) 2") "cd\n";
     ok "operators as values" (pr "reduce_left (+) 0 [1, 2, 3] + reduce_left (*) 1 [2, 3]") "12\n";
     ok "comparison operators as values" (pr "filter ((<) 2) [1, 2, 3, 4]") "[3, 4]\n";

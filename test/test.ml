@@ -1597,7 +1597,7 @@ let program_typecheck_tests =
            | None -> assert_failure "program_parser returned None" );
          ( "impl with where constraints tokenizes and parses to EOF" >:: fun _ ->
            let s =
-             "impl Show for Option<a> where Show<a> where show o = o end\n"
+             "impl Show for Option<a> requires Show<a> where show o = o end\n"
            in
            let tokens =
              lex (s |> String.to_seq |> List.of_seq)
@@ -1638,10 +1638,10 @@ let program_expression_type_tests =
            assert_expression_has_type
              ~program:
                {|
-               inter Monoid<a> {
+               trait Monoid<a> where
                  val mappend : a -> a -> a
                  val mempty : a
-               }
+               end
                impl Monoid for [a] where
                  mappend x y =
                    case x do
@@ -1657,9 +1657,9 @@ let program_expression_type_tests =
              ~program:
                {|
                type Option<a> = | None | Some of a
-               inter Functor <f> {
+               trait Functor <f> where
                  val fmap : (a -> b) -> f<a> -> f<b>
-               }
+               end
                impl Functor for Option where
                  fmap g x =
                    case x do
@@ -1673,16 +1673,16 @@ let program_expression_type_tests =
            assert_expression_has_type
              ~program:
                {|
-               inter Show <a> {
+               trait Show <a> where
                  val show : a -> String
-               }
+               end
                impl Show for Int where
                  show x = int_to_str x
                end
                type Option<a> =
                  | None
                  | Some of a
-               impl Show for Option<a> where Show<a> where
+               impl Show for Option<a> requires Show<a> where
                  show o =
                    case o do
                    | None -> "None"
@@ -1694,9 +1694,9 @@ let program_expression_type_tests =
            assert_expression_has_value
              ~program:
                {|
-               inter Show <a> {
+               trait Show <a> where
                  val show : a -> String
-               }
+               end
                impl Show for Int where
                  show x = int_to_str x
                end
@@ -1715,9 +1715,9 @@ let program_expression_type_tests =
            assert_expression_has_value
              ~program:
                {|
-               inter Show <a> {
+               trait Show <a> where
                  val show : a -> String
-               }
+               end
                impl Show for Int where
                  show x = int_to_str x
                end
@@ -1737,9 +1737,9 @@ let program_expression_type_tests =
            assert_expression_has_value
              ~program:
                {|
-               inter Show <a> {
+               trait Show <a> where
                  val show : a -> String
-               }
+               end
                impl Show for Int where
                  show x = int_to_str x
                end
@@ -1762,9 +1762,9 @@ let program_expression_type_tests =
            assert_expression_has_type
              ~program:
                {|
-               inter Semigroup <a> {
+               trait Semigroup <a> where
                  val sappend : a -> a -> a
-               }
+               end
                impl Semigroup for Int where
                  sappend x y = x + y
                end
@@ -1774,9 +1774,9 @@ let program_expression_type_tests =
            assert_expression_has_type
              ~program:
                {|
-               inter Eq <a> {
+               trait Eq <a> where
                  val eq : a -> a -> bool
-               }
+               end
                impl Eq for Int where
                  eq x y = x == y
                end
@@ -5025,7 +5025,6 @@ let builtin_eval_tests =
       (* String builtins *)
       ("str_length \"hello\"", "5");
       ("str_length \"\"", "0");
-      ("str_concat \"hello\" \" world\"", "\"hello world\"");
       ("str_slice \"hello\" 1 3", "\"ell\"");
       ("str_slice \"hello\" 0 5", "\"hello\"");
       (* List builtins *)
@@ -5048,7 +5047,6 @@ let builtin_type_tests =
     (fun (a, b) -> type_test a b)
     [
       ("str_length \"x\"", "Int");
-      ("str_concat \"a\" \"b\"", "String");
       ("str_slice \"hello\" 0 1", "String");
       ("list_length [1, 2, 3]", "Int");
       ("list_head [1, 2, 3]", "Int");

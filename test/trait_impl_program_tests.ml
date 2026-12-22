@@ -110,10 +110,10 @@ let suite =
          ( "interpreter_operator_methods_eqneq_dispatch" >:: fun _ ->
            let program =
              {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,
@@ -129,11 +129,11 @@ end
          ( "interpreter_default_operator_method_dispatch" >:: fun _ ->
            let program =
              {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
   let (!=) x y = if (==) x y then false else true
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
 end
@@ -145,10 +145,10 @@ end
          ( "interpreter_recursive_impl_method_with_local_shadow" >:: fun _ ->
            let program =
              {|
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 impl Monoid for [Int] where
   mappend xs ys =
     let use_local mappend rest = mappend rest ys in
@@ -168,9 +168,9 @@ end
            >:: fun _ ->
            let program =
              {|
-inter Render <a> {
+trait Render <a> where
   val render : a -> String
-}
+end
 impl Render for Int where
   render x = int_to_str x
 end
@@ -209,9 +209,9 @@ end
          ( "interpreter_first_class_trait_method_argument" >:: fun _ ->
            let program =
              {|
-inter Semigroup <a> {
+trait Semigroup <a> where
   val sappend : a -> a -> a
-}
+end
 impl Semigroup for Int where
   sappend x y = x + y
 end
@@ -223,10 +223,10 @@ end
          ( "interpreter_constrained_helper_dispatches_mappend" >:: fun _ ->
            let program =
              {|
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 impl Monoid for [Int] where
   mappend xs ys =
     case xs do
@@ -245,9 +245,9 @@ let combine<Monoid a> x y = mappend x y
          ( "interpreter_empty_list_show_dispatch" >:: fun _ ->
            let program =
              {|
-inter Show <a> {
+trait Show <a> where
   val show : a -> String
-}
+end
 impl Show for [a] where
   show xs =
     case xs do
@@ -262,10 +262,10 @@ end
          ( "interpreter_operator_method_alias_is_callable" >:: fun _ ->
            let program =
              {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,

@@ -200,6 +200,11 @@ let test_one case_name =
     String.equal case_name "parser_expr_programs_test.forge"
     || String.equal case_name "regression_elab_scope_shadow_x.forge"
   in
+  (* Without the prelude there is no [println]; give the case a plain one. *)
+  let source =
+    if prelude then source
+    else "let println s = { print s; print \"\\n\" }\n" ^ source
+  in
   with_tmpdir @@ fun dir ->
   let src = Filename.concat dir "prog.forge" in
   let exe = Filename.concat dir "prog_out" in

@@ -47,7 +47,7 @@ let rec collect_ctypeapp_heads_for_params (params : string list)
   | TypeVar _
   | TypeName _ -> acc
 
-(** Per inter parameter: inferred arity from [p<...>] uses, or [0] if none. *)
+(** Per trait parameter: inferred arity from [p<...>] uses, or [0] if none. *)
 let infer_inter_param_arities (params : string list)
     (method_monos : mono_type list) : (string * int) list =
   let acc =
@@ -109,7 +109,7 @@ let expand_instance_head (inst : mono_type) (args : mono_type list) : mono_type
   | CTypeApp (n, pre), _ -> CTypeApp (n, pre @ args)
   | _ ->
       failwith
-        "forge: invalid instance type for a higher-kind inter (expected a bare \
+        "forge: invalid instance type for a higher-kind trait (expected a bare \
          type constructor such as Option or [u])"
 
 let rec substitute_instance_in_mono ~(written_var : string) ~(inst : mono_type)

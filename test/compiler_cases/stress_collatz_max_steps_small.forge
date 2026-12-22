@@ -8,5 +8,5 @@ let rec collatz_len n acc =
   else if n % 2 == 0 then collatz_len (n / 2) (acc + 1)
   else collatz_len (3 * n + 1) (acc + 1)
 
-let () = print_string (int_to_str (collatz_len 8 0))
-let () = print_string (int_to_str (collatz_len 6 0))
+let () = println (int_to_str (collatz_len 8 0))
+let () = println (int_to_str (collatz_len 6 0))

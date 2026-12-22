@@ -43,6 +43,11 @@ let type_error_message (e : Typecheck.type_error) : string =
 let runtime_error_message (e : Ceval.eval_error) : string =
   "runtime error: " ^ clean (Ceval.string_of_eval_error e)
 
+(** The interpreted program ran out of stack (same message as the native
+    runtime). *)
+let runtime_stack_overflow =
+  "runtime error: stack overflow (too deep a recursion; FORGE_STACK_MB sets the stack size)"
+
 (** Print a warning on stderr (after the program's output so far). *)
 let warn (msg : string) : unit =
   flush stdout;
@@ -81,5 +86,8 @@ let with_source_lines ~(file : string) ?(prefix_lines = 0) (f : unit -> 'a) : 'a
 
 (** Lex and parse [source], the text of [file] (no prelude prefix). *)
 let parse_file_source ~(file : string) (source : string) : Expr.program =
+  let outer = !Loc.file in
+  Loc.file := Some file;
+  Fun.protect ~finally:(fun () -> Loc.file := outer) @@ fun () ->
   with_source_lines ~file (fun () ->
       Parser.parse_program_tokens (Lex.lex (source |> String.to_seq |> List.of_seq)))

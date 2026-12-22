@@ -1,5 +1,5 @@
 (** Emit LLVM IR text from {!Min_ir.prog}. Link with [runtime/ls_runtime.c] using
-    [clang]. Runtime: [ls_print], [ls_println], [ls_int_to_str], [ls_str_concat]. *)
+    [clang]. Runtime: [ls_print], [ls_int_to_str], [ls_str_concat]. *)
 
 open Min_ir
 
@@ -78,9 +78,17 @@ and ty_equal_ll (a : ty) (b : ty) : bool =
       ty_list_equal_ll p1 p2 && ty_equal_ll r1 r2
   | _ -> false
 
+(** Types with the same LLVM representation ([List Int] and [List String] are
+    both [i8*]): tuples of such types share a layout. *)
+let rec same_repr (a : ty) (b : ty) : bool =
+  let pointer = function String | RawPtr | Clos _ | List _ -> true | _ -> false in
+  match (a, b) with
+  | Tuple xs, Tuple ys -> List.length xs = List.length ys && List.for_all2 same_repr xs ys
+  | _ -> (pointer a && pointer b) || ty_equal_ll a b
+
 let lookup_tuple_layout (ctx : emit_ctx) (ts : ty list) : string option =
   List.find_map
-    (fun (k, n) -> if ty_list_equal_ll k ts then Some n else None)
+    (fun (k, n) -> if same_repr (Tuple k) (Tuple ts) then Some n else None)
     ctx.tuple_registry
 
 let ls_clos_ty = "%ls.clos"
@@ -305,11 +313,10 @@ let icmp_ll : icmp -> string = function
 
 let callee_ll : string -> string = function
   | "print" -> "ls_print"
-  | "print_string" -> "ls_println"
   | "abort" -> "ls_abort"
   | "int_to_str" -> "ls_int_to_str"
   | "str_concat" -> "ls_str_concat"
-  | "strcmp" -> "strcmp"
+  | "strcmp" -> "ls_str_cmp"
   | n -> n
 
 let llvm_c_escape s =
@@ -359,11 +366,11 @@ let ordered_blocks (entry : string) (blocks : (string * block) list) : block lis
 
 let runtime_declarations : string =
   "declare void @ls_print(i8*)\n\
-   declare void @ls_println(i8*)\n\
    declare void @ls_abort()\n\
    declare i8* @ls_int_to_str(i64)\n\
    declare i64 @ls_idiv(i64, i64)\n\
    declare i64 @ls_cmp_float(double, double)\n\
+   declare i64 @ls_compare_float(double, double)\n\
    declare i64 @ls_str_length(i8*)\n\
    declare i8* @ls_str_slice(i8*, i64, i64)\n\
    declare i8* @ls_string_to_list(i8*)\n\
@@ -384,7 +391,7 @@ let runtime_declarations : string =
    declare void @ls_compare_functions()\n\
    declare i64 @ls_imod(i64, i64)\n\
    declare i8* @ls_str_concat(i8*, i8*)\n\
-   declare i32 @strcmp(i8*, i8*)\n\
+   declare i32 @ls_str_cmp(i8*, i8*)\n\
    declare i32 @ls_float_eq(double, double)\n\
    declare i8* @ls_ordering_int32(i64, i64)\n\
    declare i8* @ls_ordering_str(i8*, i8*)\n\
@@ -404,21 +411,22 @@ let module_banner =
 
 module H = Hashtbl
 
-let emit_global_string ctx (dst : string) (s : string) : string =
+(** A fresh global holding the string [s] as the runtime lays strings out (an
+    [i64] length, the bytes, a final zero byte), as a constant [i8*]. *)
+let string_constant (ctx : emit_ctx) (s : string) : string =
   let idx = ctx.str_counter in
   ctx.str_counter <- idx + 1;
-  let lit = llvm_c_escape s in
-  let n = String.length s + 1 in
+  let n = String.length s in
+  let ty = Printf.sprintf "{ i64, [%d x i8] }" (n + 1) in
   let gname = Printf.sprintf ".str.%d" idx in
-  let line =
-    Printf.sprintf "@%s = private unnamed_addr constant [%d x i8] c\"%s\\00\""
-      gname n lit
-  in
-  ctx.prelude <- line :: ctx.prelude;
-  (* No parentheses around [N x i8] — required for Apple clang LLVM IR parser. *)
-  Printf.sprintf
-    "  %%%s = getelementptr inbounds [%d x i8], [%d x i8]* @%s, i64 0, i64 0"
-    dst n n gname
+  ctx.prelude <-
+    Printf.sprintf "@%s = private unnamed_addr constant %s { i64 %d, [%d x i8] c\"%s\\00\" }, align 8"
+      gname ty n (n + 1) (llvm_c_escape s)
+    :: ctx.prelude;
+  Printf.sprintf "bitcast (%s* @%s to i8*)" ty gname
+
+let emit_global_string ctx (dst : string) (s : string) : string =
+  Printf.sprintf "  %%%s = getelementptr i8, i8* %s, i64 0" dst (string_constant ctx s)
 
 (** LLVM only accepts exactly representable decimal float literals (1.25 but
     not 0.1), so doubles are always written in hexadecimal bit form. *)
@@ -454,20 +462,7 @@ let emit_operand (ctx : emit_ctx) (h : (string, ty) H.t) (op : operand) :
   | ConstI64 n -> ("i64", string_of_int n)
   | ConstI1 b -> ("i1", if b then "true" else "false")
   | ConstF64 f -> ("double", llvm_double_literal f)
-  | ConstStr s ->
-      (* A string literal in operand position: a constant [getelementptr]
-         into a fresh global. *)
-      let idx = ctx.str_counter in
-      ctx.str_counter <- idx + 1;
-      let n = String.length s + 1 in
-      let gname = Printf.sprintf ".str.%d" idx in
-      ctx.prelude <-
-        Printf.sprintf "@%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"" gname n
-          (llvm_c_escape s)
-        :: ctx.prelude;
-      ( "i8*",
-        Printf.sprintf "getelementptr inbounds ([%d x i8], [%d x i8]* @%s, i64 0, i64 0)" n n
-          gname )
+  | ConstStr s -> ("i8*", string_constant ctx s)
   | ConstUnit -> ("i8", "0")
   | FnAddr (name, ps, r) ->
       let fpty = llvm_fun_ptr_ty_ctx ctx ps r in
@@ -600,7 +595,7 @@ let phi_incoming_val ctx (h : (string, ty) H.t) (exp_ty : ty) (op : operand) :
       ^ Min_ir.string_of_ty exp_ty ^ ")")
   in
   let check_exp_const got_const =
-    if not (ty_equal_ll got_const exp_ty) then ty_err ()
+    if not (same_repr got_const exp_ty) then ty_err ()
   in
   match op with
   | ConstI64 n ->
@@ -617,7 +612,7 @@ let phi_incoming_val ctx (h : (string, ty) H.t) (exp_ty : ty) (op : operand) :
          the local may not be in [h] yet. LLVM phis only reference values from
          the named predecessor block, so this is valid IR. *)
       match H.find_opt h x with
-      | Some t when not (ty_equal_ll t exp_ty) -> ty_err ()
+      | Some t when not (same_repr t exp_ty) -> ty_err ()
       | Some _ | None -> ());
       "%" ^ x
   | ConstStr _ ->
@@ -649,7 +644,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       H.replace h dst t
   | VoidCall (name, args) -> (
       match name with
-      | "print" | "print_string" -> (
+      | "print" -> (
           match args with
           | [ arg ] ->
               let at, av =
@@ -661,11 +656,11 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                     ("i8*", "%" ^ tmp)
                 | _ -> emit_operand ctx h arg
               in
-              if at <> "i8*" then failwith "llvm_emit: print/println expect i8*";
+              if at <> "i8*" then failwith "llvm_emit: print expects i8*";
               let c = callee_ll name in
               lines :=
                 !lines @ [ Printf.sprintf "  call void @%s(%s %s)" c at av ]
-          | _ -> failwith "llvm_emit: print/println expect one argument")
+          | _ -> failwith "llvm_emit: print expects one argument")
       | "abort" -> (
           match args with
           | [] ->

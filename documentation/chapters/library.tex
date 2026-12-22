@@ -43,13 +43,12 @@ definition applies from that point on.
 \tc{Monad<f<_>>} (requires \tc{Applicative}) & \tc{bind}, \tc{(>>=)} & \tc{Option} \\
 \tc{Alternative<f<_>>} (requires \tc{Applicative}) & \tc{aempty}, \tc{(<|>)} & \tc{Option} \\
 \tc{Foldable<f<_>>} & \tc{fold_left}, \tc{fold_right} & --- \\
-\tc{Bifunctor<f<_, _>>} & \tc{bimap} & --- \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-\noindent \tc{Foldable} and \tc{Bifunctor} are declared for programs to
-implement; the prelude has no instances of them.
+\noindent \tc{Foldable} is declared for programs to implement; the prelude
+has no instances of it.
 
 \subsection{Show}
 \begin{siglist}
@@ -96,14 +95,12 @@ computation that may fail: for \tc{Option}, \tc{None} short-circuits.
 \end{siglist}
 \forgeexample{prelude-monad}
 
-\subsection{Foldable and Bifunctor}
+\subsection{Foldable}
 \begin{siglist}
 \sig{fold_left}{Foldable f => (b -> a -> b) -> b -> f<a> -> b} Combine the
 elements from the left, starting from an initial value.
 \sig{fold_right}{Foldable f => (a -> b -> b) -> b -> f<a> -> b} Combine the
 elements from the right.
-\sig{bimap}{Bifunctor f => (a -> c) -> (b -> d) -> f<a, b> -> f<c, d>} Map
-both parameters of a two-parameter type.
 \end{siglist}
 \forgeexample{prelude-foldable}
 
@@ -114,7 +111,6 @@ both parameters of a two-parameter type.
 \subsection{Input and output}
 \begin{siglist}
 \sig{print}{String -> Unit} Print a string, without a newline.
-\sig{print_string}{String -> Unit} Print a string followed by a newline.
 \end{siglist}
 \forgeexample{builtins-io}
 
@@ -122,12 +118,12 @@ both parameters of a two-parameter type.
 \begin{siglist}
 \sig{int_to_str}{Int -> String} Decimal form of an integer.
 \sig{int_to_float}{Int -> Float} The integer as a float.
-\sig{float_to_int}{Float -> Int} Truncates toward zero.
+\sig{float_to_int}{Float -> Int} Truncates toward zero; the nearest \tc{Int} if out of range, 0 for a NaN.
 \sig{float_to_str}{Float -> String} The shortest form that reads back.
 \sig{sqrt, exp, log}{Float -> Float} Square root, exponential and natural logarithm.
 \sig{char_to_int}{Char -> Int} The code of a character (0 to 255).
 \sig{int_to_char}{Int -> Char} The character with a code; a run-time error outside 0 to 255.
-\sig{str_to_int}{String -> Option<Int>} The integer written in a string (an optional \tc{-}, then digits), or \tc{None}.
+\sig{str_to_int}{String -> Option<Int>} The integer written in a string (an optional \tc{-}, then digits), or \tc{None}, also if it does not fit in an \tc{Int}.
 \sig{char_to_str}{Char -> String} A one-character string.
 \end{siglist}
 \forgeexample{builtins-numbers}
@@ -135,11 +131,10 @@ both parameters of a two-parameter type.
 \subsection{Strings}
 \begin{siglist}
 \sig{str_length}{String -> Int} Number of characters.
-\sig{str_concat}{String -> String -> String} Concatenation, the same as \tc{^}.
 \sig{str_slice}{String -> Int -> Int -> String} \tc{str_slice s start len}:
 the substring of length \tc{len} from position \tc{start} (counting from 0),
 clamped to the string.
-\sig{string_to_list, list_of_string}{String -> List<Char>} The characters
+\sig{string_to_list}{String -> List<Char>} The characters
 of a string.
 \sig{string_of_list}{List<Char> -> String} The string of a list of characters.
 \end{siglist}

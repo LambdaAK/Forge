@@ -8,4 +8,4 @@ mod A where
   end
 end
 
-let () = print_string (int_to_str (A.B.x + 3))
+let () = println (int_to_str (A.B.x + 3))

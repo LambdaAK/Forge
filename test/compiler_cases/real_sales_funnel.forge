@@ -40,6 +40,6 @@ let rec pipeline_score leads =
 
 let leads = [Cold, Warm, Won 500, Qualified, Won 200, Warm]
 
-let () = print_string (int_to_str (won_count leads))
-let () = print_string (int_to_str (won_revenue leads))
-let () = print_string (int_to_str (pipeline_score leads))
+let () = println (int_to_str (won_count leads))
+let () = println (int_to_str (won_revenue leads))
+let () = println (int_to_str (pipeline_score leads))

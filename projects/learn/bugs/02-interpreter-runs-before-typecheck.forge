@@ -10,5 +10,5 @@
 // Actual:   prints "ran" on stdout, then the type error, exit 1
 //           (in a real program this meant a 10 s training run finished
 //           before a type error further down was reported)
-let () = print_string "ran"
+let () = println "ran"
 let () = println (1 + true)

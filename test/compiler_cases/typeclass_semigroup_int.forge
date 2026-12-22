@@ -2,12 +2,12 @@ Expected:
 50
 
 Source:
-inter Semigroup <a> {
+trait Semigroup <a> where
   val sappend : a -> a -> a
-}
+end
 
 impl Semigroup for Int where
   sappend x y = x + y
 end
 
-let () = print_string (int_to_str (sappend 20 30))
+let () = println (int_to_str (sappend 20 30))
