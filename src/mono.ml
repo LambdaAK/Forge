@@ -623,7 +623,7 @@ and conv ?expect (ctx : ctx) (e : c_expr) : expr =
       let a' = conv ~expect:t ctx a in
       let b' = conv ~expect:t ctx b in
       { e = If (c', a', b'); ty = t }
-  | ESwitch (s, brs) ->
+  | ESwitch (s, brs, w) ->
       let t = ty () in
       let s' = conv ctx s in
       let brs' =
@@ -633,7 +633,7 @@ and conv ?expect (ctx : ctx) (e : c_expr) : expr =
             (tp, conv ~expect:t ctx' b))
           brs
       in
-      { e = Case (s', brs'); ty = t }
+      { e = Case (s', brs', w); ty = t }
   | EBop (op, a, b) -> (
       let t = ty () in
       match op with
@@ -847,6 +847,7 @@ and conv_pat ?(rename = true) ?(names = []) (ctx : ctx) (p : c_pat) (ty : mono_t
             mk (PCtor (c, tag, payload)))
   in
   let tp = go p ty in
+  (match Loc.where_pat p with "" -> () | w -> PatTbl.replace pat_where tp w);
   (tp, { ctx with scope = !scope })
 
 (* ------------------------------------------------------------------------ *)
@@ -863,7 +864,7 @@ let builtin_defns () : c_defn list =
       let token_types = List.map (fun (t : Lex.token) -> t.token_type) tokens in
       let e =
         match Parser.ExprParser.expr_parser token_types with
-        | Some (e, _) -> Condense.condense_expr e
+        | Some (e, _) -> Loc.in_builtin id (fun () -> Condense.condense_expr e)
         | None -> failwith ("internal: cannot parse the definition of " ^ id)
       in
       let rename inner =

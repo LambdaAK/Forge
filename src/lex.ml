@@ -537,24 +537,26 @@ let decode_char_escape = function
   | 't' -> '\t'
   | 'r' -> '\r'
   | '0' -> '\000'
-  | c -> c
+  | c -> lex_error (Printf.sprintf "unknown escape \\%s (write \\\\ for a backslash)" (String.make 1 c))
 
-(* Body of a string literal after the opening quote. Recognised escapes are
-   backslash followed by n, t, r, 0, backslash, double quote or single quote;
-   any other backslash sequence is kept as the two characters. *)
+(* Body of a string literal after the opening quote. *)
 let lex_string (lst : char list) (_acc : string) : token * char list =
   let buf = Buffer.create 16 in
+  let start = !line_of_lex_error in
   let rec go = function
     | '"' :: t ->
         ( { token_type = StringToken (Buffer.contents buf); line = 0; byte_start = 0; byte_end = 0 },
           t )
-    | '\\' :: (('\\' | '"' | '\'' | 'n' | 't' | 'r' | '0') as e) :: t ->
+    | '\\' :: e :: t ->
         Buffer.add_char buf (decode_char_escape e);
         go t
     | c :: t ->
+        if c = '\n' then incr line_of_lex_error;
         Buffer.add_char buf c;
         go t
-    | [] -> lex_error "unterminated string literal (missing closing \")"
+    | [] ->
+        line_of_lex_error := start;
+        lex_error "unterminated string literal (missing closing \")"
   in
   go lst
 
@@ -677,6 +679,58 @@ let consumed (lst : char list) (rest : char list) : int =
   | Some n -> n
   | None -> List.length lst - List.length rest
 
+(** In an [impl], an equation that starts a new line ends the one before it:
+    a comma is put between them, unless the program has one. (Without it,
+    [q x = x] and then [w x = x] would read as [q x = x w x = x].) *)
+let separate_impl_methods (tokens : token list) : token list =
+  let opens = function LParen | LBracket | LBrace -> true | _ -> false in
+  let closes = function RParen | RBracket | RBrace -> true | _ -> false in
+  (* Parameters up to [=], at the brackets' depth [d]. *)
+  let rec equation d = function
+    | { token_type = Equals; _ } :: _ when d = 0 -> true
+    | { token_type = t; _ } :: rest when opens t -> equation (d + 1) rest
+    | { token_type = t; _ } :: rest when closes t -> d > 0 && equation (d - 1) rest
+    | { token_type = Id _ | Integer _ | FloatToken _ | Boolean _ | CharToken _ | StringToken _
+        | WildcardPattern; _ } :: rest ->
+        equation d rest
+    | _ :: rest -> d > 0 && equation d rest
+    | [] -> false
+  in
+  let starts_method = function
+    | { token_type = Id _; _ } :: rest -> equation 0 rest
+    | { token_type = LParen; _ } :: _ :: { token_type = RParen; _ } :: rest -> equation 0 rest
+    | _ -> false
+  in
+  (* [prev]: the token before. [depth]: of brackets, inside an [impl]'s body,
+     or [None] outside. [in_let]: between a [let] and its [=]. *)
+  let rec go acc prev depth in_let tokens =
+    match tokens with
+    | [] -> List.rev acc
+    | t :: rest -> (
+        let continue ?(in_let = in_let) depth = go (t :: acc) (Some t) depth in_let rest in
+        match (depth, prev) with
+        | None, _ -> if t.token_type = Impl then header (t :: acc) rest else continue None
+        | Some 0, Some p
+          when t.line > p.line && (not in_let) && p.token_type <> Comma && p.token_type <> Where
+               && starts_method tokens ->
+            let comma =
+              { token_type = Comma; line = p.line; byte_start = p.byte_end; byte_end = p.byte_end }
+            in
+            go (comma :: acc) (Some comma) depth false tokens
+        | Some 0, _ when t.token_type = End -> continue None
+        | Some 0, _ when t.token_type = Let || t.token_type = And -> continue ~in_let:true depth
+        | Some 0, _ when t.token_type = Equals -> continue ~in_let:false depth
+        | Some d, _ ->
+            if opens t.token_type then continue (Some (d + 1))
+            else if closes t.token_type then continue (Some (max 0 (d - 1)))
+            else continue depth)
+  and header acc = function
+    | ({ token_type = Where; _ } as t) :: rest -> go (t :: acc) (Some t) (Some 0) false rest
+    | t :: rest -> header (t :: acc) rest
+    | [] -> List.rev acc
+  in
+  go [] None None false tokens
+
 let lex (lst : char list) : token list =
   let line_number : int ref = ref 1 in
   let byte_offset : int ref = ref 0 in
@@ -767,7 +821,7 @@ let lex (lst : char list) : token list =
                     in
                     lex_error ("unexpected character " ^ shown))))
   in
-  lex lst
+  separate_impl_methods (lex lst)
 
 let rec remove_line_numbers (tokens : token list) : token_type list =
   match tokens with

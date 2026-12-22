@@ -34,7 +34,7 @@ type ty =
   (** Homogeneous linked list ([nil] is null; cons cells are heap-allocated). *)
   | List of ty
 
-type ibin = Add | Sub | Mul | Div | Mod
+type ibin = Add | Sub | Mul
 
 type icmp = Eq | Ne | Ult | Slt | Sle | Sge
 
@@ -164,6 +164,8 @@ let runtime_externs : (string * (ty list * ty)) list =
     ("ls_char_to_str", ([ I64 ], String));
     ("ls_compare_float", ([ F64; F64 ], I64));
     ("ls_ordering_of_cmp", ([ I64 ], RawPtr));
+    ("ls_idiv", ([ I64; I64; String ], I64));
+    ("ls_imod", ([ I64; I64; String ], I64));
   ]
 
 (* ----- helpers for well-formedness checks later ----- *)
@@ -199,8 +201,6 @@ let string_of_ibin = function
   | Add -> "add"
   | Sub -> "sub"
   | Mul -> "mul"
-  | Div -> "div"
-  | Mod -> "mod"
 
 let string_of_icmp = function
   | Eq -> "eq"

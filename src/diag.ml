@@ -37,11 +37,29 @@ let message_of_exn ~(file : string) (e : exn) : string option =
   | Typecheck.TypeFailure -> Some "type error: type inference failed"
   | _ -> None
 
+(** {!clean}, and without the echo of the whole (desugared) definition. *)
+let clean_type_error (msg : string) : string =
+  let prefix = "Type inference failed while checking definition: " in
+  let msg = clean msg in
+  if not (String.starts_with ~prefix msg) then msg
+  else
+    let msg = strip_prefix ~prefix msg in
+    let cut = "\n  in: " in
+    let n = String.length cut in
+    let rec find i =
+      if i + n > String.length msg then None
+      else if String.sub msg i n = cut then Some i
+      else find (i + 1)
+    in
+    match find 0 with Some i -> String.sub msg 0 i | None -> "type inference failed"
+
 let type_error_message (e : Typecheck.type_error) : string =
-  "type error: " ^ clean (Typecheck.string_of_type_check_error e)
+  "type error: " ^ clean_type_error (Typecheck.string_of_type_check_error e)
 
 let runtime_error_message (e : Ceval.eval_error) : string =
-  "runtime error: " ^ clean (Ceval.string_of_eval_error e)
+  match e with
+  | Ceval.Located (w, msg) -> Loc.runtime_message w msg
+  | _ -> "runtime error: " ^ clean (Ceval.string_of_eval_error e)
 
 (** The interpreted program ran out of stack (same message as the native
     runtime). *)

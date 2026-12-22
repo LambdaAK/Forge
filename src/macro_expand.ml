@@ -615,11 +615,11 @@ let rec expand_expr (tbl : (string, macro_def) Hashtbl.t) (path : string list)
               (p, ann, expand_expr tbl path depth rhs, rt, n))
             bindings,
           expand_expr tbl path depth body )
-  | Switch (scrut, branches) ->
+  | Switch (scrut, branches, pos) ->
       Switch
         ( expand_expr tbl path depth scrut,
-          List.map (fun (p, rhs) -> (p, expand_expr tbl path depth rhs)) branches
-        )
+          List.map (fun (p, rhs) -> (p, expand_expr tbl path depth rhs)) branches,
+          pos )
   | Block parts ->
       Block
         (List.map
@@ -679,8 +679,8 @@ and expand_term (tbl : (string, macro_def) Hashtbl.t) (path : string list)
     (depth : int) (t : term) : term =
   match t with
   | Mul (a, b) -> Mul (expand_term tbl path depth a, expand_app_factor tbl path depth b)
-  | Div (a, b) -> Div (expand_term tbl path depth a, expand_app_factor tbl path depth b)
-  | Mod (a, b) -> Mod (expand_term tbl path depth a, expand_app_factor tbl path depth b)
+  | Div (a, b, l) -> Div (expand_term tbl path depth a, expand_app_factor tbl path depth b, l)
+  | Mod (a, b, l) -> Mod (expand_term tbl path depth a, expand_app_factor tbl path depth b, l)
   | CustomTerm (op, a, b) ->
       CustomTerm
         (op, expand_term tbl path depth a, expand_app_factor tbl path depth b)

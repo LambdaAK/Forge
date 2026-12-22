@@ -164,6 +164,23 @@ exception Pattern_error of string
     messages). *)
 let last_type_clash : (mono_type * mono_type) option ref = ref None
 
+(** "cannot match T with U" for the last {!TypeFailure}, or [""]. *)
+let clash_detail () : string =
+  let clash = !last_type_clash in
+  last_type_clash := None;
+  match clash with
+  | Some (t1, t2) -> (
+      match Typefixer.fix_type (VectorType [ t1; t2 ]) with
+      | VectorType [ a; b ] ->
+          "cannot match " ^ string_of_mono_type a ^ " with " ^ string_of_mono_type b
+      | _ -> "")
+  | None -> ""
+
+(** The error for a {!TypeFailure} in an expression. *)
+let type_failure () : 'a type_check_result =
+  Error
+    (OtherError (match clash_detail () with "" -> "Type inference failed" | clash -> clash))
+
 (** {2 Evidence for dictionary passing}
 
     While [evidence_logging] is set, inference records (by physical AST node)
@@ -739,7 +756,7 @@ and generate_node (env : static_env) (type_env : type_env) (e : c_expr) :
   | EListEnumeration (e1, e2) -> generate_e_list_enumeration env type_env e1 e2
   | EListComprehension (e, generators) ->
       generate_e_list_comprehension env type_env e generators
-  | ESwitch (e1, branches) -> generate_e_switch env type_env e1 branches
+  | ESwitch (e1, branches, _) -> generate_e_switch env type_env e1 branches
   | ERecordLit fields ->
       let () = assert_distinct_record_field_names (List.map fst fields) in
       (* Generate constraints for each field expression *)
@@ -895,7 +912,7 @@ and generate_e_bop (env : static_env) (type_env : type_env) (op : c_bop)
   | CCons ->
       (* e1 :: e2, e2 must be a list of the type of e1 *)
       return (t2, ((CListType t1, t2) :: c1) @ c2, [])
-  | CPlus | CMinus | CMul | CDiv | CMod ->
+  | CPlus | CMinus | CMul | CDiv _ | CMod _ ->
       (* arithmetic: both operands must be int, result is int *)
       return (IntType, ((t1, IntType) :: (t2, IntType) :: c1) @ c2, [])
   | CConcat ->
@@ -2047,13 +2064,7 @@ and type_of_c_expr (env : static_env) (type_env : type_env) (e : c_expr) :
 
         let- solution =
           try Ok (reduce_eq simplified_constraints type_env)
-          with TypeFailure ->
-            Error
-              (OtherError
-                 ("Type inference failed for expression `"
-                 ^ C_to_string.string_of_expr e
-                 ^ "` with constraints:\n"
-                 ^ string_of_type_equations simplified_constraints))
+          with TypeFailure -> type_failure ()
         in
         let- the_mono_type = get_type t solution type_env in
         (* Do not [fix_type] before [generalize]: the solver's substitution still
@@ -2065,7 +2076,7 @@ and type_of_c_expr (env : static_env) (type_env : type_env) (e : c_expr) :
         in
         return (fix_c_type the_c_type)
   with
-  | TypeFailure -> Error (OtherError "Type inference failed")
+  | TypeFailure -> type_failure ()
   | Pattern_error msg -> Error (OtherError msg)
 
 (** Solved monomorphic type of [e1] (the function position) in the binary
@@ -2857,18 +2868,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
         return (all_constructor_bindings, type_env_entries, types)
   with
   | TypeFailure ->
-      let clash = !last_type_clash in
-      last_type_clash := None;
-      let detail =
-        match clash with
-        | Some (t1, t2) -> (
-            match Typefixer.fix_type (VectorType [ t1; t2 ]) with
-            | VectorType [ a; b ] ->
-                "cannot match " ^ string_of_mono_type a ^ " with " ^ string_of_mono_type b
-                ^ "\n  in: "
-            | _ -> "")
-        | None -> ""
-      in
+      let detail = match clash_detail () with "" -> "" | clash -> clash ^ "\n  in: " in
       Error
         (OtherError
            ("Type inference failed while checking definition: " ^ detail
@@ -3168,8 +3168,8 @@ let subst_methods_with_dict_access ~(dict_param : string)
                    | other -> Defn other))
              parts)
     | ETernary (e1, e2, e3) -> ETernary (go e1, go e2, go e3)
-    | ESwitch (e, br) ->
-        ESwitch (go e, List.map (fun (p, ee) -> (p, go ee)) br)
+    | ESwitch (e, br, w) ->
+        ESwitch (go e, List.map (fun (p, ee) -> (p, go ee)) br, w)
     | EVector es -> EVector (List.map go es)
     | EListEnumeration (e1, e2) -> EListEnumeration (go e1, go e2)
     | EListComprehension (e, gs) ->
@@ -3353,14 +3353,15 @@ let rec elaborate_expr_legacy ?(rewrite_constrained_calls = false)
              parts)
     | ETernary (e1, e2, e3) ->
         ETernary (aux shadowed e1, aux shadowed e2, aux shadowed e3)
-    | ESwitch (e, br) ->
+    | ESwitch (e, br, w) ->
         ESwitch
           ( aux shadowed e,
             List.map
               (fun (p, ee) ->
                 let shadowed' = add_all shadowed (pat_bound_simple p) in
                 (p, aux shadowed' ee))
-              br )
+              br,
+            w )
     | EVector es -> EVector (List.map (aux shadowed) es)
     | EListEnumeration (e1, e2) ->
         EListEnumeration (aux shadowed e1, aux shadowed e2)
@@ -3851,10 +3852,11 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                 in
                 EBlock (go recs parts)
             | ETernary (a, b, c) -> ETernary (elab scope recs a, elab scope recs b, elab scope recs c)
-            | ESwitch (scr, brs) ->
+            | ESwitch (scr, brs, w) ->
                 ESwitch
                   ( elab scope recs scr,
-                    List.map (fun (p, be) -> (p, elab scope (without (pat_bound p)) be)) brs )
+                    List.map (fun (p, be) -> (p, elab scope (without (pat_bound p)) be)) brs,
+                    w )
             | EBop (o, a, b) -> EBop (o, elab scope recs a, elab scope recs b)
             | EVector es -> EVector (List.map (elab scope recs) es)
             | EListEnumeration (a, b) -> EListEnumeration (elab scope recs a, elab scope recs b)

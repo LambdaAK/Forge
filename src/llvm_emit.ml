@@ -296,12 +296,10 @@ let step_fn_ptr_ty (ctx : emit_ctx) (fd : func_def) : string =
 
 let ibin_ll : ibin -> string = function
   (* Wrapping (two's complement) arithmetic, no [nsw]: overflow is not UB.
-     Division goes through the runtime (zero check, INT64_MIN / -1). *)
+     Division is a runtime call (zero check, INT64_MIN / -1). *)
   | Add -> "add"
   | Sub -> "sub"
   | Mul -> "mul"
-  | Div -> "sdiv"
-  | Mod -> "srem"
 
 let icmp_ll : icmp -> string = function
   | Eq -> "eq"
@@ -366,9 +364,9 @@ let ordered_blocks (entry : string) (blocks : (string * block) list) : block lis
 
 let runtime_declarations : string =
   "declare void @ls_print(i8*)\n\
-   declare void @ls_abort()\n\
+   declare void @ls_abort(i8*)\n\
    declare i8* @ls_int_to_str(i64)\n\
-   declare i64 @ls_idiv(i64, i64)\n\
+   declare i64 @ls_idiv(i64, i64, i8*)\n\
    declare i64 @ls_cmp_float(double, double)\n\
    declare i64 @ls_compare_float(double, double)\n\
    declare i64 @ls_str_length(i8*)\n\
@@ -389,7 +387,7 @@ let runtime_declarations : string =
    declare i8* @ls_char_to_str(i64)\n\
    declare i8* @ls_ordering_of_cmp(i64)\n\
    declare void @ls_compare_functions()\n\
-   declare i64 @ls_imod(i64, i64)\n\
+   declare i64 @ls_imod(i64, i64, i8*)\n\
    declare i8* @ls_str_concat(i8*, i8*)\n\
    declare i32 @ls_str_cmp(i8*, i8*)\n\
    declare i32 @ls_float_eq(double, double)\n\
@@ -663,10 +661,13 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           | _ -> failwith "llvm_emit: print expects one argument")
       | "abort" -> (
           match args with
-          | [] ->
-              let c = callee_ll "abort" in
-              lines := !lines @ [ Printf.sprintf "  call void @%s()" c ]
-          | _ -> failwith "llvm_emit: abort takes no arguments")
+          | [ ConstStr msg ] ->
+              let tmp = fresh_emit_aux ctx in
+              lines :=
+                !lines
+                @ [ emit_global_string ctx tmp msg;
+                    Printf.sprintf "  call void @%s(i8* %%%s)" (callee_ll "abort") tmp ]
+          | _ -> failwith "llvm_emit: abort takes a message")
       | "ls_compare_functions" ->
           lines := !lines @ [ "  call void @ls_compare_functions()" ]
       | _ ->
@@ -736,17 +737,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let t2, v2 = emit_operand ctx h o2 in
           if t1 <> "i64" || t2 <> "i64" then
             failwith "llvm_emit: binop expects i64";
-          (match b with
-          | Div | Mod ->
-              (* Checked in the runtime: division by zero is a run-time error. *)
-              let fn = if b = Div then "ls_idiv" else "ls_imod" in
-              lines :=
-                !lines
-                @ [ Printf.sprintf "  %%%s = call i64 @%s(i64 %s, i64 %s)" dst fn v1 v2 ]
-          | _ ->
-              lines :=
-                !lines
-                @ [ Printf.sprintf "  %%%s = %s i64 %s, %s" dst (ibin_ll b) v1 v2 ]);
+          lines := !lines @ [ Printf.sprintf "  %%%s = %s i64 %s, %s" dst (ibin_ll b) v1 v2 ];
           H.replace h dst I64
       | ICmp (c, o1, o2) ->
           let t1, v1 = emit_operand ctx h o1 in

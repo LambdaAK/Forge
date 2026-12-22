@@ -34,11 +34,30 @@ let file : string option ref = ref None
 (** The definition being processed: where to report a [Failure]. *)
 let current : t option ref = ref None
 
+(** The name it defines, or [""]. *)
+let name : string ref = ref ""
+
+(** Turns a position into the file and line to show (set by the front end). *)
+let resolve : (t -> string * int) ref = ref (fun l -> (Stdlib.Option.value l.file ~default:"", l.line))
+
+(** Patterns of [let]s and functions that can fail, by physical identity
+    ([\[\]] is a constant and cannot be recorded). *)
+module PatTbl = Hashtbl.Make (struct
+  type t = Cexpr.c_pat
+
+  let equal = ( == )
+  let hash = Hashtbl.hash
+end)
+
+let pats : string PatTbl.t = PatTbl.create 64
+
 let reset () =
   DefnTbl.reset defns;
   CDefnTbl.reset c_defns;
+  PatTbl.reset pats;
   file := None;
-  current := None
+  current := None;
+  name := ""
 
 let record (d : Expr.defn) (line : int) : unit =
   if !enabled then DefnTbl.replace defns d { file = !file; line }
@@ -54,3 +73,47 @@ let enter (d : Expr.defn) : unit = if !enabled then current := find d
 
 let record_c (d : Cexpr.c_defn) (l : t option) : unit =
   match l with Some l when !enabled -> CDefnTbl.replace c_defns d l | _ -> ()
+
+(** {1 Run-time errors}
+
+    A [case], a division and a pattern that can fail know where they are, as
+    text: ["file:line"], or ["in `f`"] inside the prelude (whose text the user
+    has not seen), or [""] when unknown (the REPL). *)
+
+let prelude_file = "prelude.forge"
+
+(** The built-in function (see [Env.code_mapping]) being condensed. *)
+let builtin : string option ref = ref None
+
+(** Condense the definition [f] of the built-in function [id]. *)
+let in_builtin (id : string) (f : unit -> 'a) : 'a =
+  builtin := Some id;
+  Fun.protect ~finally:(fun () -> builtin := None) f
+
+(** Where [pos] is; the current definition stands in for an unknown one. *)
+let where (pos : Expr.pos) : string =
+  match !builtin with
+  | Some id -> "in `" ^ id ^ "`"
+  | None when not !enabled -> ""
+  | None -> (
+    match match pos with Some (file, line) -> Some { file; line } | None -> !current with
+    | None -> ""
+    | Some l -> (
+        match !resolve l with
+        | f, _ when String.equal f prelude_file ->
+            if String.equal !name "" then "in the prelude" else "in `" ^ !name ^ "`"
+        | f, line -> Printf.sprintf "%s:%d" f line))
+
+(** The text of the run-time error [msg] raised at [w]. *)
+let runtime_message (w : string) (msg : string) : string =
+  if String.equal w "" then "runtime error: " ^ msg
+  else if String.starts_with ~prefix:"in " w then "runtime error: " ^ msg ^ " " ^ w
+  else w ^ ": runtime error: " ^ msg
+
+let record_pat (p : Cexpr.c_pat) (pos : Expr.pos) : unit =
+  match (p, where pos) with
+  | (Cexpr.CNilPat | _), "" | Cexpr.CNilPat, _ -> ()
+  | _, w -> PatTbl.replace pats p w
+
+let where_pat (p : Cexpr.c_pat) : string =
+  match PatTbl.find_opt pats p with Some w -> w | None -> ""

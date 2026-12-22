@@ -103,28 +103,6 @@ static void ls_runtime_error(const char *msg) {
   exit(1);
 }
 
-/** Called when a native [case] (or a refutable [let] pattern) matches no
-    branch. */
-void ls_abort(void) { ls_runtime_error("no pattern matched"); }
-
-/** Integer division and remainder with OCaml semantics: truncation toward
-    zero, division by zero is a run-time error, INT64_MIN / -1 wraps. */
-int64_t ls_idiv(int64_t a, int64_t b) {
-  if (b == 0)
-    ls_runtime_error("division by zero");
-  if (b == -1)
-    return (int64_t)(0 - (uint64_t)a);
-  return a / b;
-}
-
-int64_t ls_imod(int64_t a, int64_t b) {
-  if (b == 0)
-    ls_runtime_error("division by zero");
-  if (b == -1)
-    return 0;
-  return a % b;
-}
-
 /** Strings are length-prefixed, so they can hold any byte, zero included.
     The final zero byte is not counted. The compiler emits literals with this
     layout. */
@@ -132,6 +110,33 @@ typedef struct {
   int64_t len;
   char bytes[];
 } ls_str;
+
+/** Called when a native [case] (or a refutable [let] pattern) matches no
+    branch. [msg] is the whole message, with the place in the source. */
+void ls_abort(const ls_str *msg) {
+  fflush(stdout);
+  fprintf(stderr, "error: %s\n", msg->bytes);
+  exit(1);
+}
+
+/** Integer division and remainder with OCaml semantics: truncation toward
+    zero, division by zero is a run-time error, INT64_MIN / -1 wraps. [msg]: what to
+    report if [b] is zero. */
+int64_t ls_idiv(int64_t a, int64_t b, const ls_str *msg) {
+  if (b == 0)
+    ls_abort(msg);
+  if (b == -1)
+    return (int64_t)(0 - (uint64_t)a);
+  return a / b;
+}
+
+int64_t ls_imod(int64_t a, int64_t b, const ls_str *msg) {
+  if (b == 0)
+    ls_abort(msg);
+  if (b == -1)
+    return 0;
+  return a % b;
+}
 
 static ls_str *ls_str_new(int64_t len) {
   ls_str *p = GC_MALLOC_ATOMIC(sizeof(ls_str) + (size_t)len + 1);
