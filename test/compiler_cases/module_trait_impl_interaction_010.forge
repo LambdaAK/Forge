@@ -14,4 +14,4 @@ end
 
 use Op
 let join <Semigroup Int> x y = (++) x y
-let () = print_string (int_to_str (join 19 23))
+let () = println (int_to_str (join 19 23))

@@ -64,7 +64,7 @@ let missing_tests =
     t_missing "list missing cons" ~missing:[ "::" ]
       "let f l = case l do | [] -> 0\nlet () = println (f [])";
     t_missing "int literals without wildcard"
-      "let f n = case n do | 0 -> \"z\" | 1 -> \"o\"\nlet () = print_string (f 0)";
+      "let f n = case n do | 0 -> \"z\" | 1 -> \"o\"\nlet () = println (f 0)";
     t_missing "string literals without wildcard"
       "let f s = case s do | \"a\" -> 1\nlet () = println (f \"a\")";
     t_missing "char literals without wildcard"
@@ -145,7 +145,7 @@ let clean_tests =
       "type rec A = | A0 | A1 of B\nand B = | B0 | B1 of A\nlet rec fa a = case a do | A0 -> 0 | A1 b -> fb b\nand fb b = case b do | B0 -> 1 | B1 a -> fa a\nlet () = println (fa (A1 B0))";
     t_clean "nested tuple and option"
       "let f p = case p do | (Some a, _) -> a | (None, b) -> b\nlet () = println (f (None, 3))";
-    t_clean "empty program with prelude" "let () = print_string \"ok\"";
+    t_clean "empty program with prelude" "let () = println \"ok\"";
     t_clean "prelude-heavy program"
       "let () = println (show 1 ^ show true)\nlet () = println (compare 1 2)\nlet () = println ([1] ++ [2])";
   ]
@@ -153,11 +153,11 @@ let clean_tests =
 let behaviour_tests =
   [
     ( "warning does not change program output" >:: fun _ ->
-      let src = "let f b = case b do | true -> \"yes\"\nlet () = print_string (f true)" in
+      let src = "let f b = case b do | true -> \"yes\"\nlet () = println (f true)" in
       let r = run_ok src in
       assert_equal ~printer:(Printf.sprintf "%S") "yes\n" r.out );
     ( "non-exhaustive match still fails at run time when it falls through" >:: fun _ ->
-      let src = "let f b = case b do | true -> \"yes\"\nlet () = print_string (f false)" in
+      let src = "let f b = case b do | true -> \"yes\"\nlet () = println (f false)" in
       let r = interp src in
       match r.status with
       | Exited 0 -> assert_failure ("should fail at run time: " ^ describe r)

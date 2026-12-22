@@ -9,7 +9,7 @@ every type with an instance, and the right implementation is chosen from the
 types, at compile time.
 
 \section{Declaring a trait}
-\index{trait@\texttt{trait}}\index{inter@\texttt{inter}}
+\index{trait@\texttt{trait}}
 
 \begin{center}
 \fc|trait Name<a> requires Other<a> where val m : T ... let m x = ... end|
@@ -22,9 +22,6 @@ superclasses: \fc|trait Ord<a> requires Eq<a>| means that a type can only be
 ordered if it can be compared for equality. A trait's parameter can be a
 type constructor, written \fc|f<_>|: \fc|trait Functor<f<_>>| is implemented
 by \fc|List| and \fc|Option|, not by \fc|List<Int>|.
-
-The keyword \fc|inter| introduces the same thing with braces:
-\fc|inter Describe <a> { val describe : a -> String }|.
 
 \section{Implementing a trait}
 \index{impl@\texttt{impl}}

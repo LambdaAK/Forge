@@ -4,7 +4,7 @@ z
 Source:
 let id x = x
 
-let f = print_string
+let f = println
 
 let g = id f
 

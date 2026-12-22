@@ -44,24 +44,24 @@ mod Lisp where
   let base_globals =
     case Reader.read_program prelude_src do
     | Ok forms -> run_forms quiet Eval.primitives forms
-    | Err e -> { print_string ("prelude: " ^ show e); Eval.primitives }
+    | Err e -> { println ("prelude: " ^ show e); Eval.primitives }
 
   // The annotations are needed by the native back end
   // (bugs/04-native-constrained-statement.forge).
   let print_outcome (form : Value) (r : Res<Value>) =
     {
-      print_string ("> " ^ show form);
+      println ("> " ^ show form);
       case r do
-      | Ok v -> print_string ("  => " ^ show v)
-      | Err e -> print_string ("  !! error: " ^ show e)
+      | Ok v -> println ("  => " ^ show v)
+      | Err e -> println ("  !! error: " ^ show e)
     }
 
   let run_program index (title, src) =
     {
-      print_string "";
-      print_string ("--- " ^ int_to_str index ^ ". " ^ title ^ " ---");
+      println "";
+      println ("--- " ^ int_to_str index ^ ". " ^ title ^ " ---");
       case Reader.read_program src do
-      | Err e -> { print_string ("source: " ^ src); print_string ("  !! " ^ show e) }
+      | Err e -> { println ("source: " ^ src); println ("  !! " ^ show e) }
       | Ok forms -> { run_forms print_outcome base_globals forms; () }
     }
 

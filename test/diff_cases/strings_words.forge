@@ -26,6 +26,6 @@ let text = "the quick  brown fox jumps over the lazy dog"
 let () = println (count_words (string_to_list text))
 let () = println (str_length text)
 let () = println (list_length (reverse (string_to_list text) []))
-let () = print_string (repeat "ab" 5)
-let () = print_string (str_slice text 4 5)
+let () = println (repeat "ab" 5)
+let () = println (str_slice text 4 5)
 let () = println (filter is_space (string_to_list text) == filter (fn c -> c == ' ') (string_to_list text))

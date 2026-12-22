@@ -7,7 +7,7 @@ import "linalg.forge"
 import "models.forge"
 import "datasets.forge"
 
-let say s = print_string s
+let say s = println s
 let line label value = say ("  " ^ Fmt.left 42 label ^ value)
 let coefs ws = "[" ^ reduce_left (fn acc -> fn w -> if acc == "" then Fmt.fixed 3 w else acc ^ ", " ^ Fmt.fixed 3 w) "" ws ^ "]"
 

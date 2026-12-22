@@ -18,5 +18,5 @@ use Opt
 let a = default None 42
 let b = default (Some 7) 0
 
-let () = print_string (int_to_str a)
-let () = print_string (int_to_str b)
+let () = println (int_to_str a)
+let () = println (int_to_str b)

@@ -23,17 +23,15 @@ rec_binding  ::= pat arg_pat* [":" type] "=" expr
 
 arg_pat      ::= pat | "(" pat ":" type ")"
 
-class_defn   ::= ("inter" | "trait") qualified_id type_params?
+class_defn   ::= "trait" qualified_id type_params?
                  ("requires" super_list)? class_body
 class_body   ::= "where" trait_item+ "end"
-               | "{" trait_item+ "}"
 trait_item   ::= "val" method_name ":" type
                | "let" method_name pat* "=" expr
 
-instance_defn ::= "impl" qualified_id ("for" type | "<" type ">")
+instance_defn ::= "impl" qualified_id "for" type
                   ("requires" super_list)? impl_body
 impl_body      ::= "where" impl_row+ "end"
-                 | "{" impl_row+ "}"
 impl_row       ::= method_name pat* "=" expr`;
 
 const exprGrammar = `expr         ::= block
@@ -87,13 +85,10 @@ transcriber  ::= token_trees_until_arm_end
 
 macro_call   ::= id "!" ("(" tt* ")" | "[" tt* "]" | "{" tt* "}")
 
-fragment     ::= "expr" | "pat" | "ty" | "type" | "ident"
-               | "item" | "tt" | "literal" | "path" | "block"
+fragment     ::= "expr" | "pat" | "ty" | "ident"
+               | "tt" | "literal"
 
-repeat       ::= "$" "(" matcher_seq ")" [separator] ("*" | "+")
-
-builtins     ::= count_args!(...) | vec!(...) | stringify!(...)
-               | concat!(...) | concat_str!(...)`;
+repeat       ::= "$" "(" matcher_seq ")" [separator] ("*" | "+")`;
 
 function GrammarPage() {
   return (

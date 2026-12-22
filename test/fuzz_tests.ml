@@ -170,7 +170,7 @@ let gen_program (seed : int) : string =
       (Printf.sprintf "let rec %s %s %s = if %s <= 0 then %s else %s (%s - 1) ((%s) %% 1000003)\n" name n
          acc n acc name n step);
     Buffer.add_string b
-      (Printf.sprintf "let () = print_string (int_to_str (%s %d 0))\n" name (Random.State.int st 50)));
+      (Printf.sprintf "let () = println (int_to_str (%s %d 0))\n" name (Random.State.int st 50)));
   (* Top-level values, then prints. *)
   let env = ref [] in
   for _ = 1 to 2 + Random.State.int st 3 do
@@ -182,7 +182,7 @@ let gen_program (seed : int) : string =
   for _ = 1 to 3 + Random.State.int st 4 do
     let t = pick st [ TInt; TBool; TStr; TList ] in
     Buffer.add_string b
-      (Printf.sprintf "let () = print_string (%s (%s))\n" (printer t) (gen_expr g !env t 4))
+      (Printf.sprintf "let () = println (%s (%s))\n" (printer t) (gen_expr g !env t 4))
   done;
   Buffer.contents b
 

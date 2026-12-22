@@ -21,6 +21,6 @@ let rec to_list t =
 
 let show_result r = case r do | Ok v -> int_to_str v | Err msg -> "error: " ^ msg
 
-let () = print_string (show_result (safe_div 10 2))
-let () = print_string (show_result (safe_div 1 0))
+let () = println (show_result (safe_div 10 2))
+let () = println (show_result (safe_div 1 0))
 let () = println (to_list (reduce_left (fn t -> fn x -> insert x t) Leaf [5, 2, 8, 1]))

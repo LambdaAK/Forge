@@ -293,7 +293,8 @@ let constructors (t : Tast.ty) : (int * string * Tast.ty option) list =
       | None -> unsupported ("internal: unknown type " ^ name))
   | _ -> []
 
-(** [compare a b] for values of type [t]: negative, zero or positive. *)
+(** [compare a b] for values of type [t]: negative, zero or positive
+    (positive too if a NaN decides it: only test [= 0], [< 0] and [<= 0]). *)
 let rec compare_values (fc : fctx) (t : Tast.ty) (a : operand) (b : operand) : operand =
   match t with
   | FloatType -> assign fc (Call ("ls_cmp_float", [ a; b ]))
@@ -459,7 +460,7 @@ let rec match_pat (fc : fctx) (env : env) (p : pat) (op : operand) (fail : strin
 let prim_arity (p : string) : int =
   match p with
   | "str_slice" -> 3
-  | "+." | "-." | "*." | "/." | "str_concat" | "int_eq" | "float_eq" | "str_eq" | "char_eq" | "bool_eq" | "unit_eq"
+  | "+." | "-." | "*." | "/." | "int_eq" | "float_eq" | "str_eq" | "char_eq" | "bool_eq" | "unit_eq"
   | "int_compare" | "float_compare" | "str_compare" | "char_compare" | "bool_compare"
   | "unit_compare" ->
       2
@@ -470,14 +471,10 @@ let rec arg_types (t : Tast.ty) (n : int) : Tast.ty list =
 
 let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : operand =
   match (p, vs) with
-  | "print_string", [ s ] ->
-      emit fc (VoidCall ("print_string", [ s ]));
-      ConstUnit
   | "print", [ s ] ->
       emit fc (VoidCall ("print", [ s ]));
       ConstUnit
   | "int_to_str", [ x ] -> assign fc (Call ("int_to_str", [ x ]))
-  | "str_concat", [ a; b ] -> assign fc (Call ("str_concat", [ a; b ]))
   | "int_to_float", [ x ] -> assign fc (Call ("ls_int_to_float", [ x ]))
   | "float_to_int", [ x ] -> assign fc (Call ("ls_float_to_int", [ x ]))
   | "float_to_str", [ x ] -> assign fc (Call ("ls_float_to_str", [ x ]))
@@ -490,12 +487,14 @@ let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : 
   | "*.", [ a; b ] -> assign fc (Call ("ls_fmul", [ a; b ]))
   | "/.", [ a; b ] -> assign fc (Call ("ls_fdiv", [ a; b ]))
   | ("sqrt" | "exp" | "log"), [ x ] -> assign fc (Call ("ls_" ^ p, [ x ]))
-  | ("string_to_list" | "list_of_string"), [ x ] -> assign fc (Call ("ls_string_to_list", [ x ]))
+  | "string_to_list", [ x ] -> assign fc (Call ("ls_string_to_list", [ x ]))
   | "str_length", [ x ] -> assign fc (Call ("ls_str_length", [ x ]))
   | "str_slice", [ s; a; b ] -> assign fc (Call ("ls_str_slice", [ s; a; b ]))
   | ("int_eq" | "float_eq" | "str_eq" | "char_eq" | "bool_eq" | "unit_eq"), [ a; b ] ->
       equal_values fc (List.hd tys) a b
-  | ( ( "int_compare" | "float_compare" | "str_compare" | "char_compare" | "bool_compare"
+  | "float_compare", [ a; b ] ->
+      assign fc (Call ("ls_ordering_of_cmp", [ assign fc (Call ("ls_compare_float", [ a; b ])) ]))
+  | ( ( "int_compare" | "str_compare" | "char_compare" | "bool_compare"
       | "unit_compare" ),
       [ a; b ] ) ->
       assign fc (Call ("ls_ordering_of_cmp", [ compare_values fc (List.hd tys) a b ]))
@@ -646,8 +645,10 @@ let rec lower (fc : fctx) (env : env) (e : expr) : operand =
       let vs = List.map (lower fc env) es in
       assign fc (TuplePack (List.map (fun (x : expr) -> ity x.ty) es, vs))
   | Record fs ->
-      let vs = List.map (fun (_, x) -> lower fc env x) fs in
-      assign fc (TuplePack (List.map (fun (_, (x : expr)) -> ity x.ty) fs, vs))
+      (* Evaluated in source order, stored in field-name order. *)
+      let vs = List.map (fun (f, (x : expr)) -> (f, ity x.ty, lower fc env x)) fs in
+      let vs = List.sort (fun (a, _, _) (b, _, _) -> String.compare a b) vs in
+      assign fc (TuplePack (List.map (fun (_, t, _) -> t) vs, List.map (fun (_, _, v) -> v) vs))
   | Field (r, f) ->
       let v = lower fc env r in
       let all = record_fields r.ty in
@@ -770,8 +771,8 @@ and lower_bop fc env (t : Tast.ty) (op : c_bop) (a : expr) (b : expr) : operand 
         match a.ty with
         | IntType | CharType -> assign fc (ICmp (c, (if swap then bv else av), if swap then av else bv))
         | _ ->
-            let r = compare_values fc a.ty av bv in
-            assign fc (ICmp (c, (if swap then ConstI64 0 else r), if swap then r else ConstI64 0))
+            let r = if swap then compare_values fc a.ty bv av else compare_values fc a.ty av bv in
+            assign fc (ICmp (c, r, ConstI64 0))
       in
       match op with
       | CPlus -> bin Add
@@ -788,7 +789,7 @@ and lower_bop fc env (t : Tast.ty) (op : c_bop) (a : expr) (b : expr) : operand 
           | eq -> assign fc (ICmp (Eq, eq, ConstI1 false)))
       | CLT -> rel Slt false
       | CLE -> rel Sle false
-      | CGE -> rel Sge false
+      | CGE -> rel Sle true
       | CGT -> rel Slt true
       | CAnd | COr -> assert false)
 

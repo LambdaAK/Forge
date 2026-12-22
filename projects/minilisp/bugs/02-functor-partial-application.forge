@@ -19,4 +19,4 @@ impl Functor for Result<e> where
   fmap f r = case r do | Ok v -> Ok (f v) | Err e -> Err e
 end
 
-let () = case fmap (fn x -> x + 1) (Ok 4) do | Ok v -> print_string ("Ok " ^ show v) | Err e -> print_string e
+let () = case fmap (fn x -> x + 1) (Ok 4) do | Ok v -> println ("Ok " ^ show v) | Err e -> println e

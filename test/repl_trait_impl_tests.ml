@@ -61,9 +61,9 @@ let suite =
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter Show <a> {
+trait Show <a> where
   val show : a -> String
-}
+end
 impl Show for Int where
   show x = int_to_str x
 end
@@ -79,9 +79,9 @@ let render<Show a> x = show x
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter Show <a> {
+trait Show <a> where
   val show : a -> String
-}
+end
 impl Show for Int where
   show x = int_to_str x
 end
@@ -98,10 +98,10 @@ let render<Show a> x = show x
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 impl Monoid for [Int] where
   mappend xs ys =
     case xs do
@@ -122,9 +122,9 @@ end
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter Semigroup <a> {
+trait Semigroup <a> where
   val sappend : a -> a -> a
-}
+end
 impl Semigroup for Int where
   sappend x y = x + y
 end
@@ -140,9 +140,9 @@ end
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter Show <a> {
+trait Show <a> where
   val show : a -> String
-}
+end
 impl Show for [a] where
   show xs =
     case xs do
@@ -160,9 +160,9 @@ end
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
 end
@@ -180,10 +180,10 @@ let x = 1
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 impl Monoid for [Int] where
   mappend xs ys =
     let use_local mappend rest = mappend rest ys in
@@ -204,9 +204,9 @@ end
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter Render <a> {
+trait Render <a> where
   val render : a -> String
-}
+end
 impl Render for Int where
   render x = int_to_str x
 end
@@ -244,10 +244,10 @@ end
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,
@@ -266,11 +266,11 @@ end
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
   let (!=) x y = if (==) x y then false else true
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
 end
@@ -284,10 +284,10 @@ end
            let st0 = fresh_repl_state () in
            let setup =
              {|
-inter EqLike <a> {
+trait EqLike <a> where
   val (==) : a -> a -> Bool
   val (!=) : a -> a -> Bool
-}
+end
 impl EqLike for Int where
   (==) x y = x == y
   ,

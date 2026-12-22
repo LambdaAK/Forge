@@ -10,7 +10,7 @@ let rec print_list lst =
   case lst do
     | [] -> ()
     | h :: t ->
-      let () = print_string (int_to_str h) in
+      let () = println (int_to_str h) in
         print_list t
 
 let rec double_list lst =

@@ -57,10 +57,28 @@ type front = {
   condensed : Cexpr.c_defn list;
 }
 
-(** The line, in the user's file, of the name [d] defines (from the spans
-    recorded while condensing); [None] for definitions of the prelude, of
-    imported files, or made up by the front end. *)
-let defn_line (fr : front) (d : Cexpr.c_defn) : int option =
+(** [(file, line)] of a recorded position (see {!Loc}). *)
+let source_line ~(file : string) ~(prefix_lines : int) (l : Loc.t) : string * int =
+  match l.Loc.file with
+  | Some f -> (f, l.line)
+  | None when l.line <= prefix_lines -> ("prelude.forge", l.line)
+  | None -> (file, l.line - prefix_lines)
+
+(** The file and line of the name [d] defines: from the spans recorded while
+    condensing, which cover the user's own file, else where [d] starts. *)
+let rec defn_line (fr : front) (d : Cexpr.c_defn) : (string * int) option =
+  let start =
+    Stdlib.Option.map
+      (source_line ~file:fr.file ~prefix_lines:fr.prefix_lines)
+      (Loc.CDefnTbl.find_opt Loc.c_defns d)
+  in
+  match start with
+  | Some (f, _) when not (String.equal f fr.file) -> start
+  | _ -> (
+      match user_defn_line fr d with Some l -> Some (fr.file, l) | None -> start)
+
+(** {!defn_line} for a definition of the user's own file, from the spans. *)
+and user_defn_line (fr : front) (d : Cexpr.c_defn) : int option =
   let rec first_id (p : Cexpr.c_pat) : Cexpr.c_pat option =
     match p with
     | Cexpr.CIdPat _ -> Some p
@@ -74,26 +92,6 @@ let defn_line (fr : front) (d : Cexpr.c_defn) : int option =
     match d with
     | Cexpr.CDefn (p, _, _, _, _, _) | Cexpr.CDefnRec (p, _, _, _, _, _) -> Some p
     | Cexpr.CDefnMutRec ((p, _, _, _, _, _) :: _) -> Some p
-    | _ -> None
-  in
-  (* An instance dictionary has no name in the source: its [impl Cls for]
-     line, if there is only one. *)
-  let impl_line () =
-    match pat with
-    | Some (Cexpr.CIdPat x) when String.starts_with ~prefix:"__forge_dict_" x -> (
-        match String.split_on_char '_' (Diag.strip_prefix ~prefix:"__forge_dict_" x) with
-        | cls :: _ -> (
-            let user = String.sub fr.source fr.delta (String.length fr.source - fr.delta) in
-            let lines = String.split_on_char '\n' user in
-            let prefix = "impl " ^ cls ^ " for " in
-            match
-              List.filteri (fun _ l -> String.starts_with ~prefix (String.trim l)) lines
-            with
-            | [ l ] ->
-                let rec index i = function [] -> None | m :: rest -> if m == l then Some (i + 1) else index (i + 1) rest in
-                index 0 lines
-            | _ -> None)
-        | [] -> None)
     | _ -> None
   in
   (* Else the first identifier of the body (for [let () = ...]). *)
@@ -116,6 +114,8 @@ let defn_line (fr : front) (d : Cexpr.c_defn) : int option =
   in
   let body_line () =
     match d with
+    | Cexpr.CDefn (Cexpr.CIdPat x, _, _, _, _, _) when String.starts_with ~prefix:"__forge_dict_" x ->
+        None (* an [impl]: where it starts *)
     | Cexpr.CDefn (_, _, _, body, _, _) | Cexpr.CDefnRec (_, _, _, body, _, _) -> (
         match first_pos body with
         | Some lo when lo >= fr.delta && lo <= String.length fr.source ->
@@ -123,14 +123,13 @@ let defn_line (fr : front) (d : Cexpr.c_defn) : int option =
         | _ -> None)
     | _ -> None
   in
-  let impl_line () = match impl_line () with Some l -> Some l | None -> body_line () in
   match Stdlib.Option.bind pat first_id with
-  | None -> impl_line ()
+  | None -> body_line ()
   | Some p -> (
       match Condense.PatTbl.find_opt Condense.pat_spans p with
       | Some (lo, _) when lo >= fr.delta && lo <= String.length fr.source ->
           Some (Diag.lines_in_prefix fr.source lo + 1 - fr.prefix_lines)
-      | _ -> impl_line ())
+      | _ -> body_line ())
 
 (** A type error in [d]: [file:line: type error in `f`: <what clashed>],
     without the echo of the whole (desugared) definition. *)
@@ -162,7 +161,7 @@ let defn_type_error (fr : front) (d : Cexpr.c_defn) (e : Typecheck.type_error) :
     | _ -> None
   in
   let what = match name with Some n -> "type error in " ^ n ^ ": " ^ msg | None -> "type error: " ^ msg in
-  match defn_line fr d with Some l -> Printf.sprintf "%s:%d: %s" fr.file l what | None -> what
+  match defn_line fr d with Some (f, l) -> Printf.sprintf "%s:%d: %s" f l what | None -> what
 
 let rec typecheck_and_elaborate_defns ?front static_env type_env ctor_env
     (acc : Cexpr.c_defn list) (defns : Cexpr.c_defn list) :
@@ -197,6 +196,10 @@ let front_end ?(prelude = true) (src_path : string) : front =
   let file_contents = Prelude.prepend_to_source ~enabled:prelude ~src_path user_raw in
   let delta = String.length file_contents - String.length user_raw in
   let prefix_lines = Diag.lines_in_prefix file_contents delta in
+  Loc.reset ();
+  Loc.enabled := true;
+  Fun.protect ~finally:(fun () -> Loc.enabled := false) @@ fun () ->
+  try
   let full_tokens =
     Diag.with_source_lines ~file:src_path ~prefix_lines (fun () ->
         lex (file_contents |> String.to_seq |> List.of_seq))
@@ -218,11 +221,15 @@ let front_end ?(prelude = true) (src_path : string) : front =
   in
   let condensed_program =
     condense_program
+      ~unique_types:true
       ?user_id_byte_min_after_prelude:(if delta = 0 then None else Some (prelude_n, delta))
       program
   in
   Condense.clear_id_queue ();
   { file = src_path; source = file_contents; delta; prefix_lines; condensed = condensed_program }
+  with Failure msg when !Loc.current <> None ->
+    let f, l = source_line ~file:src_path ~prefix_lines (Stdlib.Option.get !Loc.current) in
+    raise (Diag.Located (f, l, msg))
 
 (** Front end + lowering: parse, resolve imports, condense, typecheck,
     elaborate and lower [src_path] (with the prelude unless [~prelude:false])

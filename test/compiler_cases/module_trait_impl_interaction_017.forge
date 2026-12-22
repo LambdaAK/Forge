@@ -23,4 +23,4 @@ mod M where
   let out = render (Box 42)
 end
 
-let () = print_string M.out
+let () = println M.out

@@ -16,6 +16,3 @@ end
 let () = println (square!(1 + 2))
 let () = println (max_of!(7) + max_of!(3, 9))
 let () = println (sum!(1, 2, 3, 4))
-let () = println (count_args!(a, b, c))
-let () = println (vec![1, 2, 3])
-let () = print_string (concat!("forge", "-", "lang"))

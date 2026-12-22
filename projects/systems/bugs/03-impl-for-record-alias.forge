@@ -16,4 +16,4 @@ impl Show for Job where
 end
 
 let j : Job = { name: "b", arrival: 2 }
-let () = print_string (show j)
+let () = println (show j)

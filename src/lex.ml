@@ -19,7 +19,6 @@ type token_type =
   | SwitchArrow
   | Pipe
   | Pipeline
-  | Switch
   | Case
   | Do
   | Plus
@@ -67,7 +66,6 @@ type token_type =
   | Of
   | Dot
   | With
-  | Inter
   | Trait
   | Impl
   | Val
@@ -147,7 +145,6 @@ let string_of_token_type : token_type -> string = function
   | ConsToken -> "<cons token>"
   | Pipe -> "<pipe>"
   | Pipeline -> "<pipeline |>"
-  | Switch -> "<switch>"
   | Case -> "<case>"
   | Do -> "<do>"
   | Semicolon -> "<semicolon>"
@@ -163,7 +160,6 @@ let string_of_token_type : token_type -> string = function
   | Of -> "<of>"
   | Dot -> "<dot>"
   | With -> "<with>"
-  | Inter -> "<inter>"
   | Trait -> "<trait>"
   | Impl -> "<impl>"
   | Val -> "<val>"
@@ -200,7 +196,6 @@ let source_of_token_type : token_type -> string = function
   | SwitchArrow -> "=>"
   | Pipe -> "|"
   | Pipeline -> "|>"
-  | Switch -> "switch"
   | Case -> "case"
   | Do -> "do"
   | Plus -> "+"
@@ -245,7 +240,6 @@ let source_of_token_type : token_type -> string = function
   | Of -> "of"
   | Dot -> "."
   | With -> "with"
-  | Inter -> "inter"
   | Trait -> "trait"
   | Impl -> "impl"
   | Val -> "val"
@@ -430,18 +424,13 @@ let keywords =
     ("and", And);
     ("fn", Fn);
     ("for", For);
-    ("switch", Switch);
     ("case", Case);
     ("do", Do);
-    ("enum", Enum);
     ("Float", FloatType);
     ("of", Of);
     ("type", Type);
     ("val", Val);
     ("with", With);
-    (* [inter] shares a prefix with [in]; [in] must appear earlier so lexing
-       retries and eventually matches [inter]. *)
-    ("inter", Inter);
     ("trait", Trait);
     ("impl", Impl);
     ("where", Where);
@@ -476,7 +465,7 @@ let rec find_leading_keyword_if_it_exists (lst : char list) kw :
         match remainder with
         | [] -> (Some token_type, [])
         | h :: _ when is_alpha_num h ->
-            (* Shorter keyword prefix (e.g. [in] vs [inter]); try next keyword. *)
+            (* Shorter keyword prefix (e.g. [in] vs [int]); try next keyword. *)
             find_leading_keyword_if_it_exists lst t
         | _ -> (Some token_type, remainder)
       else find_leading_keyword_if_it_exists lst t
@@ -503,7 +492,15 @@ let float_of_literal (acc : string) : float =
   | None -> lex_error ("malformed number " ^ acc)
 
 let rec lex_num (lst : char list) (acc : string) : token * char list =
+  let exponent sign rest =
+    let rec digits acc = function n :: t when is_num n -> digits (acc ^ string_of_char n) t | l -> (acc, l) in
+    let text, rest = digits (acc ^ "e" ^ sign) rest in
+    ({ token_type = FloatToken (float_of_literal text); line = 0; byte_start = 0; byte_end = 0 }, rest)
+  in
   match lst with
+  | ('e' | 'E') :: (n :: _ as rest) when is_num n -> exponent "" rest
+  | ('e' | 'E') :: (('+' | '-') as sign) :: (n :: _ as rest) when is_num n ->
+      exponent (string_of_char sign) rest
   | '.' :: '.' :: _ ->
       (* stop before .. so the ... enum operator is not consumed into this token *)
       if String.contains acc '.' then

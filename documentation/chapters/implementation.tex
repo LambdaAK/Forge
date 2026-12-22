@@ -164,9 +164,12 @@ functions refer to themselves through a mutable reference in their closure.
 \paragraph{Monomorphisation} \texttt{mono.ml} type-checks the specialised
 program once more, now recording the type of every expression. Under the
 solution of each definition, and the instantiation of the copy being built,
-every node has a concrete type. Polymorphic functions and values --- at top
+every node has a concrete type. Polymorphic functions --- at top
 level or local --- are copied once per type they are used at, starting from
-the program's top-level effects; every local variable gets a unique name. The
+the program's top-level effects. Any other polymorphic value (\fc|[]|, say) is
+evaluated once and shared, unless it holds polymorphic functions: then it is
+copied like them, and rejected if evaluating the copies might print more than
+once. Every local variable gets a unique name. The
 result is a typed, monomorphic tree (\texttt{tast.ml}).
 
 \paragraph{Lowering} \texttt{lower\_typed.ml} translates that tree into Min
@@ -204,7 +207,7 @@ Table~\ref{tab:repr} shows how values are represented.
 \tc{Int}, \tc{Char} & 64-bit integer \\
 \tc{Bool} & 1-bit integer \\
 \tc{Float} & IEEE double \\
-\tc{String} & pointer to a NUL-terminated string \\
+\tc{String} & pointer to \{length, bytes\} \\
 \tc{List<a>} & null, or a pointer to a cell \{head, tail\} \\
 tuples, records & LLVM structures (records in field-name order) \\
 sum types & pointer to \{tag, pointer to the boxed payload\} \\

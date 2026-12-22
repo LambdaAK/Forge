@@ -16,4 +16,4 @@ mod A where
   end
 end
 
-let () = print_string (A.B.out 42)
+let () = println (A.B.out 42)

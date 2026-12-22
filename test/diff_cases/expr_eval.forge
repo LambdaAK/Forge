@@ -42,7 +42,7 @@ let rec render e =
 
 let e = Add (Mul (Num 1, Var "x"), Add (Num 0, Mul (Var "y", Neg (Neg (Num 3)))))
 let env = [("x", 4), ("y", 5)]
-let () = print_string (render e)
-let () = print_string (render (simplify e))
+let () = println (render e)
+let () = println (render (simplify e))
 let () = println (eval env e)
 let () = println (eval env (simplify e) == eval env e)

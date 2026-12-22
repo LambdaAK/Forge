@@ -42,6 +42,6 @@ let customers =
 
 let updated = map_bonus 50 customers
 
-let () = print_string (int_to_str (gold_count updated))
-let () = print_string (int_to_str (total_points updated))
-let () = print_string (int_to_str (if gold_count updated == 2 then 5 else 0))
+let () = println (int_to_str (gold_count updated))
+let () = println (int_to_str (total_points updated))
+let () = println (int_to_str (if gold_count updated == 2 then 5 else 0))

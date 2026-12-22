@@ -7,4 +7,4 @@ mod A where
   let y = x + 2
 end
 
-let () = print_string (int_to_str A.y)
+let () = println (int_to_str A.y)

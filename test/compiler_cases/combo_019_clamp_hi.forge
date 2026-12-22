@@ -3,4 +3,4 @@ Expected:
 
 Source:
 let clamp lo hi x = if x < lo then lo else if x > hi then hi else x
-let () = print_string (int_to_str (clamp 0 10 200))
+let () = println (int_to_str (clamp 0 10 200))

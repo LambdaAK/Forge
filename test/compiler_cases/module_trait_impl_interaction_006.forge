@@ -14,4 +14,4 @@ end
 
 use M
 let show_num <Render Int> x = render x
-let () = print_string (show_num 42)
+let () = println (show_num 42)

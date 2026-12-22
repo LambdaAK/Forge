@@ -34,4 +34,4 @@ end
 
 let my_list = Cons (1, Cons (2, Nil))
 let show_result = show my_list
-let () = print_string show_result
+let () = println show_result

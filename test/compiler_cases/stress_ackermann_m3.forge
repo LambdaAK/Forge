@@ -7,4 +7,4 @@ let rec ack m n =
   else if n == 0 then ack (m - 1) 1
   else ack (m - 1) (ack m (n - 1))
 
-let () = print_string (int_to_str (ack 3 3))
+let () = println (int_to_str (ack 3 3))

@@ -13,4 +13,4 @@ end
 use A
 use B
 let y = A.x + B.x
-let () = print_string (int_to_str y)
+let () = println (int_to_str y)

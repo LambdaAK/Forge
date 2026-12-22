@@ -125,6 +125,11 @@ let test_one case_path =
     String.equal name "parser_expr_programs_test"
     || String.equal name "regression_elab_scope_shadow_x"
   in
+  (* Without the prelude there is no [println]; give the case a plain one. *)
+  let program =
+    if prelude then program
+    else "let println s = { print s; print \"\\n\" }\n" ^ program
+  in
   let repo_root = repo_root_for_prelude () in
   with_tmpdir @@ fun dir ->
   let src = Filename.concat dir "prog.forge" in

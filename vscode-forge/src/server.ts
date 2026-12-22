@@ -683,7 +683,7 @@ connection.onFoldingRanges(async (params): Promise<FoldingRange[]> => {
     // Blocks closed by `end` (trait, impl, mod, macro_rules), and comments.
     const lines = doc.getText().split(/\r?\n/);
     lines.forEach((line, i) => {
-      const m = /^(\s*)(trait|inter|impl|mod|macro_rules)\b/.exec(line);
+      const m = /^(\s*)(trait|impl|mod|macro_rules)\b/.exec(line);
       if (m) {
         for (let j = i + 1; j < lines.length; j++)
           if (lines[j].startsWith(m[1] + "end") && /^\s*end\b/.test(lines[j])) {

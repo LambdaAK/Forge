@@ -38,7 +38,7 @@ and desc =
   | Nil
   | Var of string  (** a local variable *)
   | Global of string  (** a top-level function or value *)
-  | Prim of string  (** a runtime primitive ([print_string], [str_slice], ...) *)
+  | Prim of string  (** a runtime primitive ([print], [str_slice], ...) *)
   | Ctor of string * int  (** a constructor and its tag *)
   | App of expr * expr
   | Lam of pat * expr
@@ -50,7 +50,7 @@ and desc =
   | Tuple of expr list
   | Range of expr * expr  (** [\[a...b\]] *)
   | Comp of expr * (pat * expr) list  (** [\[e | p1 <- l1, ...\]] *)
-  | Record of (string * expr) list  (** all fields, sorted *)
+  | Record of (string * expr) list  (** all fields, in source (evaluation) order *)
   | Field of expr * string
   | Update of expr * (string * expr) list
 

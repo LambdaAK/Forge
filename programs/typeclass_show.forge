@@ -1,8 +1,8 @@
-// A small trait declared with the brace-oriented `inter` syntax, and two
-// instances. (The prelude's own Show already covers the built-in types.)
-inter Describe <a> {
+// A small trait and two instances. (The prelude's own Show already covers
+// the built-in types.)
+trait Describe <a> where
   val describe : a -> String
-}
+end
 
 impl Describe for Int where
   describe = int_to_str
@@ -12,5 +12,5 @@ impl Describe for Bool where
   describe = fn b -> if b then "yes" else "no"
 end
 
-let () = print_string (describe 42)
-let () = print_string (describe true)
+let () = println (describe 42)
+let () = println (describe true)

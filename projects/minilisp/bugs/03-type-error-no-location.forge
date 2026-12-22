@@ -23,4 +23,4 @@ let pick s =
   | "two" -> Ok 2
   | _ -> Err "unknown"
 
-let () = print_string "unreachable"
+let () = println "unreachable"

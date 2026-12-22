@@ -4,4 +4,4 @@ a
 Source:
 let id x = x
 
-let () = print_string (id "a")
+let () = println (id "a")

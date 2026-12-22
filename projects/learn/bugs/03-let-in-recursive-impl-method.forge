@@ -19,4 +19,4 @@ impl Show for Tree<a> requires Show<a> where
     | Node (n, l) -> let prefix = "x" in prefix ^ show l
 end
 
-let () = print_string (show (Node (1, Leaf 1)))
+let () = println (show (Node (1, Leaf 1)))

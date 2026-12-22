@@ -3,10 +3,10 @@ Expected:
 10
 
 Source:
-inter Monoid <a> {
+trait Monoid <a> where
   val mappend : a -> a -> a
   val mempty : a
-}
+end
 
 impl Monoid for [Int] where
   mappend xs ys =
@@ -32,5 +32,5 @@ let rec sum xs =
   | h :: t -> h + sum t
 
 let merged = mappend [1,2] [3,4]
-let () = print_string (int_to_str (len merged))
-let () = print_string (int_to_str (sum merged))
+let () = println (int_to_str (len merged))
+let () = println (int_to_str (sum merged))

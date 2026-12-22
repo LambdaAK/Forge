@@ -17,4 +17,4 @@ mod C where
   let out : T = bump 41
 end
 
-let () = print_string (int_to_str C.out)
+let () = println (int_to_str C.out)

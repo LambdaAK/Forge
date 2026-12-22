@@ -2,10 +2,10 @@ Expected:
 22
 
 Source:
-inter Numish <a> {
+trait Numish <a> where
   val add1 : a -> a
   val double : a -> a
-}
+end
 
 impl Numish for Int where
   add1 x = x + 1
@@ -13,4 +13,4 @@ impl Numish for Int where
   double x = x * 2
 end
 
-let () = print_string (int_to_str (double (add1 10)))
+let () = println (int_to_str (double (add1 10)))
