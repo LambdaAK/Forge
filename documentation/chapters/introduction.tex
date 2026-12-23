@@ -65,10 +65,10 @@ The same file runs in the interpreter or compiles to a native executable:
 
 \begin{shellpanel}
 \begin{lstlisting}
-$ dune exec ./bin/interpreter.exe documentation/examples/tour-hello.forge
+$ forge run tour-hello.forge
 Hello, Forge!
-$ dune exec ./bin/compile_forge.exe documentation/examples/tour-hello.forge hello
-$ ./hello
+$ forge build tour-hello.forge
+$ ./tour-hello
 Hello, Forge!
 \end{lstlisting}
 \end{shellpanel}

@@ -275,16 +275,22 @@ let check_defn (cx : ctx) (d : c_defn) : warning list =
       | Some t when scr <> ENil && scr <> EUnit -> Mono.resolve sol t
       | _ -> TypeVar "?"
     in
-    let rows = List.map (fun (p, _) -> [ conv cx t p ]) brs in
+    let guarded = function
+      | _, ETernary (_, _, EId (n, _)) -> String.equal n Env.next_arm
+      | _ -> false
+    in
+    let arms = List.map (fun ((p, _) as arm) -> ([ conv cx t p ], guarded arm)) brs in
+    (* An arm with a guard may not take the values its pattern matches. *)
+    let sure arms = List.filter_map (fun (row, g) -> if g then None else Some row) arms in
     let offset = first_offset node in
     let add message = warnings := { offset; message } :: !warnings in
     List.iteri
-      (fun i row ->
-        let before = List.filteri (fun j _ -> j < i) rows in
+      (fun i (row, _) ->
+        let before = sure (List.filteri (fun j _ -> j < i) arms) in
         if not (useful cx before row [ t ]) then
           add (Printf.sprintf "redundant case arm: `%s` can never match" (show (List.hd row))))
-      rows;
-    match witness cx rows [ t ] with
+      arms;
+    match witness cx (sure arms) [ t ] with
     | Some [ w ] -> add (Printf.sprintf "this case is not exhaustive: `%s` is not matched" (show w))
     | Some _ -> add "this case is not exhaustive"
     | None -> ()

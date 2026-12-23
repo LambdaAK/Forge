@@ -37,7 +37,7 @@ docker run --rm forge:local run /opt/forge/programs/<file>.forge
 docker run --rm -v "$PWD":/work -w /work forge:local run /work/programs/<file>.forge
 ```
 
-Other entrypoints: `docker run --rm forge:local help`, `docker run --rm -it forge:local repl`, and compile/run native binaries as described under [Installation](#installation) (subsection **Docker Quick Start**).
+The image runs the `forge` command: `docker run --rm forge:local help`, `docker run --rm -it forge:local repl`, and so on (see [Usage](#usage)).
 
 ## Table of Contents
 
@@ -75,10 +75,12 @@ Forge is a **statically-typed functional programming language** inspired by OCam
 
 By default, user programs are combined with [`prelude/prelude.forge`](prelude/prelude.forge) (some tools, such as `forge_hover`, can opt out of prepending for a raw buffer):
 
-- **Interpreter and `compile_forge`**: the prelude source is **prepended** to your file (skipping self-prepend when you are editing the prelude itself). Resolution searches `prelude/prelude.forge` from the current directory, the executable’s directory, and a few parent layouts—see [`src/prelude.ml`](src/prelude.ml).
+- **`forge run` and `forge build`**: the prelude, which is built into the tools, is **prepended** to your file. Any name your program defines replaces the prelude's.
 - **REPL**: the prelude is **loaded once** at startup into the environment (not re-prepended per line).
 
-The prelude defines the canonical `List`/`Option` types, standard traits (Functor, Applicative, Monad, Foldable, …), and default `Show` / `Eq` / `Ord` instances for built-in types. You can still define your own traits with `trait … where … end` (see [`programs/haskell_style_typeclasses.forge`](programs/haskell_style_typeclasses.forge)).
+The prelude also holds the standard library: functions on lists (`sort`, `zip`, `take`, `find`, …) and strings (`split`, `join`, `trim`, …), `Map`, and input and output (`read_line`, `read_file`, `write_file`, `args`).
+
+It defines the canonical `List`/`Option` types, standard traits (Functor, Applicative, Monad, Foldable, …), and default `Show` / `Eq` / `Ord` instances for built-in types. You can still define your own traits with `trait … where … end` (see [`programs/haskell_style_typeclasses.forge`](programs/haskell_style_typeclasses.forge)).
 
 ## Language Features
 
@@ -248,7 +250,9 @@ Supports comprehensive pattern matching including:
 - Literal patterns: `42`, `"hello"`, `true`
 - Variable binding: `x`, `name`
 - Wildcard: `_`
-- Cons patterns: `h :: t`
+- List patterns: `h :: t`, `[x, y]`
+- Alternatives: `| 1 | 2 -> …`, `Some (1 | 2)`
+- Guards: `| x when x > 0 -> …`
 - Tuple patterns: `(x, y, z)`
 - Constructor patterns: `Just x`, `Left y`
 - Record patterns: `{ name: "Alice" }`, `{ x, y }`
@@ -259,7 +263,11 @@ Supports comprehensive pattern matching including:
 **I/O**:
 - `print : String -> Unit` - print a string without a newline
 - `println : a -> Unit` (prelude, for any `a` with a `Show` instance) - print `show x` followed by a newline
-- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option` and pairs/triples
+- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map` and tuples; write `deriving Show` after a type declaration to get one for your own type
+- `eprint`, `eprintln` - the same on the standard error
+- `read_line : Unit -> Option<String>`, `read_lines : Unit -> List<String>` - the standard input
+- `read_file : String -> Option<String>`, `write_file`, `append_file : String -> String -> Bool`
+- `args : Unit -> List<String>`, `exit : Int -> Unit`
 
 **Type Conversions**:
 - `int_to_str : int -> string`
@@ -274,12 +282,17 @@ Supports comprehensive pattern matching including:
 **String Operations**:
 - `str_length : string -> int` - length of string
 - `str_slice : string -> int -> int -> string` - substring (start, length)
+- `split`, `join`, `words`, `lines`, `trim`, `replace`, `starts_with`, `ends_with`, `str_contains`, `str_find`, `to_upper`, `to_lower`
 
 **List Operations**:
 - `list_length : [a] -> int` - length of list
 - `list_head : [a] -> a` - first element (fails on empty)
 - `list_tail : [a] -> [a]` - all but first element
 - `list_nth : [a] -> int -> a` - nth element (0-indexed)
+- `reverse`, `sort`, `sort_by`, `sum`, `product`, `concat`, `flat_map`, `for_each`, `take`, `drop`, `take_while`, `drop_while`, `zip`, `zip_with`, `enumerate`, `replicate`, `any`, `all`, `find`, `contains`, `partition`, `maximum`, `minimum`
+
+**Maps** (`Map<k, v>`, for keys with an `Ord` instance):
+- `Map.empty`, `Map.from_list`, `Map.get`, `Map.has`, `Map.insert`, `Map.remove`, `Map.update`, `Map.size`, `Map.keys`, `Map.values`, `Map.to_list`, `Map.map_values`, `Map.fold`
 
 **Tuple Operations**:
 - `tuple_fst : (a, b) -> a` - first element of pair
@@ -745,12 +758,9 @@ docker run --rm -it -v "$PWD":/work -w /work forge:local run /work/hello.forge
 Native compile a local file:
 
 ```bash
-docker run --rm -it -v "$PWD":/work -w /work forge:local compile /work/hello.forge
-docker run --rm -v "$PWD":/work -w /work forge:local /work/a.out
+docker run --rm -v "$PWD":/work -w /work forge:local build hello.forge
+docker run --rm -v "$PWD":/work -w /work --entrypoint ./hello forge:local
 ```
-
-`forge compile` in the container always writes the executable to `/work/a.out`
-(on your host this is `./a.out` in the mounted directory).
 
 If you publish this image (for example `ghcr.io/<owner>/forge:latest`), replace `forge:local` with that image tag in the commands above.
 
@@ -791,54 +801,46 @@ dune --version
 clang --version
 ```
 
-#### 2) Clone and build
+#### 2) Clone and install
 
 ```bash
 git clone https://github.com/LambdaAK/Forge
 cd Forge
-make
+make install
 ```
 
-This builds the **interpreter**, **REPL**, **compiler** (`compile_forge`), and other tools under `bin/`.
+This puts the `forge` command in `~/.local/bin` (`make install PREFIX=/usr/local` for another place), which must be on your `PATH`. It needs nothing else from the repository.
 
 #### 3) Run your first program
 
 ```bash
-dune exec ./bin/interpreter.exe programs/minimal.forge
-```
-
-Expected output:
-```text
-3
+echo 'let () = println "Hello!"' > hello.forge
+forge run hello.forge
 ```
 
 ## Usage
 
-### Running the REPL
-
-Start an interactive session:
-```bash
-make repl
+```text
+forge run FILE [ARG ...]            run a program with the interpreter
+forge build FILE [-o OUT] [--emit]  compile it to an executable
+forge check FILE                    report errors and warnings without running it
+forge repl [FILE]                   start a REPL, after loading FILE if given
 ```
 
-Optionally preload a file after the prelude:
+A program that reads its input, its arguments or files:
 
-```bash
-make repl FILE=programs/simple_test.forge
+```ocaml
+// count.forge: how often each word occurs in the files given
+let count m w = Map.update w (fn n -> with_default 0 n + 1) m
+
+let () = for_each (fn path ->
+  case read_file path do
+  | Some text -> println (reduce_left count Map.empty (words text))
+  | None -> eprintln ("cannot read " ^ path)) (args ())
 ```
 
-In the REPL, you can type expressions and see their types and evaluated results immediately.
-
-### Running Forge programs
-
-Execute a `.forge` file containing Forge code (from the repository root, with the prelude available as usual):
 ```bash
-dune exec ./bin/interpreter.exe <filename>
-```
-
-Example:
-```bash
-dune exec ./bin/interpreter.exe programs/minimal.forge
+forge run count.forge notes.txt
 ```
 
 ### File Extension
@@ -847,29 +849,13 @@ Source files use `.forge`.
 
 ## Native compilation
 
-The compiler parses and typechecks a Forge source file, lowers it to **Min IR** (`.mir`), emits **LLVM IR** (`.ll`), runs **Clang** to produce assembly (`.s`) and a **linked executable**. The C runtime in `runtime/ls_runtime.c` provides memory management (the Boehm–Demers–Weiser conservative garbage collector, found with `pkg-config bdw-gc`; set `FORGE_GC_FLAGS` to override the flags) and runtime glue for the generated code.
-
-From the repository root:
+The compiler parses and typechecks a Forge source file, lowers it to **Min IR** (`.mir`), emits **LLVM IR** (`.ll`), and runs **Clang** to link an **executable**. The C runtime in `runtime/ls_runtime.c` provides memory management (the Boehm–Demers–Weiser conservative garbage collector, found with `pkg-config bdw-gc`; set `FORGE_GC_FLAGS` to override the flags) and runtime glue for the generated code.
 
 ```bash
-make compile-forge FILE=programs/minimal.forge
-./a.out
+forge build program.forge            # writes ./program
+forge build program.forge -o other
+forge build program.forge --emit     # also keeps program.mir, program.ll and program.s
 ```
-
-Optional output name:
-
-```bash
-make compile-forge FILE=programs/minimal.forge OUT=./my_program
-./my_program
-```
-
-Equivalent direct invocation:
-
-```bash
-dune exec ./bin/compile_forge.exe programs/minimal.forge ./my_program
-```
-
-**Finding the runtime:** compilation searches upward from the current directory for `runtime/ls_runtime.c`. If you run the compiler from elsewhere, set `FORGE_ROOT` to the checkout path.
 
 **Inspecting IR without linking:**
 

@@ -163,6 +163,14 @@ let runtime_externs : (string * (ty list * ty)) list =
     ("ls_float_to_str", ([ F64 ], String));
     ("ls_char_to_str", ([ I64 ], String));
     ("ls_compare_float", ([ F64; F64 ], I64));
+    ("ls_eprint", ([ String ], I64));
+    ("ls_exit", ([ I64 ], I64));
+    ("ls_args", ([], List String));
+    ("ls_read_line", ([], List String));
+    ("ls_read_file", ([ String ], List String));
+    ("ls_str_to_float", ([ String ], List F64));
+    ("ls_write_file", ([ String; String ], I64));
+    ("ls_append_file", ([ String; String ], I64));
     ("ls_ordering_of_cmp", ([ I64 ], RawPtr));
     ("ls_idiv", ([ I64; I64; String ], I64));
     ("ls_imod", ([ I64; I64; String ], I64));

@@ -178,6 +178,14 @@ and value =
 
 and builtin_function =
   | Print
+  | Eprint
+  | ReadLine
+  | ReadFile
+  | WriteFile of bool  (** whether to append *)
+  | WriteFilePartial of bool * string
+  | Args
+  | Exit
+  | StrToFloat
   | IntToString
   | StringToInt
   | IntToFloat

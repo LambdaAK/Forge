@@ -81,7 +81,12 @@ static void *ls_main_thread(void *arg) {
   return NULL;
 }
 
-int main(void) {
+static int ls_argc;
+static char **ls_argv;
+
+int main(int argc, char **argv) {
+  ls_argc = argc;
+  ls_argv = argv;
   size_t size = (size_t)1 << 30;
   const char *mb = getenv("FORGE_STACK_MB");
   if (mb && atol(mb) > 0)
@@ -390,4 +395,121 @@ ls_str *ls_char_to_str(int64_t c) {
 /** Ordering (LT | EQ | GT) from a three-way comparison result. */
 void *ls_ordering_of_cmp(int64_t c) {
   return ls_variant_mk(c < 0 ? 0 : (c > 0 ? 2 : 1), NULL);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Input, files and arguments                                               */
+/* ------------------------------------------------------------------------ */
+
+/** A cell of a [List<String>]. */
+typedef struct ls_string_cell {
+  ls_str *head;
+  struct ls_string_cell *tail;
+} ls_string_cell;
+
+static ls_string_cell *ls_cons_string(ls_str *head, ls_string_cell *tail) {
+  ls_string_cell *c = GC_MALLOC(sizeof *c);
+  if (!c)
+    ls_runtime_error("out of memory");
+  c->head = head;
+  c->tail = tail;
+  return c;
+}
+
+void *ls_args(void) {
+  ls_string_cell *l = NULL;
+  for (int i = ls_argc - 1; i > 0; i--)
+    l = ls_cons_string(ls_str_of(ls_argv[i], strlen(ls_argv[i])), l);
+  return l;
+}
+
+int64_t ls_eprint(const ls_str *s) {
+  fflush(stdout);
+  fwrite(s->bytes, 1, (size_t)s->len, stderr);
+  return 0;
+}
+
+int64_t ls_exit(int64_t code) {
+  fflush(stdout);
+  exit((int)(code & 255));
+}
+
+/** All of [f] up to its end or, if [line], to a newline (left out). NULL if
+    there is nothing to read ([line]) or on an error. */
+static ls_str *ls_read(FILE *f, int line) {
+  size_t cap = 256, n = 0;
+  char *buf = malloc(cap);
+  int c = EOF;
+  if (!buf)
+    ls_runtime_error("out of memory");
+  while ((c = getc(f)) != EOF && !(line && c == '\n')) {
+    if (n == cap && !(buf = realloc(buf, cap *= 2)))
+      ls_runtime_error("out of memory");
+    buf[n++] = (char)c;
+  }
+  ls_str *s = ferror(f) || (line && c == EOF && n == 0) ? NULL : ls_str_of(buf, n);
+  free(buf);
+  return s;
+}
+
+/** One line of the standard input, in a list; [] at the end. */
+void *ls_read_line(void) {
+  fflush(stdout);
+  ls_str *s = ls_read(stdin, 1);
+  return s ? ls_cons_string(s, NULL) : NULL;
+}
+
+/** The contents of a file, in a list; [] if it cannot be read. */
+void *ls_read_file(const ls_str *path) {
+  FILE *f = strlen(path->bytes) == (size_t)path->len ? fopen(path->bytes, "rb") : NULL;
+  if (!f)
+    return NULL;
+  ls_str *s = ls_read(f, 0);
+  fclose(f);
+  return s ? ls_cons_string(s, NULL) : NULL;
+}
+
+static int64_t ls_write(const ls_str *path, const ls_str *s, const char *mode) {
+  FILE *f = strlen(path->bytes) == (size_t)path->len ? fopen(path->bytes, mode) : NULL;
+  if (!f)
+    return 0;
+  int ok = fwrite(s->bytes, 1, (size_t)s->len, f) == (size_t)s->len;
+  return fclose(f) == 0 && ok;
+}
+
+int64_t ls_write_file(const ls_str *path, const ls_str *s) { return ls_write(path, s, "wb"); }
+int64_t ls_append_file(const ls_str *path, const ls_str *s) { return ls_write(path, s, "ab"); }
+
+typedef struct ls_float_cell {
+  double head;
+  struct ls_float_cell *tail;
+} ls_float_cell;
+
+static const char *ls_digits(const char *p) {
+  while (*p >= '0' && *p <= '9')
+    p++;
+  return p;
+}
+
+/** [-]digits[.digits][e[+-]digits] as a float, in a list; [] for anything
+    else. */
+void *ls_str_to_float(const ls_str *s) {
+  const char *start = s->bytes + (s->bytes[0] == '-'), *p = ls_digits(start);
+  if (p == start)
+    return NULL;
+  if (*p == '.')
+    p = ls_digits(p + 1);
+  if (*p == 'e' || *p == 'E') {
+    const char *e = p + 1 + (p[1] == '+' || p[1] == '-'), *q = ls_digits(e);
+    if (q > e)
+      p = q;
+  }
+  if (p != s->bytes + s->len)
+    return NULL;
+  ls_float_cell *c = GC_MALLOC(sizeof *c);
+  if (!c)
+    ls_runtime_error("out of memory");
+  c->head = strtod(s->bytes, NULL);
+  c->tail = NULL;
+  return c;
 }

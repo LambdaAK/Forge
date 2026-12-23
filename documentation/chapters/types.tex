@@ -50,6 +50,13 @@ types that refer to each other with \fc|type rec ... and ...|.
 
 \forgeexample{types-mutual}
 
+\paragraph{Printing} \fc|deriving Show| after a declaration defines the
+\tc{Show} instance of its types: a value prints as the program would write
+it, except that strings and characters have no quotes. \tc{Show} is the only
+trait that can be derived.\index{deriving@\texttt{deriving}}
+
+\forgeexample{types-deriving}
+
 \section{Annotations}
 \index{annotations}
 A pattern, a parameter or a result can be annotated: \fc|(x : Int)|,

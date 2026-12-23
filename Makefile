@@ -1,5 +1,20 @@
+PREFIX ?= $(HOME)/.local
+
 build:
 	dune build
+
+# Install the forge command (and forge_ide, for editors) in PREFIX/bin.
+install:
+	dune build bin/forge.exe bin/forge_ide.exe
+	mkdir -p "$(PREFIX)/bin"
+	install -m 755 _build/default/bin/forge.exe "$(PREFIX)/bin/forge"
+	install -m 755 _build/default/bin/forge_ide.exe "$(PREFIX)/bin/forge_ide"
+	@echo "Installed $(PREFIX)/bin/forge"
+
+uninstall:
+	rm -f "$(PREFIX)/bin/forge" "$(PREFIX)/bin/forge_ide"
+
+.PHONY: build install uninstall
 
 # Run a program with the interpreter: make run [FILE=path] (default: programs/minimal.forge).
 run:

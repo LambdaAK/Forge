@@ -30,6 +30,7 @@ The words below cannot be used as identifiers.
 \tc{type} & type declarations and aliases \\
 \tc{use} & \tc{use Module}, bringing a module's items into scope \\
 \tc{val} & method signatures in a trait, \tc{val show : a -> String} \\
+\tc{when} & the guard of a \tc{case} arm, \tc{| p when e -> ...} \\
 \tc{where} & opens a \tc{trait}, \tc{impl}, \tc{mod} or \tc{macro_rules!} body \\
 \tc{with} & record update, \tc{{ r with x = 1 }} \\
 \midrule
@@ -37,6 +38,8 @@ The words below cannot be used as identifiers.
 \bottomrule
 \end{tabularx}
 \end{center}
+
+\noindent \fc|deriving| is a keyword only after a type declaration.
 
 \noindent The names of the prelude --- \fc|List|, \fc|Option|,
 \fc|Ordering|, \fc|Some|, \fc|None|, \fc|LT|, \fc|EQ|, \fc|GT|, \fc|show|,

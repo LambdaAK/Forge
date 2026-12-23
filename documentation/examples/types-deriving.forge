@@ -1,0 +1,8 @@
+type Point = { x: Int, y: Int } deriving Show
+
+type rec Tree<a> = | Leaf | Node of (Tree<a>, a, Tree<a>) deriving Show
+
+type Shape = | Circle of (Point, Int) | Square of Point | Empty deriving Show
+
+let () = println (Node (Leaf, 1, Node (Leaf, 2, Leaf)))
+let () = println [Circle ({ x: 0, y: 1 }, 5), Square { x: 2, y: 2 }, Empty]

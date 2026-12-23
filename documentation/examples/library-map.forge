@@ -1,0 +1,6 @@
+let count m word = Map.update word (fn n -> with_default 0 n + 1) m
+let counts = reduce_left count Map.empty (words "to be or not to be")
+
+let () = println counts
+let () = println (Map.get "be" counts, Map.get "is" counts, Map.size counts)
+let () = println (Map.keys (Map.remove "or" counts))

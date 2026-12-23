@@ -1,0 +1,5 @@
+let () = println (sort [3, 1, 2], reverse [1, 2, 3], sum [1, 2, 3])
+let () = println (sort_by (fn a -> fn b -> compare (str_length b) (str_length a)) ["a", "ccc", "bb"])
+let () = println (take 2 [1, 2, 3], drop 2 [1, 2, 3], zip [1, 2] ["a", "b"])
+let () = println (find (fn x -> x > 1) [1, 2, 3], contains 5 [1, 2, 3], maximum [2, 9, 4])
+let () = println (partition (fn x -> x % 2 == 0) [1, 2, 3, 4], enumerate ['a', 'b'])

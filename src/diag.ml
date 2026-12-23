@@ -53,6 +53,49 @@ let clean_type_error (msg : string) : string =
     in
     match find 0 with Some i -> String.sub msg 0 i | None -> "type inference failed"
 
+(** The likely cause of a type error in the definition that starts on [line]
+    of [source]: a line that starts where the one before it does, and that is
+    read as more arguments for it because no [;] is between them. *)
+let missing_semicolon ~(source : string) ~(line : int) : string option =
+  let column (t : Lex.token) =
+    match String.rindex_from_opt source (max 0 (t.byte_start - 1)) '\n' with
+    | Some i when t.byte_start > 0 -> t.byte_start - i - 1
+    | _ -> t.byte_start
+  in
+  let starts_definition (t : Lex.token) =
+    match t.token_type with
+    | Let | Type | Trait | Impl | ModKw | Use | Import | MacroRules | End -> column t = 0
+    | _ -> false
+  in
+  (* [first]: the first token of the line of [prev]. *)
+  let rec go (first : Lex.token) (prev : Lex.token) = function
+    | (t : Lex.token) :: _ when starts_definition t -> None
+    | t :: rest when t.line = prev.line -> go first t rest
+    | t :: rest ->
+        if
+          Lex.ends_expression prev.token_type && Lex.starts_expression t.token_type
+          && (column t = column first || column t = 0)
+        then
+          Some
+            (if column t = 0 then
+               Printf.sprintf
+                 "line %d is read as part of this definition: at the top level, write `let () = ...` to run \
+                  something"
+                 t.line
+             else
+               Printf.sprintf
+                 "line %d is read as more arguments for line %d: put `;` between them, inside `{ }`"
+                 t.line first.line)
+        else go t t rest
+    | [] -> None
+  in
+  match Lex.lex (List.of_seq (String.to_seq source)) with
+  | exception _ -> None
+  | tokens -> (
+      match List.filter (fun (t : Lex.token) -> t.line >= line) tokens with
+      | t :: rest -> go t t rest
+      | [] -> None)
+
 let type_error_message (e : Typecheck.type_error) : string =
   "type error: " ^ clean_type_error (Typecheck.string_of_type_check_error e)
 
