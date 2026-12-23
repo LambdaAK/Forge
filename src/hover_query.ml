@@ -1037,6 +1037,7 @@ let rec typecheck_defns_hover static_env type_env ctor_env defns :
   match defns with
   | [] -> Ok (static_env, type_env, ctor_env)
   | defn :: rest -> (
+      Env_index.extend static_env;
       match generate_defn static_env type_env defn with
       | Ok (nb, nte, nce) ->
           typecheck_defns_hover (nb @ static_env) (nte @ type_env)

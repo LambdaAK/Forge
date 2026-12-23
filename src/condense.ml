@@ -3,7 +3,63 @@ open Cexpr
 open Forge_class_util
 open Module_expand
 
-let id_queue : (string * int * int) Queue.t option ref = ref None
+(** The identifiers of the source, in order, with their byte spans. The queue is
+    persistent, so that keeping a copy costs nothing. [starts] has the first
+    bytes of the spans still queued for each name (and how many start there), so
+    that a name that is not queued is known without a search. *)
+module Id_queue = struct
+  module Names = Map.Make (String)
+  module Starts = Map.Make (Int)
+
+  type item = string * int * int
+
+  type t = {
+    front : item list;
+    back : item list;  (** the last item first *)
+    starts : int Starts.t Names.t;
+  }
+
+  let of_list (items : item list) : t =
+    let count = function None -> Some 1 | Some n -> Some (n + 1) in
+    let add starts (s, a, _) =
+      Names.update s
+        (fun m -> Some (Starts.update a count (Stdlib.Option.value m ~default:Starts.empty)))
+        starts
+    in
+    { front = items; back = []; starts = List.fold_left add Names.empty items }
+
+  let forget ((s, a, _) : item) (q : t) : t =
+    let less = function Some n when n > 1 -> Some (n - 1) | _ -> None in
+    let starts =
+      Names.update s
+        (function
+          | None -> None
+          | Some m ->
+              let m = Starts.update a less m in
+              if Starts.is_empty m then None else Some m)
+        q.starts
+    in
+    { q with starts }
+
+  (** The first item, still in [starts], and the others. *)
+  let rec next (q : t) : (item * t) option =
+    match q.front with
+    | i :: front -> Some (i, { q with front })
+    | [] -> if q.back = [] then None else next { q with front = List.rev q.back; back = [] }
+
+  let has (name : string) (q : t) : bool = Names.mem name q.starts
+
+  (** Whether [name] is queued with a first byte from [lo] on, and before [hi]. *)
+  let has_between (name : string) ~(lo : int) ~(hi : int) (q : t) : bool =
+    match Names.find_opt name q.starts with
+    | None -> false
+    | Some m -> (
+        match Starts.find_first_opt (fun a -> a >= lo) m with
+        | Some (a, _) -> a < hi
+        | None -> false)
+end
+
+let id_queue : Id_queue.t option ref = ref None
 
 (** Source positions for the editor tools (see [Ide]): the byte span of every
     pattern variable, keyed by the pattern node itself (physical identity),
@@ -60,14 +116,15 @@ let set_id_queue_from_tokens (tokens : Lex.token list) : unit =
   name_log := [];
   id_user_byte_min := None;
   user_region_byte_lo := None;
-  let q = Queue.create () in
-  List.iter
-    (fun t ->
-      match t.Lex.token_type with
-      | Lex.Id s -> Queue.add (s, t.Lex.byte_start, t.Lex.byte_end) q
-      | _ -> ())
-    tokens;
-  id_queue := Some q
+  id_queue :=
+    Some
+      (Id_queue.of_list
+         (List.filter_map
+            (fun t ->
+              match t.Lex.token_type with
+              | Lex.Id s -> Some (s, t.Lex.byte_start, t.Lex.byte_end)
+              | _ -> None)
+            tokens))
 
 let clear_id_queue () =
   id_queue := None;
@@ -92,13 +149,17 @@ let pop_id_pos (expected : string) : (int * int) option =
       in
       (* A name with no token left (an operator section such as [(+)], or a
          name the front end made up) must not drain the queue. *)
-      let present = Queue.fold (fun found (s, _, _) -> found || String.equal s expected_token) false q in
-      if not present then None
+      if not (Id_queue.has expected_token q) then None
       else
-      let rec loop () =
-        if Queue.is_empty q then None
-        else
-          let s, a, b = Queue.peek q in
+      let rec loop q =
+        match Id_queue.next q with
+        | None -> None
+        | Some (((s, a, b) as item), others) ->
+          let pop () =
+            let q = Id_queue.forget item others in
+            id_queue := Some q;
+            q
+          in
           if not (String.equal s expected_token) then (
             if in_prelude_id_phase () && id_byte_in_user_region a then None
             else
@@ -107,12 +168,8 @@ let pop_id_pos (expected : string) : (int * int) option =
                 when (match !id_user_byte_min with None -> true | Some _ -> false)
                      && a >= lo ->
                   None
-              | _ ->
-                  ignore (Queue.pop q);
-                  loop ())
-          else if a < min_b then (
-            ignore (Queue.pop q);
-            loop ())
+              | _ -> loop (pop ()))
+          else if a < min_b then loop (pop ())
           else if
             match !user_region_byte_lo with
             | Some lo
@@ -123,10 +180,10 @@ let pop_id_pos (expected : string) : (int * int) option =
           then None
           else if in_prelude_id_phase () && id_byte_in_user_region a then None
           else (
-            ignore (Queue.pop q);
+            ignore (pop ());
             Some (a, b))
       in
-      loop ()
+      loop q
 
 (** After [pop_id_pos] returns [None] (e.g. resync discarded the user-region
     token), recover [(lo, hi)] for [expected] with [lo >= min_b] if still in
@@ -137,24 +194,25 @@ let take_id_pos_after_byte (expected : string) (min_b : int) :
   | None -> None
   | Some q ->
       let expected_token = id_token_name_for_lookup expected in
-      let buf : (string * int * int) list ref = ref [] in
-      let rec scan () =
-        if Queue.is_empty q then (
-          List.iter (fun item -> Queue.add item q) (List.rev !buf);
-          None)
-        else
-          let s, a, b = Queue.pop q in
-          if
-            String.equal s expected_token && a >= min_b
-            && (not (in_prelude_id_phase ()) || not (id_byte_in_user_region a))
-          then (
-            List.iter (fun item -> Queue.add item q) (List.rev !buf);
-            Some (a, b))
-          else (
-            buf := (s, a, b) :: !buf;
-            scan ())
+      let hi =
+        match !user_region_byte_lo with
+        | Some lo when in_prelude_id_phase () -> lo
+        | _ -> max_int
       in
-      scan ()
+      if not (Id_queue.has_between expected_token ~lo:min_b ~hi q) then None
+      else
+        (* The names passed over go to the end of the queue. *)
+        let rec scan passed q =
+          match Id_queue.next q with
+          | None -> None
+          | Some (((s, a, b) as item), others) ->
+              if String.equal s expected_token && a >= min_b && a < hi then (
+                let q = Id_queue.forget item others in
+                id_queue := Some { q with back = passed @ q.back };
+                Some (a, b))
+              else scan (item :: passed) others
+        in
+        scan [] q
 
 let eid_from_source (s : string) : c_expr =
   match !id_queue with
@@ -291,7 +349,7 @@ and condense_sub_pat : sub_pat -> c_pat = function
   | IdPat s ->
       let pos = match !id_queue with None -> None | Some _ -> pop_id_pos s in
       let p = CIdPat s in
-      (match pos with Some sp -> PatTbl.replace pat_spans p sp | None -> ());
+      (match pos with Some sp -> PatTbl.add pat_spans p sp | None -> ());
       p
   | NilPat -> CNilPat
   (* [(p)] is grouping, not a one-element tuple (there are none). *)
@@ -640,11 +698,11 @@ and condense_expr : expr -> c_expr = function
               | [ pat ] -> [ arm pat ]
               | pats ->
                   (* The arm is written once: each copy reads its tokens. *)
-                  let start = Stdlib.Option.map Queue.copy !id_queue in
+                  let start = !id_queue in
                   let arms =
                     List.map
                       (fun pat ->
-                        id_queue := Stdlib.Option.map Queue.copy start;
+                        id_queue := start;
                         arm pat)
                       pats
                   in

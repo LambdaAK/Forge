@@ -935,6 +935,7 @@ let program (defs : c_defn list) : program =
       List.iter
         (fun d ->
           let d = freshen_defn d in
+          Env_index.extend !static_env;
           match T.generate_defn !static_env !type_env d with
           | T.Error err ->
               unsupported

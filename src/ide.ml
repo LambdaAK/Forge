@@ -638,6 +638,7 @@ let analyze ~(src_path : string) ~(source : string) : string =
         T.NodeTbl.reset T.node_types;
         T.NodeTbl.reset T.node_bindings;
         T.type_logging := true;
+        Env_index.extend !static_env;
         let result =
           try Some (T.generate_defn !static_env !type_env d) with _ -> None
         in

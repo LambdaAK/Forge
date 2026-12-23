@@ -451,6 +451,24 @@ let forge_tests =
       with_tmpdir @@ fun dir ->
       let r = forge ~stdin:"sum [1, 2];;\nMap.size (Map.insert 1 2 Map.empty);;\n" dir [ "repl" ] in
       assert_bool (describe r) (contains r.out "m3\027" && contains r.out "m1\027" && not (contains r.out "rror")) );
+    ( "check: large programs" >:: fun _ ->
+      (* Seconds if the time grows with the square of the size. *)
+      with_tmpdir @@ fun dir ->
+      let lines n f = String.concat "" (List.init n f) in
+      let check name source =
+        write_file (Filename.concat dir name) source;
+        let start = Unix.gettimeofday () in
+        ok (forge dir [ "check"; name ]);
+        let time = Unix.gettimeofday () -. start in
+        assert_bool (Printf.sprintf "%s took %.1f s" name time) (time < 10.0 *. time_scale)
+      in
+      check "definitions.forge"
+        (lines 6000 (fun i ->
+             Printf.sprintf "let f%d x = case x do | Some y when y > %d -> y + 1 | Some y -> y | None -> %d\n" i i i));
+      check "group.forge"
+        ("let rec h0 x = h1 x\n"
+        ^ lines 400 (fun i ->
+              Printf.sprintf "and h%d x = if x == 0 then %d else h%d (x - 1)\n" (i + 1) i ((i + 2) mod 401))) );
     expect_usage "no such command" "forge" [ "frobnicate" ];
     expect_usage "run without a file" "forge" [ "run" ];
     expect_usage "build with an unknown option" "forge" [ "build"; "p.forge"; "--fast" ];
