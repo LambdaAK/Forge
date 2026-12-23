@@ -1,0 +1,19 @@
+// Prints the tokens of the files given as arguments:
+//   forge build selfhost/lex.forge -o lex && ./lex FILE...
+
+import "lexer.forge"
+
+let print_tokens file =
+  case read_file file do
+  | None -> println ("cannot read " ^ file)
+  | Some source ->
+      case lex source do
+      | Failed (message, line) -> println ("error, line " ^ int_to_str line ^ ": " ^ message)
+      | Tokens tokens ->
+          let show_token (t : Token) =
+            print (int_to_str t.line ^ " " ^ int_to_str t.start ^ "-" ^ int_to_str t.stop ^ " " ^ kind_text t.kind ^ "\n")
+          in
+          let _ = map show_token tokens in
+          ()
+
+let _ = map (fn file -> { println ("== " ^ file); print_tokens file }) (args ())

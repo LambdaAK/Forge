@@ -159,3 +159,21 @@
   (source_tree ../runtime))
  (action
   (run %{test} -runner processes -shards 12)))
+
+(test
+ (name selfhost_tests)
+ (modules selfhost_tests)
+ (libraries Language ounit2 unix forge_test_util)
+ (deps
+  (glob_files ../selfhost/*.forge)
+  (source_tree compiler_cases)
+  (source_tree diff_cases)
+  (source_tree ../programs)
+  (source_tree ../examples)
+  (source_tree ../projects)
+  (source_tree ../prelude)
+  (source_tree ../documentation/examples)
+  ../bin/interpreter.exe
+  ../bin/compile_forge.exe)
+ (action
+  (chdir %{workspace_root} (run %{test}))))
