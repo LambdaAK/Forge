@@ -1,0 +1,187 @@
+// The program as LLVM's language, in text.
+//
+// An Int or Char is an i64, a Bool an i1, a Float a double, a Unit an i8 that
+// is always 0, and a tuple or record a struct. The others are pointers: to a
+// string's length and bytes, to a list's first element and rest (null for []),
+// to the number of a constructor and a pointer to what it holds, or to a
+// function's code and what the code uses.
+
+import "core.forge"
+import "source.forge"
+import "types.forge"
+import "typed.forge"
+import "check.forge"
+import "copies.forge"
+
+// A function whose code is known: what it uses from around it comes before its
+// arguments.
+type KnownFunction = {
+  symbol : String,
+  captures : List<(String, Mono)>,
+  takes : List<Mono>,
+  gives : Mono
+}
+
+type Meant =
+  | Computed of (String, Mono)
+  | Code of KnownFunction
+
+let (chunks : Ref<List<String>>) = ref []        // the parts of the text, the last first
+let (counter : Ref<Int>) = ref 0
+let (lines : Ref<List<String>>) = ref []         // of the current function, the last first
+let (here : Ref<String>) = ref ""                // the current block
+let (failures : Ref<List<(String, String)>>) = ref []  // blocks that report an error
+let (made_once : Ref<Map<String, String>>) = ref Map.empty
+let (top_functions : Ref<Map<String, KnownFunction>>) = ref Map.empty
+
+let number () = { counter := !counter + 1; int_to_str !counter }
+
+// ---------------------------------------------------------------------------
+// Text
+
+let llvm_quoted s =
+  let hex n = str_slice "0123456789ABCDEF" n 1 in
+  let char c =
+    let n = char_to_int c in
+    if n < 32 || n > 126 || c == '"' || c == '\\' then "\\" ^ hex (n / 16) ^ hex (n % 16) else char_to_str c
+  in
+  join "" (map char (string_to_list s))
+
+let symbol_of prefix name = "@\"" ^ llvm_quoted (prefix ^ name) ^ "\""
+
+let rec llvm t =
+  case t do
+  | MCon (("Int" | "Char"), []) -> "i64"
+  | MCon ("Bool", []) -> "i1"
+  | MCon ("Float", []) -> "double"
+  | MCon ("Unit", []) -> "i8"
+  | MTuple ts -> struct ts
+  | MRecord (fs, _) -> struct (map (fn (_, t) -> t) fs)
+  | _ -> "i8*"
+
+and struct ts = "{ " ^ join ", " (map llvm ts) ^ " }"
+
+let is_unit t = t == unit_m
+let returned t = if is_unit t then "void" else llvm t
+
+let emit line = lines := ("  " ^ line) :: !lines
+let set text = let t = "%t" ^ number () in { emit (t ^ " = " ^ text); t }
+let new_label () = "L" ^ number ()
+let start label = { lines := (label ^ ":") :: !lines; here := label }
+let jump label = emit ("br label %" ^ label)
+let branch condition yes no = emit ("br i1 " ^ condition ^ ", label %" ^ yes ^ ", label %" ^ no)
+let phi t from = set ("phi " ^ t ^ " " ^ join ", " (map (fn (label, v) -> "[ " ^ v ^ ", %" ^ label ^ " ]") from))
+let with_type t v = llvm t ^ " " ^ v
+
+// Go on in a new block if the condition holds, and else in the block no.
+let continue_if condition no = { let yes = new_label (); branch condition yes no; start yes }
+
+// The text that make gives for the key is made once.
+let once key make =
+  case Map.get key !made_once do
+  | Some s -> s
+  | None -> make (fn s -> { made_once := Map.insert key s !made_once; s })
+
+let string_constant s =
+  once ("string " ^ s) (fn note -> {
+    let n = int_to_str (str_length s + 1);
+    let t = "{ i64, [" ^ n ^ " x i8] }";
+    let name = "@str." ^ number ();
+    chunks := (name ^ " = private unnamed_addr constant " ^ t ^ " { i64 " ^ int_to_str (str_length s) ^ ", ["
+      ^ n ^ " x i8] c\"" ^ llvm_quoted s ^ "\\00\" }, align 8\n") :: !chunks;
+    note ("bitcast (" ^ t ^ "* " ^ name ^ " to i8*)")
+  })
+
+// The bits of a double, which LLVM reads for any number
+let double_bits f =
+  let hex n = str_slice "0123456789ABCDEF" n 1 in
+  let rec digits count n = if count == 0 then "" else digits (count - 1) (n / 16) ^ hex (n % 16) in
+  let negative = f < 0.0 || (f == 0.0 && 1.0 /. f < 0.0) in
+  let f = if f < 0.0 then 0.0 -. f else f in
+  // f as m * 2^e, with m from 1 to 2 if e can be as small as that needs
+  let rec scale m e =
+    if m >= 2.0 then (if e >= 1023 then (1.0, 1024) else scale (m /. 2.0) (e + 1))
+    else if m < 1.0 && e > -1022 then scale (m *. 2.0) (e - 1)
+    else (m, e)
+  in
+  let (m, e) = if f == 0.0 then (0.0, -1022) else scale f 0 in
+  let (exponent, rest) = if m < 1.0 then (0, m) else (e + 1023, m -. 1.0) in
+  let sign = if negative then 2048 else 0 in
+  "0x" ^ digits 3 (sign + exponent) ^ digits 13 (float_to_int (rest *. 4503599627370496.0))
+
+// Put the function in the text. body writes it, and a function inside it can
+// be written meanwhile.
+let define_function first body = {
+  let outer = (!lines, !here, !failures);
+  lines := []; here := "entry"; failures := [];
+  body ();
+  for_each (fn (label, message) -> {
+    start label;
+    emit ("call void @ls_abort(i8* " ^ string_constant message ^ ")");
+    emit "unreachable"
+  }) (reverse !failures);
+  chunks := (first ^ " {\nentry:\n" ^ join "\n" (reverse !lines) ^ "\n}\n") :: !chunks;
+  let (l, h, f) = outer;
+  lines := l; here := h; failures := f
+}
+
+let error_text at message =
+  if at == "" then "runtime error: " ^ message
+  else if starts_with "in " at then "runtime error: " ^ message ^ " " ^ at
+  else at ^ ": runtime error: " ^ message
+
+// The block that reports that nothing matched
+let failure at = {
+  let label = new_label ();
+  failures := (label, error_text at "no pattern matched") :: !failures;
+  label
+}
+
+// ---------------------------------------------------------------------------
+// Memory
+
+let size_of t = "ptrtoint (" ^ t ^ "* getelementptr (" ^ t ^ ", " ^ t ^ "* null, i64 1) to i64)"
+
+// A new place with v, a value of the LLVM type t
+let boxed t v = {
+  let p = set ("call i8* @ls_malloc(i64 " ^ size_of t ^ ")");
+  let q = set ("bitcast i8* " ^ p ^ " to " ^ t ^ "*");
+  emit ("store " ^ t ^ " " ^ v ^ ", " ^ t ^ "* " ^ q);
+  p
+}
+
+let loaded t p =
+  let q = set ("bitcast i8* " ^ p ^ " to " ^ t ^ "*") in
+  set ("load " ^ t ^ ", " ^ t ^ "* " ^ q)
+
+let part t v i = set ("extractvalue " ^ t ^ " " ^ v ^ ", " ^ int_to_str i)
+
+// The struct with the values, each with its LLVM type
+let packed parts =
+  let t = "{ " ^ join ", " (map (fn (t, _) -> t) parts) ^ " }" in
+  let add (v, i) (u, x) = (set ("insertvalue " ^ t ^ " " ^ v ^ ", " ^ u ^ " " ^ x ^ ", " ^ int_to_str i), i + 1) in
+  let (v, _) = reduce_left add ("undef", 0) parts in
+  (t, v)
+
+let packed_in_box parts = if parts == [] then "null" else let (t, v) = packed parts in boxed t v
+
+let cell t = "{ " ^ llvm t ^ ", i8* }"
+let new_cell t head tail = packed_in_box [(llvm t, head), ("i8*", tail)]
+
+// The number of a constructor, given its type and name
+let number_of which = int_to_str (with_default 0 (Map.get which !constructor_numbers))
+
+let variant which payload =
+  let k = number_of which in
+  case payload do
+  | None ->
+      // One for all: what holds nothing never changes.
+      once ("variant " ^ k) (fn note -> {
+        let name = "@variant." ^ k;
+        chunks := (name ^ " = private constant { i64, i8* } { i64 " ^ k ^ ", i8* null }\n") :: !chunks;
+        note ("bitcast ({ i64, i8* }* " ^ name ^ " to i8*)")
+      })
+  | Some (t, v) -> let p = boxed (llvm t) v in packed_in_box [("i64", k), ("i8*", p)]
+
+let variant_number v = loaded "i64" v
+let variant_payload v = part "{ i64, i8* }" (loaded "{ i64, i8* }" v) 1
