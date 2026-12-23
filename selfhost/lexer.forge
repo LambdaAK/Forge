@@ -1,0 +1,291 @@
+// The lexer of Forge: from a source text to its tokens. It does the same as
+// src/lex.ml, which test/selfhost_tests.ml checks.
+
+import "token.forge"
+import "deriving.forge"
+
+// ---------------------------------------------------------------------------
+// Characters
+
+let is_name_start c = is_letter c || c == '_'
+let is_name_char c = is_name_start c || is_digit c
+
+// Can start an operator
+let is_operator_start c =
+  case c do
+  | '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '^' | '|' | '!' -> true
+  | _ -> false
+
+let is_separator c = c == ',' || c == ';' || c == ':'
+let is_special c = is_operator_start c || is_separator c || c == '&'
+
+// ---------------------------------------------------------------------------
+// One token
+
+// What the text starts with. The numbers are how many characters it takes.
+type Step =
+  | Emit of (Kind, Int)
+  | Skip of Int
+  | Bad of (String, Int)  // the message, and how many lines further down it is
+
+let text_of reversed = string_of_list (reverse reversed)
+
+let operator_kind s =
+  case s do
+  | "->" -> Arrow
+  | "<-" -> BindArrow
+  | "=>" -> SwitchArrow
+  | "=" -> Equals
+  | "!" -> Bang
+  | "|" -> Pipe
+  | _ ->
+      (case str_slice s 0 1 do
+      | "+" | "-" | "^" -> Addop s
+      | "*" | "/" | "%" -> Mulop s
+      | "|" | "&" -> Logop s
+      | _ -> Relop s)
+
+// The longest operator, but > > is two tokens in Pair<Pair<Int>>, unless more
+// of an operator follows, as in >>=.
+let scan_operator cs =
+  let rec go cs acc =
+    case cs do
+    | '>' :: rest when (case acc do | '>' :: _ -> true | _ -> false) ->
+        (case rest do
+        | next :: _ when is_special next && next != '>' && not (is_separator next) -> go rest ('>' :: acc)
+        | _ -> (acc, cs))
+    | c :: rest when is_special c && not (is_separator c) -> go rest (c :: acc)
+    | _ -> (acc, cs)
+  in
+  case go cs [] do
+  // Float arithmetic: +. -. *. and /.
+  | ([('+' | '-' | '*' | '/')], '.' :: rest) when (case rest do | '.' :: _ -> false | _ -> true) ->
+      Emit (operator_kind (string_of_list (take 2 cs)), 2)
+  | (acc, _) -> Emit (operator_kind (text_of acc), list_length acc)
+
+let scan_name cs =
+  let rec go cs acc n = case cs do | c :: rest when is_name_char c -> go rest (c :: acc) (n + 1) | _ -> (text_of acc, n) in
+  let (word, n) = go cs [] 0 in
+  Emit (word_kind word, n)
+
+// The largest integer literal: the OCaml compiler has integers of 63 bits.
+let max_literal = 4611686018427387903
+
+let scan_number cs =
+  let float s n =
+    case str_to_float s do
+    | Some f -> Emit (FloatLit f, n)
+    | None -> Bad ("malformed number " ^ s, 0)
+  in
+  let finish acc n =
+    let s = text_of acc in
+    if contains '.' acc then float s n
+    else
+      case str_to_int s do
+      | Some i when i <= max_literal -> Emit (Integer i, n)
+      | _ -> Bad ("integer literal " ^ s ^ " is too large", 0)
+  in
+  let rec exponent cs acc n =
+    case cs do
+    | c :: rest when is_digit c -> exponent rest (c :: acc) (n + 1)
+    | _ -> float (text_of acc) n
+  in
+  let rec go cs acc n =
+    case cs do
+    | ('e' | 'E') :: d :: _ when is_digit d -> exponent (list_tail cs) ('e' :: acc) (n + 1)
+    | ('e' | 'E') :: ('+' | '-') :: d :: _ when is_digit d ->
+        exponent (drop 2 cs) (list_nth cs 1 :: 'e' :: acc) (n + 2)
+    // The dots of [1...5] are not part of the number.
+    | '.' :: '.' :: _ -> finish acc n
+    | c :: rest when is_digit c || c == '.' -> go rest (c :: acc) (n + 1)
+    | _ -> finish acc n
+  in
+  go cs [] 0
+
+let escaped c =
+  case c do
+  | '\\' | '\'' | '"' -> Some c
+  | 'n' -> Some '\n'
+  | 't' -> Some '\t'
+  | 'r' -> Some '\r'
+  | '0' -> Some '\0'
+  | _ -> None
+
+let unknown_escape c = "unknown escape \\" ^ char_to_str c ^ " (write \\\\ for a backslash)"
+
+// cs: after the opening quote.
+let scan_string cs =
+  let rec go cs acc n lines =
+    case cs do
+    | '"' :: _ -> Emit (StringLit (text_of acc), n + 1)
+    | '\\' :: c :: rest ->
+        (case escaped c do
+        | Some e -> go rest (e :: acc) (n + 2) lines
+        | None -> Bad (unknown_escape c, lines))
+    | c :: rest -> go rest (c :: acc) (n + 1) (if c == '\n' then lines + 1 else lines)
+    | [] -> Bad ("unterminated string literal (missing closing \")", 0)
+  in
+  go cs [] 1 0
+
+let scan_char cs =
+  case cs do
+  | '\'' :: '\\' :: c :: '\'' :: _ ->
+      (case escaped c do
+      | Some e -> Emit (CharLit e, 4)
+      | None -> Bad (unknown_escape c, 0))
+  | '\'' :: '\\' :: _ -> Bad ("malformed character literal (expected 'c' or an escape like '\\n')", 0)
+  | '\'' :: c :: '\'' :: _ -> Emit (CharLit c, 3)
+  | _ -> Bad ("malformed character literal (expected 'c' or an escape like '\\n')", 0)
+
+let scan_line_comment cs =
+  let rec go cs n = case cs do | [] | '\n' :: _ -> Skip n | _ :: rest -> go rest (n + 1) in
+  go cs 0
+
+// cs: after the opening /*.
+let scan_block_comment cs =
+  let rec go cs n =
+    case cs do
+    | [] -> Bad ("unterminated block comment (missing */)", 0)
+    | '*' :: '/' :: _ -> Skip (n + 2)
+    | _ :: rest -> go rest (n + 1)
+  in
+  go cs 2
+
+let unexpected c =
+  let code = char_to_int c in
+  let digit n = str_slice "0123456789ABCDEF" n 1 in
+  let shown = if code >= 32 && code < 127 then "'" ^ char_to_str c ^ "'" else "byte 0x" ^ digit (code / 16) ^ digit (code % 16) in
+  Bad ("unexpected character " ^ shown, 0)
+
+// after_name: whether a name ends right before cs, which is not empty.
+let scan after_name cs =
+  case cs do
+  | '(' :: ')' :: _ -> Emit (UnitLit, 2)
+  | '.' :: '.' :: '.' :: _ -> Emit (Range, 3)
+  | ':' :: ':' :: _ -> Emit (Cons, 2)
+  | ':' :: '=' :: _ -> Emit (Assign, 2)
+  | '|' :: '>' :: _ -> Emit (Pipeline, 2)
+  | '|' :: '|' :: _ -> Emit (OrOr, 2)
+  | '&' :: '&' :: _ -> Emit (AndAnd, 2)
+  | '~' :: '-' :: _ -> Emit (Opposite, 2)
+  | (' ' | '\t' | '\n' | '\r') :: _ -> Skip 1
+  | '\'' :: _ -> scan_char cs
+  | '"' :: rest -> scan_string rest
+  // /// is an operator, not a comment.
+  | '/' :: '/' :: c :: _ when is_operator_start c -> scan_operator cs
+  | '/' :: '/' :: _ -> scan_line_comment cs
+  | '/' :: '*' :: rest -> scan_block_comment rest
+  | '!' :: rest when (case rest do | [] | '!' :: _ -> true | c :: _ -> not (is_special c)) ->
+      Emit (if after_name then Bang else Deref, 1)
+  | '(' :: _ -> Emit (LParen, 1)
+  | ')' :: _ -> Emit (RParen, 1)
+  | '[' :: _ -> Emit (LBracket, 1)
+  | ']' :: _ -> Emit (RBracket, 1)
+  | '{' :: _ -> Emit (LBrace, 1)
+  | '}' :: _ -> Emit (RBrace, 1)
+  | ';' :: _ -> Emit (Semicolon, 1)
+  | ':' :: _ -> Emit (Colon, 1)
+  | ',' :: _ -> Emit (Comma, 1)
+  | '$' :: _ -> Emit (Dollar, 1)
+  | '.' :: _ -> Emit (Dot, 1)
+  | c :: _ ->
+      if is_name_start c then scan_name cs
+      else if is_digit c then scan_number cs
+      else if is_operator_start c then scan_operator cs
+      else unexpected c
+  | [] -> Skip 0
+
+// ---------------------------------------------------------------------------
+// The methods of an impl
+
+// In an impl, an equation that starts a new line ends the one before it: a
+// comma is put between them, unless the program has one. (Without it, q x = x
+// and then w x = x would read as q x = x w x = x.)
+let separate_impl_methods (tokens : List<Token>) : List<Token> =
+  let opens k = case k do | LParen | LBracket | LBrace -> true | _ -> false in
+  let closes k = case k do | RParen | RBracket | RBrace -> true | _ -> false in
+  // Parameters up to =, at the depth of brackets d
+  let rec equation d (toks : List<Token>) =
+    case toks do
+    | [] -> false
+    | {kind: k} :: rest ->
+        if k == Equals && d == 0 then true
+        else if opens k then equation (d + 1) rest
+        else if closes k then d > 0 && equation (d - 1) rest
+        else
+          case k do
+          | Id _ | Integer _ | FloatLit _ | Boolean _ | CharLit _ | StringLit _ -> equation d rest
+          | _ -> d > 0 && equation d rest
+  in
+  let starts_method (toks : List<Token>) =
+    case toks do
+    | {kind: Id _} :: rest -> equation 0 rest
+    | {kind: LParen} :: _ :: {kind: RParen} :: rest -> equation 0 rest
+    | _ -> false
+  in
+  // Outside an impl
+  let rec outside acc (toks : List<Token>) =
+    case toks do
+    | [] -> reverse acc
+    | t :: rest -> if t.kind == Impl then header (t :: acc) rest else outside (t :: acc) rest
+  // Between impl and where
+  and header acc (toks : List<Token>) =
+    case toks do
+    | [] -> reverse acc
+    | t :: rest -> if t.kind == Where then inside (t :: acc) t 0 false rest else header (t :: acc) rest
+  // In the body. prev: the token before. depth: of brackets. in_let: between a
+  // let and its =
+  and inside acc (prev : Token) depth in_let (toks : List<Token>) =
+    case toks do
+    | [] -> reverse acc
+    | t :: rest ->
+        if depth > 0 then
+          let depth = if opens t.kind then depth + 1 else if closes t.kind then depth - 1 else depth in
+          inside (t :: acc) t depth in_let rest
+        else if t.line > prev.line && not in_let && prev.kind != Comma && prev.kind != Where && starts_method toks then
+          let comma = {kind: Comma, line: prev.line, start: prev.stop, stop: prev.stop} in
+          inside (comma :: acc) comma depth false toks
+        else
+          case t.kind do
+          | End -> outside (t :: acc) rest
+          | Let | And -> inside (t :: acc) t depth true rest
+          | Equals -> inside (t :: acc) t depth false rest
+          | LParen | LBracket | LBrace -> inside (t :: acc) t 1 in_let rest
+          | _ -> inside (t :: acc) t depth in_let rest
+  in
+  outside [] tokens
+
+// ---------------------------------------------------------------------------
+
+// cs without its first n characters, and the line after them.
+let rec advance n line cs =
+  if n == 0 then (cs, line)
+  else
+    case cs do
+    | '\n' :: rest -> advance (n - 1) (line + 1) rest
+    | _ :: rest -> advance (n - 1) line rest
+    | [] -> ([], line)
+
+let rec lex source =
+  let rec go acc line place cs =
+    if cs == [] then Tokens (reverse acc)
+    else
+      let after_name =
+        case acc do
+        | {kind: Id _ | MacroRules, stop: stop} :: _ -> stop == place
+        | _ -> false
+      in
+      case scan after_name cs do
+      | Bad (message, lines) -> Failed (message, line + lines)
+      | Skip n -> let (rest, line) = advance n line cs in go acc line (place + n) rest
+      | Emit (kind, n) ->
+          let token = {kind: kind, line: line, start: place, stop: place + n} in
+          let (rest, line) = advance n line cs in
+          go (token :: acc) line (place + n) rest
+  in
+  case go [] 1 0 (string_to_list source) do
+  | Failed (message, line) -> Failed (message, line)
+  | Tokens tokens ->
+      (case expand_deriving lex tokens do
+      | Tokens tokens -> Tokens (separate_impl_methods tokens)
+      | failed -> failed)
