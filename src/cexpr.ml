@@ -189,6 +189,12 @@ and builtin_function =
   | Assign
   | AssignPartial of value
   | ArrayOp of string * value list  (** its name, and the arguments so far, the last first *)
+  | Now
+  | GetEnv
+  | ListDir
+  | RandomSeed
+  | RandomInt
+  | RandomFloat
   | RunCommand
   | RunCommandPartial of string
   | Exit

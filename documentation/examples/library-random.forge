@@ -1,0 +1,6 @@
+let () = Random.seed 7
+let dice = map (fn _ -> 1 + Random.int 6) [1 ... 10]
+
+let () = println dice
+let () = println (Random.shuffle [1 ... 5], Random.choice ["red", "green", "blue"])
+let () = println (Random.float () < 1.0)

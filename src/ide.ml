@@ -126,6 +126,7 @@ let builtin_docs =
     ("args", "The arguments the program was started with.");
     ("exit", "Stop the program with an exit status (0 to 255).");
     ("run_command", "`run_command program arguments` runs a program (no shell) and returns its exit status; 127 if it cannot be started.");
+    ("now", "`now ()` is the time, in seconds since the start of 1970.");
     ("write_file", "`write_file path text` replaces the contents of a file; false if it cannot.");
     ("append_file", "`append_file path text` adds to the end of a file; false if it cannot.");
     ("int_to_str", "Decimal form of an integer.");

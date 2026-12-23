@@ -376,9 +376,18 @@ let rewrite_id (sym : symbols) (path : string list) (uses : string list list)
 let first_segment_is_bound (bound : StringSet.t) (segments : string list) : bool =
   match segments with h :: _ -> StringSet.mem h bound | [] -> false
 
+(** The function that the prelude has for [fq] with one more argument first,
+    where it is called: [Array.__get_at] for [Array.get]. *)
+let placed (sym : symbols) (path : string list) (uses : string list list) (fq : string) : string option =
+  match fq with
+  | "Array.get" | "Array.set" ->
+      let name = String.sub fq 6 3 in
+      resolve_qualified_value_or_ctor_name sym path uses [ "Array"; "__" ^ name ^ "_at" ]
+  | _ -> None
+
 let rec factor_to_qualified_segments : factor -> string list option = function
   | Id s -> Some [ s ]
-  | FieldAccess (base, fld) -> (
+  | FieldAccess (base, fld, _) -> (
       match factor_to_qualified_segments base with
       | Some xs -> Some (xs @ [ fld ])
       | None -> None)
@@ -601,16 +610,25 @@ and rewrite_factor (sym : symbols) (path : string list) (uses : string list list
           List.map
             (fun (n, e0) -> (n, rewrite_expr sym path uses bound e0))
             fields )
-  | FieldAccess (base, fld) as original -> (
+  | FieldAccess (base, fld, pos) as original -> (
       match factor_to_qualified_segments original with
       | Some segs when not (first_segment_is_bound bound segs) -> (
           match resolve_qualified_value_or_ctor_name sym path uses segs with
-          | Some fq -> Id fq
-          | _ -> FieldAccess (rewrite_factor sym path uses bound base, fld))
-      | _ -> FieldAccess (rewrite_factor sym path uses bound base, fld))
+          | Some fq -> (
+              match placed sym path uses fq with
+              | Some f -> 
+                  let applied = Application (FactorUnderApplication (Id f), Place pos) in
+                  ParenFactor
+                    (ConsExpr
+                       (DisjunctionUnderCons
+                          (ConjunctionUnderDisjunction
+                             (RelationUnderConjunction (ArithmeticUnderRelExpr (Term (Factor applied)))))))
+              | None -> Id fq)
+          | _ -> FieldAccess (rewrite_factor sym path uses bound base, fld, pos))
+      | _ -> FieldAccess (rewrite_factor sym path uses bound base, fld, pos))
   | MacroInvoke (name, args) ->
       MacroInvoke (name, args)
-  | (Boolean _ | String _ | Unit | Integer _ | Char _ | FloatFactor _ | Nil) as x ->
+  | (Boolean _ | String _ | Unit | Integer _ | Char _ | FloatFactor _ | Nil | Place _) as x ->
       x
 
 and rewrite_local_defn (sym : symbols) (path : string list)

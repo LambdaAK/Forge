@@ -178,7 +178,8 @@ and factor =
   | ListComprehension of expr * generator list
   | RecordLit of (string * expr) list
   | RecordUpdate of expr * (string * expr) list (* { expr with field = value, ... } *)
-  | FieldAccess of factor * string
+  | FieldAccess of factor * string * pos
+  | Place of pos (* where that is, as a string: an argument the compiler adds *)
   | MacroInvoke of string * macro_tt list
 
 and generator = pat * expr

@@ -454,6 +454,12 @@ let read_lines () =
 
 let read_file path = case prim_read_file path do | text :: _ -> Some text | [] -> None
 
+// The value of an environment variable.
+let get_env name = case prim_get_env name do | v :: _ -> Some v | [] -> None
+
+// The names of what is in a folder, sorted.
+let list_dir path = case prim_list_dir path do | names :: _ -> Some names | [] -> None
+
 let eprintln x = eprint (show x ^ "\n")
 
 // The number written in s: digits, then an optional fraction and exponent.
@@ -740,6 +746,8 @@ end
 type Array<a> =
   | Array__
 
+let __sort_list cmp l = sort_by cmp l
+
 mod Array where
   let empty = Array__
 
@@ -747,8 +755,12 @@ mod Array where
   let length (xs : Array<a>) : Int = prim_array_length xs
 
   // An index that xs does not have is a run-time error.
-  let get (xs : Array<a>) (i : Int) : a = prim_array_get xs i
-  let set (xs : Array<a>) (i : Int) (x : a) : Unit = prim_array_set xs i x
+  let get (xs : Array<a>) (i : Int) : a = prim_array_get "" xs i
+  let set (xs : Array<a>) (i : Int) (x : a) : Unit = prim_array_set "" xs i x
+
+  // Array.get and Array.set in a program are these, with where they are.
+  let __get_at (place : String) (xs : Array<a>) (i : Int) : a = prim_array_get place xs i
+  let __set_at (place : String) (xs : Array<a>) (i : Int) (x : a) : Unit = prim_array_set place xs i x
 
   // f 0, f 1, ... f (n - 1)
   let init (n : Int) (f : Int -> a) : Array<a> =
@@ -787,6 +799,12 @@ mod Array where
     let n = length xs in
     let rec go i = if i < n then { f (get xs i); go (i + 1) } else () in
     go 0
+
+  // Put the elements in order, those that are equal as they were.
+  let sort_by cmp xs =
+    let rec fill i l = case l do | [] -> () | x :: rest -> { set xs i x; fill (i + 1) rest } in
+    fill 0 (__sort_list cmp (to_list xs))
+  let sort xs = sort_by compare xs
 end
 
 impl Show for Array<a> requires Show<a> where
@@ -799,4 +817,75 @@ end
 
 impl Ord for Array<a> requires Ord<a> where
   compare xs ys = compare (Array.to_list xs) (Array.to_list ys)
+end
+
+impl Eq for Map<k, v> requires Eq<k>, Eq<v> where
+  (==) m n = (==) (Map.to_list m) (Map.to_list n)
+end
+
+impl Ord for Map<k, v> requires Ord<k>, Ord<v> where
+  compare m n = compare (Map.to_list m) (Map.to_list n)
+end
+
+// ---------------------------------------------------------------------------
+// Sets of ordered elements: Set.insert x s. A set is a map without values.
+
+type Set<a> =
+  | Set__ of Map<a, Unit>
+
+mod Set where
+  let entries s = case s do | Set__ m -> m
+
+  let empty = Set__ Map.empty
+  let has x s = Map.has x (entries s)
+  let insert x s = Set__ (Map.insert x () (entries s))
+  let remove x s = Set__ (Map.remove x (entries s))
+  let size s = Map.size (entries s)
+  let to_list s = Map.keys (entries s)
+  let from_list l = reduce_left (fn s -> fn x -> insert x s) empty l
+
+  // fold f z s is f (... (f z x1) ...) xn, in the order of the elements.
+  let fold f acc s = Map.fold (fn acc -> fn x -> fn _ -> f acc x) acc (entries s)
+
+  let union s t = fold (fn s -> fn x -> insert x s) s t
+  let intersection s t = fold (fn both -> fn x -> if has x t then insert x both else both) empty s
+  let difference s t = fold (fn s -> fn x -> remove x s) s t
+  let is_subset s t = fold (fn yes -> fn x -> yes && has x t) true s
+end
+
+impl Show for Set<a> requires Show<a> where
+  show s = "Set " ^ show (Set.to_list s)
+end
+
+impl Eq for Set<a> requires Eq<a> where
+  (==) s t = (==) (Set.to_list s) (Set.to_list t)
+end
+
+impl Ord for Set<a> requires Ord<a> where
+  compare s t = compare (Set.to_list s) (Set.to_list t)
+end
+
+// ---------------------------------------------------------------------------
+// Random numbers. They differ in each run, unless Random.seed starts them.
+
+mod Random where
+  let seed (n : Int) : Unit = prim_random_seed n
+
+  let int (n : Int) : Int = prim_random_int n       // from 0 to n - 1
+  let float (_ : Unit) : Float = prim_random_float ()  // from 0 to 1, without 1
+
+  let choice l = case l do | [] -> None | _ -> Some (list_nth l (int (list_length l)))
+
+  let shuffle l =
+    let xs = Array.from_list l in
+    let rec go i =
+      if i > 0 then {
+        let j = int (i + 1);
+        let x = Array.get xs i;
+        Array.set xs i (Array.get xs j);
+        Array.set xs j x;
+        go (i - 1)
+      } else ()
+    in
+    { go (Array.length xs - 1); Array.to_list xs }
 end

@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/time.h>
+#include <dirent.h>
 #define GC_THREADS
 #include <gc.h>
 
@@ -230,9 +232,14 @@ void *ls_array_make(int64_t n, const void *first, int64_t size, int64_t pointers
   return a;
 }
 
-void ls_array_no_index(int64_t i, int64_t n) {
+/** [where] is as in [Loc.where]: "file:line", "in `f`" or "". */
+void ls_array_no_index(int64_t i, int64_t n, const ls_str *where) {
+  int inside = strncmp(where->bytes, "in ", 3) == 0;
+  int before = where->len > 0 && !inside;
   fflush(stdout);
-  fprintf(stderr, "error: runtime error: no index %lld in an array of length %lld\n", (long long)i, (long long)n);
+  fprintf(stderr, "error: %s%sruntime error: no index %lld in an array of length %lld%s%s\n",
+          before ? where->bytes : "", before ? ": " : "", (long long)i, (long long)n, inside ? " " : "",
+          inside ? where->bytes : "");
   exit(1);
 }
 
@@ -514,6 +521,88 @@ static int64_t ls_write(const ls_str *path, const ls_str *s, const char *mode) {
 
 int64_t ls_write_file(const ls_str *path, const ls_str *s) { return ls_write(path, s, "wb"); }
 int64_t ls_append_file(const ls_str *path, const ls_str *s) { return ls_write(path, s, "ab"); }
+
+/** The names in a folder, sorted, in a list; [] if it cannot be read. */
+static int ls_by_name(const void *a, const void *b) { return ls_str_cmp(*(ls_str *const *)a, *(ls_str *const *)b); }
+
+void *ls_list_dir(const ls_str *path) {
+  DIR *d = strlen(path->bytes) == (size_t)path->len ? opendir(path->bytes) : NULL;
+  if (!d)
+    return NULL;
+  size_t n = 0, room = 16;
+  ls_str **names = GC_MALLOC(room * sizeof *names);
+  for (struct dirent *e; names && (e = readdir(d));) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+      continue;
+    if (n == room)
+      names = GC_REALLOC(names, (room *= 2) * sizeof *names);
+    if (names)
+      names[n++] = ls_str_of(e->d_name, strlen(e->d_name));
+  }
+  closedir(d);
+  if (!names)
+    ls_runtime_error("out of memory");
+  qsort(names, n, sizeof *names, ls_by_name);
+  ls_string_cell *l = NULL;
+  while (n > 0)
+    l = ls_cons_string(names[--n], l);
+  return ls_cons_string((ls_str *)l, NULL); /* a list of one list */
+}
+
+/** The value of an environment variable, in a list; [] if there is none. */
+void *ls_get_env(const ls_str *name) {
+  int valid = strlen(name->bytes) == (size_t)name->len && !strchr(name->bytes, '=');
+  const char *v = valid ? getenv(name->bytes) : NULL;
+  return v ? ls_cons_string(ls_str_of(v, strlen(v)), NULL) : NULL;
+}
+
+/** Seconds since 1970. */
+double ls_now(void) {
+  struct timeval t;
+  gettimeofday(&t, NULL);
+  return (double)t.tv_sec + (double)t.tv_usec / 1e6;
+}
+
+/* Random numbers: SplitMix64, as in the interpreter, so that a seed gives the
+   same numbers in both. */
+static uint64_t ls_random_state;
+static int ls_random_ready;
+
+static uint64_t ls_random_bits(void) {
+  if (!ls_random_ready) {
+    double t = ls_now();
+    memcpy(&ls_random_state, &t, sizeof t);
+    ls_random_state ^= (uint64_t)getpid() << 32;
+    ls_random_ready = 1;
+  }
+  uint64_t z = ls_random_state += 0x9E3779B97F4A7C15u;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBu;
+  return z ^ (z >> 31);
+}
+
+int64_t ls_random_seed(int64_t n) {
+  ls_random_state = (uint64_t)n;
+  ls_random_ready = 1;
+  return 0;
+}
+
+/** From 0 to n - 1, each as likely as the others. */
+int64_t ls_random_int(int64_t n) {
+  if (n < 1) {
+    fflush(stdout);
+    fprintf(stderr, "error: runtime error: Random.int needs a number above 0, not %lld\n", (long long)n);
+    exit(1);
+  }
+  int64_t limit = INT64_MAX - INT64_MAX % n, x;
+  do
+    x = (int64_t)(ls_random_bits() >> 1);
+  while (x >= limit);
+  return x % n;
+}
+
+/** From 0 to 1, without 1. */
+double ls_random_float(void) { return (double)(ls_random_bits() >> 11) * 0x1p-53; }
 
 extern char **environ;
 

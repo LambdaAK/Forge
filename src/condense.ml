@@ -814,7 +814,8 @@ and condense_factor : factor -> c_expr = function
               pop_named "field" name;
               (name, condense_expr expr))
             updates )
-  | FieldAccess (factor, field_name) ->
+  | Place pos -> EString (Loc.where pos)
+  | FieldAccess (factor, field_name, _) ->
       let base = condense_factor factor in
       pop_named "field" field_name;
       EFieldAccess (base, field_name)

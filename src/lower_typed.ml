@@ -306,6 +306,12 @@ let constructors (t : Tast.ty) : (int * string * Tast.ty option) list =
 let element_type (t : Tast.ty) : Tast.ty =
   match t with CTypeApp (_, [ t ]) -> t | _ -> unsupported "internal: an array of another type"
 
+(** What a node of a [Map] holds, if [t] is one. *)
+let map_payload (t : Tast.ty) : Tast.ty option =
+  match constructors t with
+  | [ (_, e, None); (_, n, Some p) ] when String.equal e Env.empty_map && String.equal n Env.map_node -> Some p
+  | _ -> None
+
 let is_array (t : Tast.ty) : bool =
   List.exists (fun (_, c, _) -> String.equal c Env.array_constructor) (constructors t)
 
@@ -324,12 +330,12 @@ let rec holds_pointers (t : Min_ir.ty) : bool =
   | _ -> true
 
 (** The place of element [i] of the array [a], which holds values of type [t]:
-    a run-time error if there is none. *)
-let slot (fc : fctx) (t : Min_ir.ty) (a : operand) (i : operand) : operand =
-  assign fc (Call ("ls_array_slot", [ a; i; ConstI64 (element_size t) ]))
+    a run-time error, at [where], if there is none. *)
+let slot (fc : fctx) (where : operand) (t : Min_ir.ty) (a : operand) (i : operand) : operand =
+  assign fc (Call ("ls_array_slot", [ a; i; ConstI64 (element_size t); where ]))
 
-let element (fc : fctx) (t : Min_ir.ty) (a : operand) (i : operand) : operand =
-  let place = slot fc t a i in
+let element (fc : fctx) (where : operand) (t : Min_ir.ty) (a : operand) (i : operand) : operand =
+  let place = slot fc where t a i in
   if t = Unit then ConstUnit else assign fc (HeapUnbox (t, place))
 
 (** [compare a b] for values of type [t]: negative, zero or positive
@@ -393,6 +399,12 @@ and comparator (t : Tast.ty) : string =
               ret_nonzero (compare_values fc et x y))
             ts;
           close fc (Ret (Some (ConstI64 0)))
+      | CTypeApp (_, [ k; v ]) when map_payload t <> None ->
+          let entries = map_entries t k v (Stdlib.Option.get (map_payload t)) in
+          let list m = assign fc (Call (entries, [ m; assign fc (ListNil (Tuple [ ity k; ity v ])) ])) in
+          let xs = list la in
+          let ys = list lb in
+          close fc (Ret (Some (compare_values fc (CListType (VectorType [ k; v ])) xs ys)))
       | CTypeApp _ when is_array t ->
           (* Element by element, then the shorter array first. *)
           let el = element_type t in
@@ -409,8 +421,8 @@ and comparator (t : Tast.ty) : string =
           open_block fc last;
           close fc (Ret (Some (compare_values fc IntType na nb)));
           open_block fc more;
-          let x = element fc (ity el) la (Local i) in
-          let y = element fc (ity el) lb (Local i) in
+          let x = element fc (ConstStr "") (ity el) la (Local i) in
+          let y = element fc (ConstStr "") (ity el) lb (Local i) in
           ret_nonzero (compare_values fc el x y);
           close fc (Br again);
           open_block fc again;
@@ -441,6 +453,30 @@ and comparator (t : Tast.ty) : string =
       add_func
         { name = sym; params = [ (a, ity t); (b, ity t) ]; ret = I64; entry = "entry"; blocks = finish fc };
       sym
+
+(** A function that puts the entries of a map, of type [t], before a list. *)
+and map_entries (t : Tast.ty) (k : Tast.ty) (v : Tast.ty) (payload : Tast.ty) : string =
+  let sym = fresh "entries." in
+  let fc = new_fctx () in
+  let m = fresh "m" and rest = fresh "rest" in
+  let node = fresh "L" and empty = fresh "L" in
+  let entry = Tuple [ ity k; ity v ] in
+  let number = List.find_map (fun (i, c, _) -> if String.equal c Env.map_node then Some i else None) (constructors t) in
+  let is_node = ICmp (Eq, assign fc (VariantTag (Local m)), ConstI64 (Stdlib.Option.get number)) in
+  close fc (BrCond (assign fc is_node, node, empty));
+  open_block fc empty;
+  close fc (Ret (Some (Local rest)));
+  open_block fc node;
+  let elem_tys = match ity payload with Tuple ts -> ts | _ -> unsupported "internal: the node of a map" in
+  let tup = assign fc (HeapUnbox (ity payload, assign fc (VariantPayload (Local m)))) in
+  let part index = assign fc (TupleProj { tup; index; elem_tys }) in
+  let right = assign fc (Call (sym, [ part 3; Local rest ])) in
+  let head = assign fc (TuplePack ([ ity k; ity v ], [ part 1; part 2 ])) in
+  let cell = assign fc (ListCons { elem_ty = entry; head; tail = right }) in
+  close fc (Ret (Some (assign fc (Call (sym, [ part 0; cell ])))));
+  add_func
+    { name = sym; params = [ (m, RawPtr); (rest, List entry) ]; ret = List entry; entry = "entry"; blocks = finish fc };
+  sym
 
 let equal_values (fc : fctx) (t : Tast.ty) (a : operand) (b : operand) : operand =
   match t with
@@ -521,8 +557,9 @@ let rec match_pat (fc : fctx) (env : env) (p : pat) (op : operand) (fail : strin
 
 let prim_arity (p : string) : int =
   match p with
-  | "str_slice" | "prim_array_set" -> 3
-  | "write_file" | "append_file" | "run_command" | "prim_assign" | "prim_array_make" | "prim_array_get" -> 2
+  | "prim_array_set" -> 4
+  | "str_slice" | "prim_array_get" -> 3
+  | "write_file" | "append_file" | "run_command" | "prim_assign" | "prim_array_make" -> 2
   | "+." | "-." | "*." | "/." | "int_eq" | "float_eq" | "str_eq" | "char_eq" | "bool_eq" | "unit_eq"
   | "int_compare" | "float_compare" | "str_compare" | "char_compare" | "bool_compare"
   | "unit_compare" ->
@@ -540,9 +577,14 @@ let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : 
   | ("eprint" | "exit"), [ x ] ->
       ignore (assign fc (Call ("ls_" ^ p, [ x ])));
       ConstUnit
+  | "prim_random_seed", [ x ] ->
+      ignore (assign fc (Call ("ls_random_seed", [ x ])));
+      ConstUnit
+  | "now", [ _ ] -> assign fc (Call ("ls_now", []))
+  | "prim_random_float", [ _ ] -> assign fc (Call ("ls_random_float", []))
   | "args", [ _ ] -> assign fc (Call ("ls_args", []))
   | "prim_read_line", [ _ ] -> assign fc (Call ("ls_read_line", []))
-  | ("prim_read_file" | "prim_str_to_float"), [ x ] ->
+  | ("prim_read_file" | "prim_str_to_float" | "prim_get_env" | "prim_list_dir" | "prim_random_int"), [ x ] ->
       let n = String.length "prim_" in
       assign fc (Call ("ls_" ^ String.sub p n (String.length p - n), [ x ]))
   | ("write_file" | "append_file"), [ path; s ] ->
@@ -563,10 +605,10 @@ let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : 
       let first = if t = Unit then RawNull else assign fc (HeapBox (t, x)) in
       let pointers = ConstI64 (if holds_pointers t then 1 else 0) in
       assign fc (Call ("ls_array_make", [ n; first; ConstI64 (element_size t); pointers ]))
-  | "prim_array_get", [ a; i ] -> element fc (ity (element_type (List.hd tys))) a i
-  | "prim_array_set", [ a; i; x ] ->
-      let t = ity (List.nth tys 2) in
-      let env = slot fc t a i in
+  | "prim_array_get", [ where; a; i ] -> element fc where (ity (element_type (List.nth tys 1))) a i
+  | "prim_array_set", [ where; a; i; x ] ->
+      let t = ity (List.nth tys 3) in
+      let env = slot fc where t a i in
       if t <> Unit then ignore (assign fc (EnvStore { env; layout = [ t ]; index = 0; value = x }));
       ConstUnit
   | "run_command", [ program; args ] -> assign fc (Call ("ls_run_command", [ program; args ]))

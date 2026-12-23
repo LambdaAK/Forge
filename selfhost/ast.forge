@@ -55,7 +55,8 @@ type rec Expr =
   | ComprehensionE of (Expr, List<(Pat, Expr)>)
   | RecordE of List<(String, Expr)>
   | UpdateE of (Expr, List<(String, Expr)>)
-  | FieldE of (Expr, String)
+  | FieldE of (Expr, String, Int)   // and its line
+  | PlaceE of Int                   // where a line is, as a string: an argument the compiler adds
   | MacroE of (String, List<Tree>)
   | FunctionE of (Pat, Option<Ty>, Expr)
   | IfE of (Expr, Expr, Expr)
@@ -158,7 +159,8 @@ let rec expr_text e =
   | ComprehensionE (e, gs) -> node "comprehension" [expr_text e, arms gs]
   | RecordE fs -> node "record" [fields fs]
   | UpdateE (e, fs) -> node "update" [expr_text e, fields fs]
-  | FieldE (e, n) -> node "field" [expr_text e, n]
+  | FieldE (e, n, _) -> node "field" [expr_text e, n]
+  | PlaceE _ -> "place"
   | MacroE (n, ts) -> node "macro" [n, listed tree_text ts]
   | FunctionE (p, t, e) -> node "fn" [pat_text p, maybe ty_text t, expr_text e]
   | IfE (a, b, c) -> node "if" [expr_text a, expr_text b, expr_text c]

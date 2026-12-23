@@ -499,7 +499,8 @@ and string_of_factor (factor : factor) (level : int) =
           (List.map (fun (name, e) ->
             name ^ " = " ^ string_of_expr e (level + 1)) updates)
       ^ ")"
-  | FieldAccess (f, field_name) ->
+  | Place _ -> "Place"
+  | FieldAccess (f, field_name, _) ->
       "FieldAccess ("
       ^ string_of_factor f (level + 1)
       ^ ", " ^ field_name ^ ")"

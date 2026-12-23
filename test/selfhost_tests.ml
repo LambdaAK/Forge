@@ -167,7 +167,8 @@ and factor = function
   | ListComprehension (e, gs) -> node "comprehension" [ expr e; arms gs ]
   | RecordLit fs -> node "record" [ fields fs ]
   | RecordUpdate (e, fs) -> node "update" [ expr e; fields fs ]
-  | FieldAccess (e, n) -> node "field" [ factor e; n ]
+  | Place _ -> "place"
+  | FieldAccess (e, n, _) -> node "field" [ factor e; n ]
   | MacroInvoke (n, ts) -> node "macro" [ n; listed tree ts ]
 
 and fields fs = listed (fun (n, e) -> node n [ expr e ]) fs
@@ -539,6 +540,61 @@ let compiles_itself () : unit =
 (** Programs about what the back end decides. *)
 let back_end_programs =
   [
+    (* sets, maps, random numbers, the system and where an index is wrong *)
+    {|let s = Set.from_list [3, 1, 2, 3, 1]
+let t = Set.from_list [2, 3, 5]
+let () = println (s, Set.size s, Set.has 2 s, Set.has 7 s, Set.to_list (Set.remove 2 s))
+let () = println (Set.union s t, Set.intersection s t, Set.difference s t, Set.is_subset (Set.from_list [1]) s, Set.is_subset t s)
+let () = println (s == Set.from_list [1, 2, 3], s == t, s < t, Set.empty == Set.remove 1 (Set.from_list [1]), Set.fold (+) 0 t)
+let a = Map.from_list [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
+let b = Map.from_list [(4, "d"), (3, "c"), (2, "b"), (1, "a")]
+let () = println (a == b, a < b, b < a, a == Map.insert 1 "z" b)
+let () = println (a < Map.insert 1 "z" b, a != b)
+let () = println ([a] == [b], (1, Some a) == (1, Some b), contains a [b], compare a b)
+let () = println (Map.from_list [((1, true), 1.5)] == Map.from_list [((1, true), 1.5)], Map.empty < a, Set.from_list [Set.from_list ["q", "p"], Set.empty])
+let xs = Array.from_list [3, 1, 2]
+let () = { Array.sort xs; println xs; Array.sort_by (fn a -> fn b -> compare b a) xs; println xs }
+let ps = Array.from_list [(2, "a"), (1, "b"), (2, "c"), (1, "d")]
+let () = { Array.sort_by (fn (a, _) -> fn (b, _) -> compare a b) ps; println ps }
+let () = Random.seed 42
+let () = println (map (fn _ -> Random.int 100) [1 ... 10], Random.float (), Random.shuffle [1 ... 10], Random.choice ["a", "b", "c"], Random.choice (filter (fn x -> x > 1) [1]))
+let () = { Random.seed (0 - 5); println (Random.int 4000000000000000000, Random.int 1, Random.shuffle ["x"]) }
+|};
+    {|let xs = Array.from_list [3, 2, 1]
+let t0 = now ()
+let () = println (t0 > 1700000000.0, now () >= t0)
+let g = Array.get
+let put = Array.set
+let () = { let u = Array.make 2 "s"; put u 0 "t"; put xs 1 9; println (g xs 1, g u 0, map (Array.get xs) [0, 1]) }
+|};
+    {|let xs = Array.make 2 0
+
+let f i =
+  let a = 1 in
+  a +
+    Array.get xs i
+let () = println (f 1)
+let () = println (f 7)
+|};
+    {|let xs = Array.make 2 0
+let () = {
+  println 1;
+  Array.set xs
+    9 5
+}
+|};
+    {|mod Array where
+  let get a b = a + b
+end
+let () = println (Array.get 1 2)
+|};
+    {|use Array
+let xs = Array.make 2 0
+let () = println (get xs 5)
+|};
+    {|let () = println "x"
+let () = println (Random.int 0)
+|};
     (* arrays *)
     {|let a = Array.make 5 0
 let () = { Array.set a 1 10; Array.set a 4 7; println a; println (Array.length a, Array.get a 1) }
