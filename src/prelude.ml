@@ -55,7 +55,10 @@ let defn_count_for_source_fragment (frag : string) : int =
     let open Lex in
     let open Parser.ProgramParser in
     let tokens = lex (frag |> String.to_seq |> List.of_seq) in
-    match program_parser (List.map (fun t -> t.token_type) tokens) with
+    match
+      Parser.ParserUtils.with_memory (fun () ->
+          program_parser (List.map (fun t -> t.token_type) tokens))
+    with
     | Some (prog, _) -> List.length prog
     | None -> 0
 

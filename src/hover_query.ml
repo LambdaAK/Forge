@@ -1169,7 +1169,7 @@ let hover_for_position ~(prelude : bool) ~(src_path : string) ~(source : string)
           lex (frag |> String.to_seq |> List.of_seq)
           |> List.map (fun t -> t.token_type)
         in
-        match program_parser frag_tokens with
+        match Parser.ParserUtils.with_memory (fun () -> program_parser frag_tokens) with
         | Some (pre_prog, []) -> (
             try List.length (condense_program pre_prog) with _ -> parsed_n)
         | _ -> parsed_n
@@ -1183,7 +1183,7 @@ let hover_for_position ~(prelude : bool) ~(src_path : string) ~(source : string)
   let lex_id_at_offset = id_name_at_byte_offset full_tokens offset in
   set_id_queue_from_tokens full_tokens;
   let tokens = List.map (fun t -> t.token_type) full_tokens in
-  match program_parser tokens with
+  match Parser.ParserUtils.with_memory (fun () -> program_parser tokens) with
   | None ->
       clear_id_queue ();
       Error "parse failed"

@@ -1,0 +1,19 @@
+// Prints the syntax trees of the files given as arguments:
+//   forge build selfhost/parse.forge -o parse && ./parse FILE...
+
+import "lexer.forge"
+import "parser.forge"
+
+let print_tree file =
+  let error message line = println ("error, line " ^ int_to_str line ^ ": " ^ message) in
+  case read_file file do
+  | None -> println ("cannot read " ^ file)
+  | Some source ->
+      case lex source do
+      | Failed (message, line) -> error message line
+      | Tokens tokens ->
+          case parse tokens do
+          | SyntaxError (message, line) -> error message line
+          | Program defns -> let _ = map (fn d -> println (line_text d)) defns in ()
+
+let _ = map (fn file -> { println ("== " ^ file); print_tree file }) (args ())
