@@ -522,7 +522,11 @@ and rw (ctx : ctx) (e : c_expr) : c_expr =
       EBindRec (p, ann ctx t, rw ctx' e1, rw ctx' e2, ann ctx r)
   | EBindMutRec (bs, body) ->
       if List.exists (fun (_, _, e1, _, _) -> has_dict_params e1) bs then
-        unsupported "constrained local mutually recursive definitions";
+        let defs, body' =
+          rw_local_group ctx (List.map (fun (p, _, e1, _, n) -> (p, e1, n)) bs) (fun c -> rw c body)
+        in
+        EBindMutRec (List.map (fun (n, b, k) -> (CIdPat n, None, b, None, k)) defs, body')
+      else
       let ctx' = bind_names ctx (List.concat_map (fun (p, _, _, _, _) -> pat_vars p) bs) in
       EBindMutRec
         (List.map (fun (p, t, e1, r, n) -> (p, ann ctx t, rw ctx' e1, ann ctx r, n)) bs, rw ctx' body)
@@ -597,6 +601,53 @@ and rw_local : 'a. ctx -> is_rec:bool -> string -> c_expr -> (ctx -> 'a) -> (str
   loop ();
   (List.rev !results, scope')
 
+(** The same for the mutually recursive bindings [bs], of which some take
+    dictionaries: these get one copy per use, in the scope or in the group. *)
+and rw_local_group : 'a. ctx -> (c_pat * c_expr * int) list -> (ctx -> 'a) -> (string * c_expr * int) list * 'a =
+ fun ctx bs scope ->
+  let named =
+    List.map
+      (fun (p, e1, k) ->
+        match p with
+        | CIdPat h -> (h, e1, k)
+        | _ -> unsupported "constrained mutually recursive definitions need names")
+      bs
+  in
+  let constrained, plain = List.partition (fun (_, e1, _) -> has_dict_params e1) named in
+  let generics =
+    List.map
+      (fun (h, e1, k) ->
+        let ps, b = leading_dict_params [] e1 in
+        (h, { l_params = ps; l_body = b; l_specs = ref [] }, k))
+      constrained
+  in
+  let ctx = bind_names ctx (List.map (fun (h, _, _) -> h) named) in
+  let ctx = { ctx with locals = List.map (fun (h, lg, _) -> (h, lg)) generics @ ctx.locals } in
+  let scope' = scope ctx in
+  let plain = List.map (fun (h, e1, k) -> (h, rw ctx e1, k)) plain in
+  let finished = Hashtbl.create 8 in
+  let copies = ref [] in
+  (* Rewriting a copy can ask for others, of any member of the group. *)
+  let rec loop () =
+    let next =
+      List.find_map
+        (fun (_, lg, k) ->
+          List.find_map
+            (fun (_, (n, ds)) -> if Hashtbl.mem finished n then None else Some (lg, k, n, ds))
+            !(lg.l_specs))
+        generics
+    in
+    match next with
+    | None -> ()
+    | Some (lg, k, n, ds) ->
+        Hashtbl.add finished n ();
+        let c = { ctx with sigma = List.combine lg.l_params ds @ ctx.sigma; in_spec = true } in
+        copies := (n, rw c lg.l_body, k) :: !copies;
+        loop ()
+  in
+  loop ();
+  (plain @ List.rev !copies, scope')
+
 and rw_block ctx parts =
   match parts with
   | [] -> []
@@ -619,7 +670,13 @@ and rw_block ctx parts =
       Defn (CDefnRec (p, [], ann ctx t, rw ctx' e1, ann ctx r, k)) :: rw_block ctx' rest
   | Defn (CDefnMutRec ds) :: rest ->
       if List.exists (fun (_, _, _, e1, _, _) -> has_dict_params e1) ds then
-        unsupported "constrained local mutually recursive definitions";
+        let defs, rest' =
+          rw_local_group ctx
+            (List.map (fun (p, _, _, e1, _, k) -> (p, e1, k)) ds)
+            (fun c -> rw_block c rest)
+        in
+        Defn (CDefnMutRec (List.map (fun (n, b, k) -> (CIdPat n, [], None, b, None, k)) defs)) :: rest'
+      else
       let ctx' = bind_names ctx (List.concat_map (fun (p, _, _, _, _, _) -> pat_vars p) ds) in
       Defn
         (CDefnMutRec

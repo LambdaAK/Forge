@@ -1,0 +1,5 @@
+let () = {
+  let status = run_command "echo" ["one argument", "$HOME"];
+  println status;
+  println (run_command "sh" ["-c", "exit 3"], run_command "no-such-program" [])
+}

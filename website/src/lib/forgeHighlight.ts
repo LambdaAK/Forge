@@ -54,6 +54,8 @@ const BUILTIN_NAMES = new Set([
   'write_file',
   'append_file',
   'args',
+  'run_command',
+  'ref',
   'int_to_str',
   'int_to_float',
   'float_to_int',
@@ -69,7 +71,7 @@ const BUILTIN_NAMES = new Set([
   'reduce_right',
 ]);
 
-const MULTI_OPERATORS = ['->', '=>', '::', '==', '!=', '<=', '>=', '&&', '||'];
+const MULTI_OPERATORS = ['->', '=>', '::', ':=', '==', '!=', '<=', '>=', '&&', '||'];
 
 const OPERATOR_CHARS = new Set(['+', '-', '*', '/', '%', '=', '<', '>', '|', '&', ':', '.', '!']);
 

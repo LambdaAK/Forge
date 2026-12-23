@@ -261,20 +261,21 @@ let rec c_pat_bound_vars : c_pat -> string list = function
   | CVariantPat (_, None) -> []
   | CVariantPat (_, Some p) -> c_pat_bound_vars p
 
-(** Whether [x] occurs free in [e]. *)
-let rec mentions_free (x : string) (e : c_expr) : bool =
-  let go = mentions_free x in
-  let binds p = List.mem x (c_pat_bound_vars p) in
-  let under p e = (not (binds p)) && go e in
+(** Whether a name that satisfies [wanted] occurs free in [e]; [bound]: the
+    names bound around it. *)
+let rec exists_free ?(bound = []) (wanted : string -> bool) (e : c_expr) : bool =
+  let under_all ps e = exists_free ~bound:(List.concat_map c_pat_bound_vars ps @ bound) wanted e in
+  let go = under_all [] in
+  let under p e = under_all [ p ] e in
   match e with
-  | EId (s, _) -> String.equal s x
+  | EId (s, _) -> wanted s && not (List.mem s bound)
   | EApp (a, b) | EBop (_, a, b) | EListEnumeration (a, b) -> go a || go b
   | EFunction (p, _, b) -> under p b
   | EBind (p, _, e1, e2, _) -> go e1 || under p e2
   | EBindRec (p, _, e1, e2, _) -> under p e1 || under p e2
   | EBindMutRec (bs, body) ->
-      (not (List.exists (fun (p, _, _, _, _) -> binds p) bs))
-      && (List.exists (fun (_, _, e1, _, _) -> go e1) bs || go body)
+      let under = under_all (List.map (fun (p, _, _, _, _) -> p) bs) in
+      List.exists (fun (_, _, e1, _, _) -> under e1) bs || under body
   | EBlock parts -> (
       match parts with
       | [] -> false
@@ -284,22 +285,25 @@ let rec mentions_free (x : string) (e : c_expr) : bool =
           | CDefn (p, _, _, b, _, _) -> go b || under p (EBlock rest)
           | CDefnRec (p, _, _, b, _, _) -> under p b || under p (EBlock rest)
           | CDefnMutRec ds ->
-              (not (List.exists (fun (p, _, _, _, _, _) -> binds p) ds))
-              && (List.exists (fun (_, _, _, b, _, _) -> go b) ds || go (EBlock rest))
+              let under = under_all (List.map (fun (p, _, _, _, _, _) -> p) ds) in
+              List.exists (fun (_, _, _, b, _, _) -> under b) ds || under (EBlock rest)
           | _ -> go (EBlock rest)))
   | ETernary (a, b, c) -> go a || go b || go c
   | ESwitch (s, brs, _) -> go s || List.exists (fun (p, b) -> under p b) brs
   | EVector es -> List.exists go es
   | EListComprehension (body, gens) ->
-      let rec gen = function
-        | [] -> go body
-        | (p, src) :: rest -> go src || ((not (binds p)) && gen rest)
+      let rec gen ps = function
+        | [] -> under_all ps body
+        | (p, src) :: rest -> under_all ps src || gen (p :: ps) rest
       in
-      gen gens
+      gen [] gens
   | ERecordLit fs -> List.exists (fun (_, e) -> go e) fs
   | ERecordUpdate (r, fs) -> go r || List.exists (fun (_, e) -> go e) fs
   | EFieldAccess (r, _) -> go r
   | EBool _ | EString _ | EUnit | EInt _ | EChar _ | EFloat _ | ENil -> false
+
+(** Whether [x] occurs free in [e]. *)
+let mentions_free (x : string) (e : c_expr) : bool = exists_free (String.equal x) e
 
 (** The patterns without alternatives that [p] stands for, in order. *)
 let rec alternatives (p : pat) : pat list =

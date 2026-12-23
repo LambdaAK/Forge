@@ -125,6 +125,7 @@ let builtin_docs =
     ("eprint", "Print a string on the standard error, without a newline.");
     ("args", "The arguments the program was started with.");
     ("exit", "Stop the program with an exit status (0 to 255).");
+    ("run_command", "`run_command program arguments` runs a program (no shell) and returns its exit status; 127 if it cannot be started.");
     ("write_file", "`write_file path text` replaces the contents of a file; false if it cannot.");
     ("append_file", "`append_file path text` adds to the end of a file; false if it cannot.");
     ("int_to_str", "Decimal form of an integer.");
@@ -152,6 +153,7 @@ let builtin_docs =
     ("char_to_int", "The code of a character (0 to 255).");
     ("int_to_char", "The character with a code; a run-time error outside 0 to 255.");
     ("string_of_list", "The string of a list of characters.");
+    ("ref", "`ref x` makes a reference that holds `x`: `!r` is what it holds, and `r := y` replaces it.");
     ("+.", "Float addition.");
     ("-.", "Float subtraction.");
     ("*.", "Float multiplication.");

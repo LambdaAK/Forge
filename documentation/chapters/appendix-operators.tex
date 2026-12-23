@@ -15,6 +15,8 @@ function, and \fc|(+) 1| adds one.
 \toprule
 \textbf{Operator} & \textbf{Assoc.} & \textbf{Type} & \textbf{Meaning} \\
 \midrule
+\tc{r := x} & right & \tc{Ref<a> -> a -> Unit} & make \tc{r} hold \tc{x} (prelude) \\
+\midrule
 \tc{x |> f} & left & \tc{a -> (a -> b) -> b} & \tc{f x} \\
 \midrule
 \tc{x :: xs} & right & \tc{a -> List<a> -> List<a>} & a list with head \tc{x} \\
@@ -39,6 +41,7 @@ function, and \fc|(+) 1| adds one.
 \tc{f x} & left & & function application \\
 \midrule
 \tc{-x} & & \tc{Int -> Int} & negation \\
+\tc{!r} & & \tc{Ref<a> -> a} & what \tc{r} holds (prelude) \\
 \tc{r.f} & & & field \tc{f} of record \tc{r} \\
 \bottomrule
 \end{tabularx}

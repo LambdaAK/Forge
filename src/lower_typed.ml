@@ -470,7 +470,7 @@ let rec match_pat (fc : fctx) (env : env) (p : pat) (op : operand) (fail : strin
 let prim_arity (p : string) : int =
   match p with
   | "str_slice" -> 3
-  | "write_file" | "append_file" -> 2
+  | "write_file" | "append_file" | "run_command" | "prim_assign" -> 2
   | "+." | "-." | "*." | "/." | "int_eq" | "float_eq" | "str_eq" | "char_eq" | "bool_eq" | "unit_eq"
   | "int_compare" | "float_compare" | "str_compare" | "char_compare" | "bool_compare"
   | "unit_compare" ->
@@ -496,6 +496,14 @@ let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : 
   | ("write_file" | "append_file"), [ path; s ] ->
       let ok = assign fc (Call ("ls_" ^ p, [ path; s ])) in
       assign fc (ICmp (Ne, ok, ConstI64 0))
+  | "prim_assign", [ r; x ] ->
+      (match ity (List.nth tys 1) with
+      | Unit -> ()
+      | t ->
+          let env = assign fc (VariantPayload r) in
+          ignore (assign fc (EnvStore { env; layout = [ t ]; index = 0; value = x })));
+      ConstUnit
+  | "run_command", [ program; args ] -> assign fc (Call ("ls_run_command", [ program; args ]))
   | "int_to_str", [ x ] -> assign fc (Call ("int_to_str", [ x ]))
   | "int_to_float", [ x ] -> assign fc (Call ("ls_int_to_float", [ x ]))
   | "float_to_int", [ x ] -> assign fc (Call ("ls_float_to_int", [ x ]))

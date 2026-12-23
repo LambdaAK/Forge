@@ -9,6 +9,15 @@
     | None
     | Some of a
   
+  // A place that holds a value, which := replaces: ref x makes one, !r is what
+  // it holds, and r := x is prim_assign r x.
+  type Ref<a> =
+    | Ref__ of a
+
+  let ref x = Ref__ x
+  let (!) r = case r do | Ref__ x -> x
+  let (:=) (r : Ref<a>) (x : a) : Unit = prim_assign r x
+
   type Ordering =
     | LT
     | EQ
@@ -379,8 +388,20 @@
     empty = None
   end
   
+  // The argument of Some, in parentheses if it is a constructor with an
+  // argument of its own. (A text with spaces is left as it is.)
+  let __show_some s =
+    let rec has_space i = i < str_length s && (str_slice s i 1 == " " || has_space (i + 1)) in
+    let first = str_slice s 0 1 in
+    let applied = str_compare first "A" != LT && str_compare first "Z" != GT || str_slice s 0 4 == "ref " in
+    if applied && has_space 1 then "(" ^ s ^ ")" else s
+
+  impl Show for Ref<a> requires Show<a> where
+    show r = "ref " ^ __show_some (show (!r))
+  end
+
   impl Show for Option<a> requires Show<a> where
-    show o = case o do | None -> "None" | Some x -> "Some " ^ show x
+    show o = case o do | None -> "None" | Some x -> "Some " ^ __show_some (show x)
   end
 
   impl Eq for Option<a> requires Eq<a> where
@@ -596,7 +617,7 @@ let with_default d o = case o do | Some x -> x | None -> d
 // Used by `deriving Show`.
 
 let __show_list f xs = "[" ^ join ", " (map f xs) ^ "]"
-let __show_option f o = case o do | None -> "None" | Some x -> "Some " ^ f x
+let __show_option f o = case o do | None -> "None" | Some x -> "Some " ^ __show_some (f x)
 
 // The argument of a constructor, in parentheses if it needs them.
 let __show_argument s =

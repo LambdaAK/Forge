@@ -370,6 +370,39 @@ let () = println (f 3)
 |}
       (Prints {|7
 |});
+    case "local groups that need an instance"
+{|type rec Ex = | Num of Int | Add of (Ex, Ex) | Call of (String, List<Ex>)
+impl Show for Ex where
+  show e =
+    let rec go e = case e do | Num n -> show n | Add (a, b) -> go a ^ " + " ^ go b | Call (f, xs) -> f ^ "(" ^ args xs ^ ")"
+    and args xs = case xs do | [] -> "" | [x] -> go x | x :: r -> go x ^ ", " ^ args r in
+    go e
+end
+let max_by f xs =
+  let rec best m xs = case xs do | [] -> m | x :: r -> pick m x r
+  and pick m x r = if compare (f x) (f m) == GT then best x r else best m r in
+  best (list_head xs) xs
+let () = println (Call ("f", [Num 1, Add (Num 2, Num 3)]), max_by str_length ["a", "ccc", "bb"], max_by (fn x -> 0 - x) [3, 1, 2])
+|}
+      (Prints {|(f(1, 2 + 3), ccc, 1)
+|});
+    case "a local group used at two types"
+{|let f x =
+  let rec g (n : Int) : String = if n == 0 then show x else h (n - 1)
+  and h (n : Int) : String = g n in
+  g 3
+let () = println (f 1, f "a")
+|}
+      (Prints {|(1, a)
+|});
+    case "annotations in a local group"
+{|let f x =
+  let rec g (n : Int) : Int = "a"
+  and h (n : Int) : String = "b" in
+  h 3
+let () = println (f 1)
+|}
+      (Rejected {|main.forge:1: type error in `f`: cannot match String with Int|});
   ]
 
 let patterns =
@@ -459,7 +492,7 @@ let () = println [N (-1), T Leaf, T (Node (Leaf, 1, Leaf)), R { name: "b", age: 
 Node (Leaf, x, Node (Leaf, y, Leaf))
 { name: ann, age: 3 }
 { v: Some 1, w: [1] }
-[W (Circle 1), W Empty, W (Rect (1, 2)), O (Some Circle 2), O None, S a b, F 1.5]
+[W (Circle 1), W Empty, W (Rect (1, 2)), O (Some (Circle 2)), O None, S a b, F 1.5]
 [N -1, T Leaf, T (Node (Leaf, 1, Leaf)), R { name: b, age: 1 }, L [Empty, Circle 3]]
 |});
     case "types that need each other"
@@ -471,7 +504,7 @@ let () = println [Call ("f", Some (Num 1)), Call ("g", None), Block []]
 let () = println (Ret (Num 3))
 |}
       (Prints {|Block [Let (x, Num 1), Ret (Bin (Num 1, +, Num 2)), If { cond: Num 1, thens: [Skip] }, Pair ((1, Num 2), true)]
-[Call (f, Some Num 1), Call (g, None), Block []]
+[Call (f, Some (Num 1)), Call (g, None), Block []]
 Ret (Num 3)
 |});
     case "a group with a record"
@@ -635,6 +668,258 @@ let () = println (l.size)
 |});
     case "files" "let () = println (write_file \"t.txt\" \"a\\nb\\n\", append_file \"t.txt\" \"c\", read_file \"t.txt\")\nlet () = println (read_file \"no/file\" == None, write_file \"no/file\" \"x\")"
       (Prints "(true, true, Some a\nb\nc)\n(true, false)\n");
+    case "Show puts brackets around arguments"
+{|type P<a> = | Box of a | Pair of (Option<a>, String) deriving Show
+let () = println (Some (Some 1), Some (Box (Some 2)), Some [Some 1], Some (-1), Some "a b")
+let () = println (Pair (Some (Box 1), "a b"))
+let () = println (Some (Some (Some (1, 2))))
+|}
+      (Prints {|(Some (Some 1), Some (Box (Some 2)), Some [Some 1], Some -1, Some a b)
+Pair (Some (Box 1), a b)
+Some (Some (Some (1, 2)))
+|});
+    case "commands"
+{|let () = {
+  print "before ";
+  println (run_command "echo" ["a b", "$HOME", "", "*"]);
+  println (run_command "sh" ["-c", "exit 3"], run_command "no-such-program" [], run_command "" []);
+  println (run_command "sh" ["-c", "kill -9 $$"], run_command "/tmp" []);
+  println (map (run_command "true") [[], ["x"]], run_command "a\0b" [])
+}
+|}
+      (Prints {|before a b $HOME  *
+0
+(3, 127, 127)
+(137, 127)
+([0, 0], 127)
+|});
+  ]
+
+let references =
+  [
+    case "counters, closures and every kind of contents"
+{|let counter = ref 0
+let next () = { counter := !counter + 1; !counter }
+let () = println (next (), next (), next ())
+let () = println (!counter, counter, ref (Some "x"), ref counter)
+let make n = { let c = ref n; fn k -> { c := !c + k; !c } }
+let f = make 10
+let g = make 100
+let () = { let _ = f 1; let _ = g 1; println (f 1, g 1) }
+let sum xs = { let t = ref 0; let rec go l = case l do | [] -> () | x :: r -> { t := !t + x; go r }; go xs; !t }
+let () = println (sum [1 ... 1000])
+let () = { let r = ref []; r := 1 :: !r; r := 2 :: !r; println !r }
+let bools = ref true
+let () = { bools := false; println (!bools, not !bools); let u = ref (); u := (); println (!u, u) }
+let t = ref (1, "a", true)
+let () = { t := (2, "b", false); println !t; let fl = ref 1.5; fl := !fl *. 2.0; println !fl }
+let fr = ref (fn x -> x + 1)
+let () = { println ((!fr) 1); let old = !fr; fr := (fn x -> old x * 2); println (!fr 5) }
+let (r : Ref<[String]>) = ref []
+let push x = r := x :: !r
+let () = { push "a"; push "b"; println !r; if list_length !r == 2 then r := [] else (); println !r }
+|}
+      (Prints {|(1, 2, 3)
+(3, ref 3, ref (Some x), ref (ref 3))
+(12, 102)
+500500
+[2, 1]
+(false, true)
+((), ref ())
+(2, b, false)
+3.0
+2
+12
+[b, a]
+[]
+|});
+    case "in records and in each other, shared, compared"
+{|type State = {count : Ref<Int>, names : Ref<List<String>>}
+type rec Node = | Leaf | Node of (Ref<Node>, Int)
+let (s : State) = {count : ref 0, names : ref []}
+let add n = { s.names := n :: !(s.names); s.count := !(s.count) + 1 }
+let () = { add "x"; add "y"; println (!(s.names), !(s.count)) }
+let link = ref Leaf
+let n = Node (link, 1)
+let () = { link := Node (ref Leaf, 2); println (case n do | Node (l, _) -> (case !l do | Node (_, k) -> k | Leaf -> 0) | Leaf -> -1) }
+let () = println (ref 1 == ref 1, ref 1 == ref 2, ref 1 < ref 2, link == link)
+let bump r = r := !r + 1
+let () = { let a = ref 1; let b = a; bump b; bump a; println (a, b, !a) }
+let () = { let xs = map ref [1, 2, 3]; let _ = map (fn r -> r := !r * 10) xs; println (map (!) xs); println xs }
+let () = { let nested = ref (ref 1); !nested := 5; println !(!nested); println !!nested }
+let x = ref 0
+let rec loop n = if n == 0 then () else { x := !x + n; loop (n - 1) }
+let () = { loop 1000000; println !x }
+let swap (a : Ref<a>) (b : Ref<a>) : Unit = { let t = !a; a := !b; b := t }
+let () = { let a = ref "p" ; let b = ref "q"; swap a b; println (!a, !b); println (1 != 2) }
+let () = case !x do | 0 -> println "zero" | n when n > 5 -> x := 5 | _ -> x := 7
+let () = println !x
+|}
+      (Prints {|([y, x], 2)
+2
+(true, false, true, true)
+(ref 3, ref 3, 3)
+[10, 20, 30]
+[ref 10, ref 20, ref 30]
+5
+5
+500000500000
+(q, p)
+true
+5
+|});
+    case "macros, patterns, deriving Show and generic functions"
+{|macro_rules! twice where
+  ($e:expr) => ($e) + ($e)
+end
+let r = ref 4
+let () = println (twice!(!r), twice!(1))
+let () = println (!r + !r, [!r, !r], (fn x -> !x) r)
+let id x = x
+let () = { let make = fn u -> ref []; let a = make (); a := [1]; let b = make (); b := ["s"]; println (!a, !b) }
+let pair x = (ref x, ref x)
+let () = { let (a, b) = pair 1; a := 2; println (a, b) }
+type T = | A of Ref<Int> | B of (Ref<String>, Int) deriving Show
+let () = println [A r, B (ref "z z", 2)]
+let ident = (fn x -> x)
+let comp = fn f -> fn g -> fn x -> f (g x)
+let both = comp ident ident
+let () = println (id 1, id "s", comp ident ident 2, comp ident ident "q")
+|}
+      (Prints {|(8, 2)
+(8, [4, 4], 4)
+([1], [s])
+(ref 2, ref 1)
+[A (ref 4), B (ref z z, 2)]
+(1, s, 2, q)
+|});
+    case "traits, strings and evaluation order"
+{|let show_ref r = "<" ^ show !r ^ ">"
+let () = println (show_ref (ref 1) ^ show_ref (ref [Some "a"]))
+let log = ref ""
+let note s v = { log := !log ^ s; v }
+let () = { println (note "a" 1 + note "b" 2, [note "c" 3, note "d" 4]); println !log }
+let fresh = { let c = ref 0; fn () -> { c := !c + 1; "t" ^ show !c } }
+let () = println (fresh (), fresh ())
+trait Reset<a> where val reset : a -> Unit end
+impl Reset for Ref<Int> where reset r = r := 0 end
+let () = { let a = ref 5; reset a; println a }
+let (m : Ref<Map<String, Int>>) = ref Map.empty
+let () = { m := Map.insert "k" 1 !m; println (Map.get "k" !m) }
+|}
+      (Prints {|<1><[Some a]>
+(3, [3, 4])
+abcd
+(t1, t2)
+ref 0
+Some 1
+|});
+    case "a map, and a program's own type Ref"
+{|let m = ref (Map.insert "z" 0 Map.empty)
+let () = { m := Map.insert "k" 1 !m; println !m }
+type Ref<a> = | Mine of a
+let () = { let r = ref 3; r := 4; println !r; println (case Mine 2 do | Mine x -> x) }
+|}
+      (Prints {|{k: 1, z: 0}
+4
+2
+|});
+    case "ref is not reserved"
+{|type C<a> = | Cell of a
+let ref = 3
+let () = println (ref + 1)
+let f x = !x
+let () = println (map (fn r -> !r) [])
+|}
+      (Prints {|4
+[]
+|});
+    case "one type: at the top level"
+{|let r = ref []
+let () = { r := [1]; println (map (fn s -> s ^ "a") !r) }
+|}
+      (Rejected {|main.forge:1: type error in `r`: the type Ref<[a]> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+    case "one type: in a function"
+{|let () = { let r = ref []; r := [1]; println (map (fn s -> s ^ "a") !r) }
+|}
+      (Rejected {|main.forge:1: type error: cannot match Int with String|});
+    case "one type: made by a function"
+{|let mk u = ref []
+let r = mk ()
+let () = r := [1]
+|}
+      (Rejected {|main.forge:2: type error in `r`: the type Ref<[a]> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+    case "one type: hidden in closures"
+{|let cell u = { let r = ref None; (fn x -> r := Some x, fn v -> !r) }
+let () = { let (set, get) = cell (); set 1; println (case get () do | Some s -> s ^ "x" | None -> "") }
+|}
+      (Rejected {|main.forge:2: type error: cannot match Int with String|});
+    case "one type: made by an instance"
+{|trait Make<a> where val make : Unit -> a end
+type Cell<a> = | Cell of (a -> Unit, Unit -> Option<a>)
+let mk u = make u
+impl Make for Cell<b> where make u = { let r = ref None; Cell (fn x -> r := Some x, fn v -> !r) } end
+let () = { let c : Cell<List<a>> = mk (); case c do | Cell (set, get) -> { set [1]; println (case get () do | Some [s] -> s ^ "x" | _ -> "") } }
+|}
+      (Rejected {|main.forge:5: type error: cannot match Int with String|});
+    case "one type: assigning another type"
+{|let r = ref 1
+let () = r := "a"
+|}
+      (Rejected {|main.forge:2: type error: cannot match Int with String|});
+    case "one type: made by a partial application"
+{|let make_any = (fn f -> f) ref
+let a = make_any []
+|}
+      (Rejected {|main.forge:1: type error in `make_any`: the type (a -> Ref<a>) is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+    case "one type: made by a function from a list"
+{|let () = { let mk = { let h = [ref]; list_head h }; let r = mk []; r := [1]; println (!r == ["a"]) }
+|}
+      (Rejected {|main.forge:1: type error: cannot match String with Int|});
+    case "one type: not a reference"
+{|let () = { let x = 1; x := 2 }
+|}
+      (Rejected {|main.forge:1: type error: cannot match Ref<a> with Int|});
+    case "one type: made by a function from a pattern"
+{|let () = { let r = case Some ref do | Some f -> f [] | None -> ref []; r := [1]; r := ["a"] }
+|}
+      (Rejected {|main.forge:1: type error: cannot match String with Int|});
+    case "one type: made by a module's function"
+{|mod Cells where
+  let make x = ref x
+end
+let () = { let r = Cells.make []; r := [1]; println (map (fn s -> s ^ "a") !r) }
+|}
+      (Rejected {|main.forge:4: type error: cannot match Int with String|});
+    case "one type: made by a record's function"
+{|type H = { v : Int }
+let box = { make: fn x -> ref x }
+let () = { let r = (box.make) []; r := [1]; println (map (fn s -> s ^ "a") !r) }
+|}
+      (Rejected {|main.forge:3: type error: cannot match Int with String|});
+    case "one type: made by a macro"
+{|macro_rules! cell where
+  ($e:expr) => ref $e
+end
+let () = { let r = cell!([]); r := [1]; println (map (fn s -> s ^ "a") !r) }
+|}
+      (Rejected {|main.forge:4: type error: cannot match Int with String|});
+    case "one type: only what makes references is restricted"
+{|let compose f g = fn x -> f (g x)
+let twice = compose (fn x -> x) (fn x -> x)
+let deref_all = map (!)
+let () = println (twice 1, twice "a", deref_all [ref 1], deref_all [ref "b"])
+let show_all = map show
+let c = ref 0
+let pairs = map (fn x -> (x, !c))
+let () = println (pairs [1], pairs ["s"])
+let mk = fn x -> ref x
+let () = { let a = mk 1; let b = mk "s"; println (a, b, show_all [1]) }
+|}
+      (Prints {|(1, a, [1], [b])
+([(1, 0)], [(s, 0)])
+(ref 1, ref s, [1])
+|});
   ]
 
 let missing_semicolons =
@@ -669,5 +954,6 @@ let () =
            "patterns" >::: patterns;
            "deriving" >::: deriving;
            "library" >::: library;
+           "references" >::: references;
            "missing semicolons" >::: missing_semicolons;
          ])

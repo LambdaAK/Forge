@@ -376,6 +376,7 @@ let runtime_declarations : string =
    declare i8* @ls_str_to_float(i8*)\n\
    declare i64 @ls_write_file(i8*, i8*)\n\
    declare i64 @ls_append_file(i8*, i8*)\n\
+   declare i64 @ls_run_command(i8*, i8*)\n\
    declare void @ls_abort(i8*)\n\
    declare i8* @ls_int_to_str(i64)\n\
    declare i64 @ls_idiv(i64, i64, i8*)\n\

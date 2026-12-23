@@ -391,6 +391,13 @@ module ParserUtils = struct
                (ArithmeticUnderRelExpr
                   (Term (Factor (FactorUnderApplication (Integer i))))))))
 
+  let app_factor_to_expr (af : app_factor) : expr =
+    ConsExpr
+      (DisjunctionUnderCons
+         (ConjunctionUnderDisjunction
+            (RelationUnderConjunction
+               (ArithmeticUnderRelExpr (Term (Factor af))))))
+
   let id_to_expr (s : string) : expr =
     ConsExpr
       (DisjunctionUnderCons
@@ -570,6 +577,8 @@ end = struct
       let* s =
         expect_token_get_data (function
           | Relop s | Addop s | Mulop s | Logop s -> Some s
+          | Deref -> Some "!"
+          | Assign -> Some ":="
           | AND -> Some "&&"
           | OR -> Some "||"
           | ConsToken -> Some "::"
@@ -772,6 +781,8 @@ end = struct
     let* id =
       expect_token_get_data (function
         | Relop s | Addop s | Mulop s | Logop s -> Some s
+        | Deref -> Some "!"
+        | Assign -> Some ":="
         | AND -> Some "&&"
         | OR -> Some "||"
         | ConsToken -> Some "::"
@@ -791,6 +802,12 @@ end = struct
     let* () = expect_token Opposite in
     let* factor = factor_parser () in
     return (Opposite factor)
+
+  and deref_parser () : factor parser =
+    (* [!r] is [(!) r] *)
+    let* () = expect_token Deref in
+    let* factor = factor_parser () in
+    return (ParenFactor (app_factor_to_expr (Application (FactorUnderApplication (Id "!"), factor))))
 
   and vector_parser () : factor parser =
     (* The first token should be left paren *)
@@ -919,6 +936,7 @@ end = struct
         type_as_id_parser;
         paren_factor_parser;
         opposite_parser ();
+        deref_parser ();
       ]
 
   (* Parse field access: factor.field.field... *)
@@ -980,13 +998,6 @@ and TermParser : sig
   val term_parser : term parser
 end = struct
   open AppFactorParser
-
-  let app_factor_to_expr (af : app_factor) : expr =
-    ConsExpr
-      (DisjunctionUnderCons
-         (ConjunctionUnderDisjunction
-            (RelationUnderConjunction
-               (ArithmeticUnderRelExpr (Term (Factor af))))))
 
   (** Operand of [*]/[/]/[%]: an application, optionally preceded by unary
       minus ([-f x] is [-(f x)]; [-a * b] is [(-a) * b]). A [-] that follows
@@ -1318,7 +1329,20 @@ end = struct
   and expr_parser () : expr parser =
     block_parser () <|> function_parser () <|> bind_rec_parser ()
     <|> bind_parser () <|> switch_parser () <|> ternary_parser ()
-    <|> cons_expr_parser
+    <|> assignment_parser ()
+
+  (* [r := e] is [(:=) r e] *)
+  and assignment_parser () : expr parser =
+    let* left = cons_expr_parser in
+    let* assigns = check_tokens Assign in
+    if not assigns then return left
+    else
+      let* () = expect_token Assign in
+      let* right = expr_parser () in
+      return
+        (app_factor_to_expr
+           (Application
+              (Application (FactorUnderApplication (Id ":="), ParenFactor left), ParenFactor right)))
 
   let expr_parser : expr parser = expr_parser ()
 end
@@ -1620,6 +1644,8 @@ end = struct
     let* s =
       expect_token_get_data (function
         | Relop s | Addop s | Mulop s | Logop s -> Some s
+        | Deref -> Some "!"
+        | Assign -> Some ":="
         | AND -> Some "&&"
         | OR -> Some "||"
         | ConsToken -> Some "::"
@@ -1797,6 +1823,8 @@ end = struct
       let* s =
         expect_token_get_data (function
           | Relop s | Addop s | Mulop s | Logop s -> Some s
+          | Deref -> Some "!"
+          | Assign -> Some ":="
           | AND -> Some "&&"
           | OR -> Some "||"
           | ConsToken -> Some "::"
