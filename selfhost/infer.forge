@@ -9,7 +9,7 @@ import "typed.forge"
 import "builtins.forge"
 
 // Whether computing a name's value, or calling it, can make a reference: a
-// definition that mentions Ref__ can, and an instance that uses other traits
+// definition that mentions Ref__ or prim_array_make can, and an instance that uses other traits
 // can when one of their instances does.
 type Making =
   | MakesNone
@@ -178,7 +178,7 @@ let rec instances_make_references (env : Env) seen c =
          env.makers
 
 let makes_references (env : Env) n =
-  n == "Ref__"
+  n == "Ref__" || n == "prim_array_make"
     || (case Map.get n env.values do
        | None -> false
        | Some e ->
@@ -212,7 +212,7 @@ let may_make_reference env e =
 
 let rec may_hold_function t =
   case known t do
-  | MCon ("List", [t]) | MCon ("Ref", [t]) -> may_hold_function t
+  | MCon ("List", [t]) | MCon (("Ref" | "Array"), [t]) -> may_hold_function t
   | MCon (n, []) when is_basic n -> false
   | MTuple ts -> any may_hold_function ts
   | MRecord (fs, row) -> row != None || any (fn (_, t) -> may_hold_function t) fs

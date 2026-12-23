@@ -695,6 +695,116 @@ Some (Some (Some (1, 2)))
 |});
   ]
 
+(* Arrays: flat in memory, with elements of any size. *)
+let arrays =
+  [
+    case "every kind of element"
+{|let a = Array.make 5 0
+let () = { Array.set a 1 10; Array.set a 4 7; println a; println (Array.length a, Array.get a 1) }
+let b = Array.from_list ["x", "yy", ""]
+let () = println (Array.map str_length b, Array.fold (fn acc -> fn s -> acc ^ s) ">" b, Array.to_list b)
+let t = Array.init 5 (fn i -> (i, i % 2 == 0, int_to_float i, "s" ^ show i))
+let () = { Array.set t 2 (9, false, 1.5, "new"); println t }
+let c = Array.from_list [(1, true), (2, false), (3, true)]
+let () = { Array.set c 1 (5, true); println c }
+let bs = Array.make 6 false
+let () = { Array.set bs 3 true; println bs; println (Array.get bs 2, Array.get bs 3, Array.get bs 4) }
+let us = Array.make 3 ()
+let () = { Array.set us 1 (); println us; println (Array.length us) }
+let fs = Array.from_list [fn x -> x + 1, fn x -> x * 2]
+let () = println ((Array.get fs 0) 10, (Array.get fs 1) 10)
+let grid = Array.init 3 (fn _ -> Array.make 2 0)
+let () = { Array.set (Array.get grid 1) 1 5; println grid }
+let e = Array.empty
+let () = println (Array.length e, Array.length (Array.from_list [1.5]), [Array.empty, Array.make 1 "q"], Some (Array.make 1 (Some 2)))
+let d = Array.copy a
+let () = { Array.set d 0 1; println (a == d, a < d, a == Array.copy a, Array.from_list [1, 2] < Array.from_list [1, 2, 3], Array.from_list [2] > Array.from_list [1, 2, 3]) }
+type Box = | Box of Array<Int> | Two of (Array<String>, Int) deriving Show
+let () = println [Box (Array.make 2 1), Two (Array.empty, 3), Two (Array.make 1 "a", 3)]
+type R = { xs : Array<Int>, n : Int }
+let r = { xs: Array.make 2 0, n: 1 }
+let () = { Array.set r.xs 0 4; println (r.xs); Array.for_each println (Array.from_list [1, 2]) }
+let make2 x = Array.make 2 x
+let g = Array.get (make2 'z')
+let () = println (g 0, map (Array.get a) [0, 1, 4], sort [Array.make 1 2, Array.empty, Array.make 1 1], Array.init 0 (fn i -> i))
+let () = println (Array.make 2 1.5 == Array.make 2 1.5, contains (Array.make 1 1) [Array.make 1 1])
+|}
+      (Prints {|Array [0, 10, 0, 0, 7]
+(5, 10)
+(Array [1, 2, 0], >xyy, [x, yy, ])
+Array [(0, true, 0.0, s0), (1, false, 1.0, s1), (9, false, 1.5, new), (3, false, 3.0, s3), (4, true, 4.0, s4)]
+Array [(1, true), (5, true), (3, true)]
+Array [false, false, false, true, false, false]
+(false, true, false)
+Array [(), (), ()]
+3
+(11, 20)
+Array [Array [0, 0], Array [0, 5], Array [0, 0]]
+(0, 1, [Array [], Array [q]], Some (Array [Some 2]))
+(false, true, true, true, true)
+[Box (Array [1, 1]), Two (Array [], 3), Two (Array [a], 3)]
+Array [4, 0]
+1
+2
+(z, [0, 10, 7], [Array [], Array [1], Array [2]], Array [])
+(true, true)
+|});
+    case "a type of the program with this name"
+{|type Array<a> = | Arr of a | Many of [a] deriving Show
+let () = println (Arr 1, Many [2] == Many [2], Arr 1 < Arr 2)
+|}
+      (Prints "(Arr 1, true, true)\n");
+    case "one type: made without its type"
+{|let a = Array.make 3 None
+let () = { Array.set a 0 (Some 1); Array.set a 1 (Some "x") }
+|}
+      (Rejected {|main.forge:1: type error in `a`: the type Array<Option<a>> is not fully known, and a definition that makes a reference or an array needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+    case "one type: in a block"
+{|let () = { let a = Array.make 1 []; Array.set a 0 [1]; println (map (fn s -> s ^ "x") (Array.get a 0)) }
+|}
+      (Rejected {|main.forge:1: type error: cannot match Int with String|});
+    case "past the end"
+{|let () = println "before"
+let () = println (Array.get (Array.make 3 0) 3)
+|}
+      (Stops ("before\n", "runtime error: no index 3 in an array of length 3"));
+    case "before the start"
+{|let () = println "before"
+let () = println (Array.get (Array.make 3 0) (0 - 1))
+|}
+      (Stops ("before\n", "runtime error: no index -1 in an array of length 3"));
+    case "of an empty array"
+{|let () = println "before"
+let () = println (1 + Array.get Array.empty 0)
+|}
+      (Stops ("before\n", "runtime error: no index 0 in an array of length 0"));
+    case "set past the end"
+{|let () = println "before"
+let () = println (Array.set (Array.make 2 ()) 5 ())
+|}
+      (Stops ("before\n", "runtime error: no index 5 in an array of length 2"));
+    case "a negative length"
+{|let () = println "before"
+let () = println (Array.make (0 - 2) 1)
+|}
+      (Stops ("before\n", "runtime error: an array cannot have the length -2"));
+    case "a negative length, computed"
+{|let () = println "before"
+let () = println (Array.init (0 - 2) (fn i -> i))
+|}
+      (Stops ("before\n", "runtime error: an array cannot have the length -2"));
+    case "used at several types, and matched"
+{|let (r : Array<Option<Int>>) = Array.make 2 None
+let () = { Array.set r 0 (Some 3); println (r, Array.get r 0); println (Array.map (fn o -> with_default 0 o) r) }
+let lengths xs = map (fn x -> Array.length (Array.make 2 x)) xs
+let () = println (lengths [1], lengths ["s"], Array.from_list ["a"] == Array.from_list ["b"])
+let f xs = case xs do | Array__ -> "empty"
+let () = println (f Array.empty)
+let () = println (f (Array.make 1 1))
+|}
+      (Stops ("(Array [Some 3, None], Some 3)\nArray [3, 0]\n([2], [2], false)\nempty\n", "main.forge:5: runtime error: no pattern matched"));
+  ]
+
 let references =
   [
     case "counters, closures and every kind of contents"
@@ -838,7 +948,7 @@ let () = println (map (fn r -> !r) [])
 {|let r = ref []
 let () = { r := [1]; println (map (fn s -> s ^ "a") !r) }
 |}
-      (Rejected {|main.forge:1: type error in `r`: the type Ref<List<a>> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+      (Rejected {|main.forge:1: type error in `r`: the type Ref<List<a>> is not fully known, and a definition that makes a reference or an array needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
     case "one type: in a function"
 {|let () = { let r = ref []; r := [1]; println (map (fn s -> s ^ "a") !r) }
 |}
@@ -848,7 +958,7 @@ let () = { r := [1]; println (map (fn s -> s ^ "a") !r) }
 let r = mk ()
 let () = r := [1]
 |}
-      (Rejected {|main.forge:2: type error in `r`: the type Ref<List<a>> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+      (Rejected {|main.forge:2: type error in `r`: the type Ref<List<a>> is not fully known, and a definition that makes a reference or an array needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
     case "one type: hidden in closures"
 {|let cell u = { let r = ref None; (fn x -> r := Some x, fn v -> !r) }
 let () = { let (set, get) = cell (); set 1; println (case get () do | Some s -> s ^ "x" | None -> "") }
@@ -871,7 +981,7 @@ let () = r := "a"
 {|let make_any = (fn f -> f) ref
 let a = make_any []
 |}
-      (Rejected {|main.forge:1: type error in `make_any`: the type a -> Ref<a> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+      (Rejected {|main.forge:1: type error in `make_any`: the type a -> Ref<a> is not fully known, and a definition that makes a reference or an array needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
     case "one type: made by a function from a list"
 {|let () = { let mk = { let h = [ref]; list_head h }; let r = mk []; r := [1]; println (!r == ["a"]) }
 |}
@@ -1045,5 +1155,6 @@ let () =
            "deriving" >::: deriving;
            "library" >::: library;
            "references" >::: references;
+           "arrays" >::: arrays;
            "missing semicolons" >::: missing_semicolons;
          ])

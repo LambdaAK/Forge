@@ -132,6 +132,20 @@ function StandardLibraryPage() {
               </td>
             </tr>
             <tr>
+              <td>Arrays</td>
+              <td>
+                <code className="inline-code">Array.make</code>,{' '}
+                <code className="inline-code">Array.init</code>,{' '}
+                <code className="inline-code">Array.from_list</code>,{' '}
+                <code className="inline-code">Array.length</code>,{' '}
+                <code className="inline-code">Array.get</code>,{' '}
+                <code className="inline-code">Array.set</code>,{' '}
+                <code className="inline-code">Array.map</code>,{' '}
+                <code className="inline-code">Array.fold</code>,{' '}
+                <code className="inline-code">Array.to_list</code>
+              </td>
+            </tr>
+            <tr>
               <td>Tuples</td>
               <td>
                 <code className="inline-code">tuple_fst</code>,{' '}

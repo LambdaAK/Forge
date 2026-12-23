@@ -265,7 +265,7 @@ Supports comprehensive pattern matching including:
 **I/O**:
 - `print : String -> Unit` - print a string without a newline
 - `println : a -> Unit` (prelude, for any `a` with a `Show` instance) - print `show x` followed by a newline
-- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map` and tuples; write `deriving Show` after a type declaration to get one for your own type
+- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map`, `Array` and tuples; write `deriving Show` after a type declaration to get one for your own type
 - `eprint`, `eprintln` - the same on the standard error
 - `read_line : Unit -> Option<String>`, `read_lines : Unit -> List<String>` - the standard input
 - `read_file : String -> Option<String>`, `write_file`, `append_file : String -> String -> Bool`
@@ -296,6 +296,11 @@ Supports comprehensive pattern matching including:
 
 **Maps** (`Map<k, v>`, for keys with an `Ord` instance):
 - `Map.empty`, `Map.from_list`, `Map.get`, `Map.has`, `Map.insert`, `Map.remove`, `Map.update`, `Map.size`, `Map.keys`, `Map.values`, `Map.to_list`, `Map.map_values`, `Map.fold`
+
+**Arrays** (`Array<a>`: a fixed length, and each element read and replaced in constant time):
+- `Array.make : Int -> a -> Array<a>`, `Array.init : Int -> (Int -> a) -> Array<a>`, `Array.empty`, `Array.from_list`, `Array.to_list`, `Array.length`, `Array.copy`
+- `Array.get : Array<a> -> Int -> a`, `Array.set : Array<a> -> Int -> a -> Unit` - an index outside the array is a run-time error
+- `Array.map`, `Array.fold`, `Array.for_each`
 
 **Tuple Operations**:
 - `tuple_fst : (a, b) -> a` - first element of pair

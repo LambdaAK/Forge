@@ -170,6 +170,8 @@ and value =
   | TypeClassMethodPending of string * string * value list
   | VariantValue of string * value option
   | Contents of value ref  (** what a [Ref] holds: the payload of its constructor *)
+  | Elements of value array
+      (** what an [Array] that is not empty holds: the payload of its constructor *)
   | RecordValue of (string * value) list
   | EnvIndex of (string, value) Hashtbl.t
       (** Not a value: an entry of an environment holding every binding after
@@ -186,6 +188,7 @@ and builtin_function =
   | Args
   | Assign
   | AssignPartial of value
+  | ArrayOp of string * value list  (** its name, and the arguments so far, the last first *)
   | RunCommand
   | RunCommandPartial of string
   | Exit

@@ -303,6 +303,35 @@ let constructors (t : Tast.ty) : (int * string * Tast.ty option) list =
       | None -> unsupported ("internal: unknown type " ^ name))
   | _ -> []
 
+let element_type (t : Tast.ty) : Tast.ty =
+  match t with CTypeApp (_, [ t ]) -> t | _ -> unsupported "internal: an array of another type"
+
+let is_array (t : Tast.ty) : bool =
+  List.exists (fun (_, c, _) -> String.equal c Env.array_constructor) (constructors t)
+
+(** The bytes from one element to the next: for a tuple, also those that keep
+    the next one aligned. *)
+let element_size (t : Min_ir.ty) : int =
+  match t with
+  | Unit -> 0
+  | I1 -> Llvm_emit.layout_byte_size [ t ]
+  | _ -> (Llvm_emit.layout_byte_size [ t ] + 7) / 8 * 8
+
+let rec holds_pointers (t : Min_ir.ty) : bool =
+  match t with
+  | I64 | I1 | F64 | Unit -> false
+  | Tuple ts -> List.exists holds_pointers ts
+  | _ -> true
+
+(** The place of element [i] of the array [a], which holds values of type [t]:
+    a run-time error if there is none. *)
+let slot (fc : fctx) (t : Min_ir.ty) (a : operand) (i : operand) : operand =
+  assign fc (Call ("ls_array_slot", [ a; i; ConstI64 (element_size t) ]))
+
+let element (fc : fctx) (t : Min_ir.ty) (a : operand) (i : operand) : operand =
+  let place = slot fc t a i in
+  if t = Unit then ConstUnit else assign fc (HeapUnbox (t, place))
+
 (** [compare a b] for values of type [t]: negative, zero or positive
     (positive too if a NaN decides it: only test [= 0], [< 0] and [<= 0]). *)
 let rec compare_values (fc : fctx) (t : Tast.ty) (a : operand) (b : operand) : operand =
@@ -364,6 +393,29 @@ and comparator (t : Tast.ty) : string =
               ret_nonzero (compare_values fc et x y))
             ts;
           close fc (Ret (Some (ConstI64 0)))
+      | CTypeApp _ when is_array t ->
+          (* Element by element, then the shorter array first. *)
+          let el = element_type t in
+          let na = assign fc (VariantTag la) and nb = assign fc (VariantTag lb) in
+          let from = fc.label in
+          let loop = fresh "L" and more = fresh "L" and again = fresh "L" and last = fresh "L" in
+          let i = fresh "i" and next = fresh "i" in
+          close fc (Br loop);
+          open_block fc loop;
+          emit fc (Phi (i, I64, [ (from, ConstI64 0); (again, Local next) ]));
+          let in_a = assign fc (ICmp (Slt, Local i, na)) in
+          let in_b = assign fc (ICmp (Slt, Local i, nb)) in
+          close fc (BrCond (assign fc (IAnd (in_a, in_b)), more, last));
+          open_block fc last;
+          close fc (Ret (Some (compare_values fc IntType na nb)));
+          open_block fc more;
+          let x = element fc (ity el) la (Local i) in
+          let y = element fc (ity el) lb (Local i) in
+          ret_nonzero (compare_values fc el x y);
+          close fc (Br again);
+          open_block fc again;
+          emit fc (Assign (next, Binop (Add, Local i, ConstI64 1)));
+          close fc (Br loop)
       | CTypeApp _ ->
           let ta = assign fc (VariantTag la) and tb = assign fc (VariantTag lb) in
           ret_if (assign fc (ICmp (Slt, ta, tb))) (ConstI64 (-1));
@@ -469,8 +521,8 @@ let rec match_pat (fc : fctx) (env : env) (p : pat) (op : operand) (fail : strin
 
 let prim_arity (p : string) : int =
   match p with
-  | "str_slice" -> 3
-  | "write_file" | "append_file" | "run_command" | "prim_assign" -> 2
+  | "str_slice" | "prim_array_set" -> 3
+  | "write_file" | "append_file" | "run_command" | "prim_assign" | "prim_array_make" | "prim_array_get" -> 2
   | "+." | "-." | "*." | "/." | "int_eq" | "float_eq" | "str_eq" | "char_eq" | "bool_eq" | "unit_eq"
   | "int_compare" | "float_compare" | "str_compare" | "char_compare" | "bool_compare"
   | "unit_compare" ->
@@ -502,6 +554,20 @@ let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : 
       | t ->
           let env = assign fc (VariantPayload r) in
           ignore (assign fc (EnvStore { env; layout = [ t ]; index = 0; value = x })));
+      ConstUnit
+  (* An array is a pointer to its length, then its elements. That is also what
+     a constructor without an argument is when its number is 0: [Array__]. *)
+  | "prim_array_length", [ a ] -> assign fc (VariantTag a)
+  | "prim_array_make", [ n; x ] ->
+      let t = ity (List.nth tys 1) in
+      let first = if t = Unit then RawNull else assign fc (HeapBox (t, x)) in
+      let pointers = ConstI64 (if holds_pointers t then 1 else 0) in
+      assign fc (Call ("ls_array_make", [ n; first; ConstI64 (element_size t); pointers ]))
+  | "prim_array_get", [ a; i ] -> element fc (ity (element_type (List.hd tys))) a i
+  | "prim_array_set", [ a; i; x ] ->
+      let t = ity (List.nth tys 2) in
+      let env = slot fc t a i in
+      if t <> Unit then ignore (assign fc (EnvStore { env; layout = [ t ]; index = 0; value = x }));
       ConstUnit
   | "run_command", [ program; args ] -> assign fc (Call ("ls_run_command", [ program; args ]))
   | "int_to_str", [ x ] -> assign fc (Call ("int_to_str", [ x ]))

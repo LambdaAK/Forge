@@ -159,7 +159,7 @@ let holds_functions own t =
 
 let effects = [
   "print", "eprint", "exit", "prim_read_line", "prim_read_file", "write_file", "append_file", "run_command",
-  "prim_assign"
+  "prim_assign", "prim_array_set"
 ]
 
 // The names of definitions, and traits, that may print or do more than that

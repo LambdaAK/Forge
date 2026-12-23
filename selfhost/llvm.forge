@@ -168,6 +168,26 @@ let packed_in_box parts = if parts == [] then "null" else let (t, v) = packed pa
 let cell t = "{ " ^ llvm t ^ ", i8* }"
 let new_cell t head tail = packed_in_box [(llvm t, head), ("i8*", tail)]
 
+// An array is its length, then its elements. That is also what a constructor
+// without an argument is when its number is 0: Array__, the empty array.
+let array_length a = loaded "i64" a
+
+let element_of t = case t do | MCon (_, [t]) -> t | _ -> t
+
+let rec holds_pointers t =
+  case t do
+  | MCon (("Int" | "Char" | "Bool" | "Float" | "Unit"), []) -> false
+  | MTuple ts -> any holds_pointers ts
+  | MRecord (fs, _) -> any (fn (_, t) -> holds_pointers t) fs
+  | _ -> true
+
+// A pointer to the element i of a, of the LLVM type t: a run-time error if there is none
+let place_in a i t =
+  let p = set ("call i8* @ls_array_slot(i8* " ^ a ^ ", i64 " ^ i ^ ", i64 " ^ size_of t ^ ")") in
+  set ("bitcast i8* " ^ p ^ " to " ^ t ^ "*")
+
+let element a i t = let p = place_in a i t in set ("load " ^ t ^ ", " ^ t ^ "* " ^ p)
+
 // The number of a constructor, given its type and name
 let number_of which = int_to_str (with_default 0 (Map.get which !constructor_numbers))
 
@@ -264,6 +284,29 @@ and comparer t =
           start ("again." ^ rest);
           jump loop
         }
+      | MCon (n, [t]) when any (fn (which, _) -> which == "Array.Array__") (payloads n [t]) -> {
+          let length_of_a = array_length "%a";
+          let length_of_b = array_length "%b";
+          let loop = new_label ();
+          let more = new_label ();
+          let last = new_label ();
+          let k = number ();
+          jump loop;
+          start loop;
+          let i = set ("phi i64 [ 0, %entry ], [ %next." ^ k ^ ", %again." ^ k ^ " ]");
+          let in_a = set ("icmp slt i64 " ^ i ^ ", " ^ length_of_a);
+          let in_b = set ("icmp slt i64 " ^ i ^ ", " ^ length_of_b);
+          branch (set ("and i1 " ^ in_a ^ ", " ^ in_b)) more last;
+          start last;
+          emit ("ret i64 " ^ comparison int_m length_of_a length_of_b);
+          start more;
+          let a = element "%a" i (llvm t);
+          unless_same (comparison t a (element "%b" i (llvm t)));
+          jump ("again." ^ k);
+          start ("again." ^ k);
+          emit ("%next." ^ k ^ " = add i64 " ^ i ^ ", 1");
+          jump loop
+        }
       | MCon (n, ts) -> {
           let k = variant_number "%a";
           unless_same (comparison int_m k (variant_number "%b"));
@@ -302,8 +345,9 @@ let compared op t a b =
 // Primitives
 
 let primitive_arity n =
-  if n == "str_slice" then 3
-  else if contains n ["write_file", "append_file", "run_command", "prim_assign", "+.", "-.", "*.", "/."]
+  if n == "str_slice" || n == "prim_array_set" then 3
+  else if contains n ["write_file", "append_file", "run_command", "prim_assign", "prim_array_make",
+         "prim_array_get", "+.", "-.", "*.", "/."]
       || ends_with "_eq" n || ends_with "_compare" n then 2
   else 1
 
@@ -327,6 +371,18 @@ let primitive n types args t =
       let u = llvm (list_nth types 1);
       let p = set ("bitcast i8* " ^ variant_payload r ^ " to " ^ u ^ "*");
       emit ("store " ^ u ^ " " ^ x ^ ", " ^ u ^ "* " ^ p);
+      "0"
+    }
+  | ("prim_array_length", [a]) -> array_length a
+  | ("prim_array_make", [n, x]) ->
+      let u = llvm (list_nth types 1) in
+      let first = boxed u x in
+      let pointers = if holds_pointers (list_nth types 1) then "1" else "0" in
+      set ("call i8* @ls_array_make(i64 " ^ n ^ ", i8* " ^ first ^ ", i64 " ^ size_of u ^ ", i64 " ^ pointers ^ ")")
+  | ("prim_array_get", [a, i]) -> element a i (llvm (element_of type_of_first))
+  | ("prim_array_set", [a, i, x]) -> {
+      let u = llvm (list_nth types 2);
+      emit ("store " ^ u ^ " " ^ x ^ ", " ^ u ^ "* " ^ place_in a i u);
       "0"
     }
   | ("char_to_int", [x]) -> x
@@ -785,6 +841,24 @@ let declarations = join "\n" [
   "declare i8* @ls_str_concat(i8*, i8*)",
   "declare i32 @ls_str_cmp(i8*, i8*)",
   "declare i8* @ls_malloc(i64)",
+  "declare i8* @ls_array_make(i64, i8*, i64, i64)",
+  "declare void @ls_array_no_index(i64, i64)",
+  "; The place of the element i of the array a, each of the given size.",
+  "define internal i8* @ls_array_slot(i8* %a, i64 %i, i64 %size) alwaysinline {",
+  "entry:",
+  "  %start = bitcast i8* %a to i64*",
+  "  %n = load i64, i64* %start",
+  "  %inside = icmp ult i64 %i, %n",
+  "  br i1 %inside, label %yes, label %no",
+  "no:",
+  "  call void @ls_array_no_index(i64 %i, i64 %n)",
+  "  unreachable",
+  "yes:",
+  "  %before = mul i64 %i, %size",
+  "  %offset = add i64 %before, 8",
+  "  %place = getelementptr i8, i8* %a, i64 %offset",
+  "  ret i8* %place",
+  "}",
   ""
 ]
 

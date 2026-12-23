@@ -1,0 +1,20 @@
+// The primes up to n: cross out the multiples of each.
+let primes n = {
+  let prime = Array.make (n + 1) true;
+  let rec cross i step = if i <= n then { Array.set prime i false; cross (i + step) step } else ();
+  let rec go i = if i * i <= n then { if Array.get prime i then cross (i * i) i else (); go (i + 1) } else ();
+  go 2;
+  filter (Array.get prime) [2 ... n]
+}
+
+let () = println (primes 30)
+
+let squares = Array.init 5 (fn i -> i * i)
+let same = squares
+let other = Array.copy squares
+let () = {
+  Array.set squares 0 100;
+  println (squares, Array.length squares);
+  println (Array.get same 0, Array.get other 0);
+  println (Array.fold (+) 0 squares, Array.map show other)
+}

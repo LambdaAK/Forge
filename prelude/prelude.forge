@@ -732,3 +732,71 @@ end
 impl Show for Map<k, v> requires Show<k>, Show<v> where
   show m = "{" ^ join ", " (map (fn e -> case e do | (k, v) -> show k ^ ": " ^ show v) (Map.to_list m)) ^ "}"
 end
+
+// ---------------------------------------------------------------------------
+// Arrays: a fixed number of values, each read and replaced in constant time.
+
+// Array__ is the empty one; prim_array_make makes the others.
+type Array<a> =
+  | Array__
+
+mod Array where
+  let empty = Array__
+
+  let make (n : Int) (x : a) : Array<a> = prim_array_make n x
+  let length (xs : Array<a>) : Int = prim_array_length xs
+
+  // An index that xs does not have is a run-time error.
+  let get (xs : Array<a>) (i : Int) : a = prim_array_get xs i
+  let set (xs : Array<a>) (i : Int) (x : a) : Unit = prim_array_set xs i x
+
+  // f 0, f 1, ... f (n - 1)
+  let init (n : Int) (f : Int -> a) : Array<a> =
+    if n < 1 then prim_array_make n ()
+    else {
+      let xs = make n (f 0);
+      let rec fill i = if i < n then { set xs i (f i); fill (i + 1) } else ();
+      fill 1;
+      xs
+    }
+
+  let from_list l =
+    case l do
+    | [] -> empty
+    | first :: rest -> {
+        let xs = make (1 + list_length rest) first;
+        let rec fill i l = case l do | [] -> () | x :: rest -> { set xs i x; fill (i + 1) rest };
+        fill 1 rest;
+        xs
+      }
+
+  let to_list xs =
+    let rec go i l = if i < 0 then l else go (i - 1) (get xs i :: l) in
+    go (length xs - 1) []
+
+  let copy xs = init (length xs) (get xs)
+  let map f xs = init (length xs) (fn i -> f (get xs i))
+
+  // fold f z xs is f (... (f z x0) ...) xn.
+  let fold f z xs =
+    let n = length xs in
+    let rec go i acc = if i < n then go (i + 1) (f acc (get xs i)) else acc in
+    go 0 z
+
+  let for_each f xs =
+    let n = length xs in
+    let rec go i = if i < n then { f (get xs i); go (i + 1) } else () in
+    go 0
+end
+
+impl Show for Array<a> requires Show<a> where
+  show xs = "Array " ^ show (Array.to_list xs)
+end
+
+impl Eq for Array<a> requires Eq<a> where
+  (==) xs ys = (==) (Array.to_list xs) (Array.to_list ys)
+end
+
+impl Ord for Array<a> requires Ord<a> where
+  compare xs ys = compare (Array.to_list xs) (Array.to_list ys)
+end

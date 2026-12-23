@@ -415,7 +415,7 @@ let rec is_value (e : c_expr) : bool =
 (** The primitives that do more than compute a value. *)
 let effects =
   [ "print"; "eprint"; "exit"; "prim_read_line"; "prim_read_file"; "write_file"; "append_file";
-    "run_command"; "prim_assign" ]
+    "run_command"; "prim_assign"; "prim_array_set" ]
 
 (** Whether [e] mentions something that may print: a definition that does, or
     a local function (which may be anything). *)
