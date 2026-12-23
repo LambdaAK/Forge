@@ -366,7 +366,7 @@ let add_definition line d (state : State) =
 
 let defined_name d =
   case d do
-  | LetD (NameP n, _, _, _, _, _) | LetRecD ((NameP n, _, _, _, _, _) :: _) -> n
+  | LetD (NameP n, _, _, _, _, _) | LetD (OperatorP n, _, _, _, _, _) | LetRecD ((NameP n, _, _, _, _, _) :: _) -> n
   | _ -> ""
 
 // The program after the prelude, both as they were read
