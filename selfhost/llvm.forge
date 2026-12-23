@@ -401,3 +401,53 @@ and function_value f have values =
       note ("bitcast ({ i8*, i8* }* " ^ name ^ " to i8*)")
     })
   else packed_in_box [("i8*", code), ("i8*", packed_in_box values)]
+
+// ---------------------------------------------------------------------------
+// Patterns
+
+let field_types t = case t do | MRecord (fs, _) -> fs | _ -> []
+
+let field_number name t =
+  let rec go i fs = case fs do | (n, _) :: rest -> if n == name then i else go (i + 1) rest | [] -> 0 in
+  go 0 (field_types t)
+
+// Where the pattern is in the program, if it can fail
+let place_of (PatternOf (_, p)) = case p do | QAt (w, _) -> w | _ -> ""
+
+// Match v with the pattern: go to the block no () if it does not. The names are
+// added to around.
+let rec match_with around (PatternOf (t, p)) v no =
+  case p do
+  | QAny -> around
+  | QName n -> Map.insert n (Computed (v, t)) around
+  | QAt (_, p) -> match_with around p v no
+  | QInt n -> { continue_if (set ("icmp eq i64 " ^ v ^ ", " ^ int_to_str n)) (no ()); around }
+  | QBool b -> { continue_if (set ("icmp eq i1 " ^ v ^ ", " ^ (if b then "true" else "false"))) (no ()); around }
+  | QString s -> { continue_if (compared "==" string_m v (string_constant s)) (no ()); around }
+  | QNil -> { continue_if (set ("icmp eq i8* " ^ v ^ ", null")) (no ()); around }
+  | QCons (p, q) -> {
+      continue_if (set ("icmp ne i8* " ^ v ^ ", null")) (no ());
+      let c = cell (type_of_pattern p);
+      let v = loaded c v;
+      let around = match_with around p (part c v 0) no;
+      match_with around q (part c v 1) no
+    }
+  | QTuple ps ->
+      let one (around, i) p = (match_with around p (part (llvm t) v i) no, i + 1) in
+      let (around, _) = reduce_left one (around, 0) ps in
+      around
+  | QRecord fs ->
+      reduce_left (fn around -> fn (n, p) -> match_with around p (part (llvm t) v (field_number n t)) no) around fs
+  | QVariant (which, payload) -> {
+      continue_if (set ("icmp eq i64 " ^ variant_number v ^ ", " ^ number_of which)) (no ());
+      case payload do
+      | None -> around
+      | Some p -> match_with around p (loaded (llvm (type_of_pattern p)) (variant_payload v)) no
+    }
+
+// Match with a pattern that has to match.
+let match_all around p v = {
+  let label = ref "";
+  let no () = { (if !label == "" then label := failure (place_of p) else ()); !label };
+  match_with around p v no
+}
