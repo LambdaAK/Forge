@@ -111,9 +111,9 @@ let runtime_message (w : string) (msg : string) : string =
   else w ^ ": runtime error: " ^ msg
 
 let record_pat (p : Cexpr.c_pat) (pos : Expr.pos) : unit =
-  match (p, where pos) with
-  | (Cexpr.CNilPat | _), "" | Cexpr.CNilPat, _ -> ()
-  | _, w -> PatTbl.replace pats p w
+  match p with
+  | Cexpr.CNilPat | CIdPat _ | CWildcardPat | CUnitPat -> () (* a constant, or cannot fail *)
+  | _ -> ( match where pos with "" -> () | w -> PatTbl.add pats p w)
 
 let where_pat (p : Cexpr.c_pat) : string =
   match PatTbl.find_opt pats p with Some w -> w | None -> ""

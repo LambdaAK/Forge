@@ -70,6 +70,7 @@ let process_condensed_defns ?after_step (static_env : static_env)
     | [] -> TC.Ok (se, de, te, acc_s, acc_d, acc_te)
     | cd :: rest -> (
         try
+          Env_index.extend se;
           match TC.generate_defn se te cd with
           | TC.Error e -> TC.Error e
           | TC.Ok (nb, nte, _) ->
