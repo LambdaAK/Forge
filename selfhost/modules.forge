@@ -1,0 +1,358 @@
+// Modules: "mod M where let x = 1 end" becomes a definition of M.x, and names
+// are replaced by the full names of what they stand for.
+
+import "ast.forge"
+import "source.forge"
+
+// For each place (a module, or "" outside them) and name, the full name.
+type Table = Map<(String, String), String>
+
+type Symbols = {
+  values : Table,
+  types : Table,
+  constructors : Table,
+  traits : Table,
+  methods : Table,  // the methods of traits keep their own name, but may be written M.show
+  modules : Map<String, List<String>>
+}
+
+// Where a name is: in a module (from the outermost in), after some uses.
+type Scope = {symbols : Symbols, inside : List<String>, uses : List<List<String>>}
+
+let empty_symbols = {
+  values: Map.empty, types: Map.empty, constructors: Map.empty, traits: Map.empty, methods: Map.empty,
+  modules: Map.empty
+}
+
+let dotted path = join "." path
+let full_name inside name = dotted (inside ++ [name])
+
+let rec all_but_last l = case l do | [] | [_] -> [] | x :: rest -> x :: all_but_last rest
+
+// ---------------------------------------------------------------------------
+// The names a program declares
+
+let rec pat_names p =
+  case p do
+  | NameP n | OperatorP n -> [n]
+  | ConsP (p, q) -> pat_names p ++ pat_names q
+  | TupleP ps | OrP ps -> flat_map pat_names ps
+  | RecordP fs -> flat_map (fn (_, p) -> pat_names p) fs
+  | ConstructorP (_, Some p) -> pat_names p
+  | TypedP (p, _) | AtP (_, p) -> pat_names p
+  | _ -> []
+
+let rec declare inside (symbols : Symbols) (_, d) =
+  let place = dotted inside in
+  let add (table : Table) n = Map.insert (place, n) (full_name inside n) table in
+  let values p (s : Symbols) = {s with values = reduce_left add s.values (pat_names p)} in
+  let sum (s : Symbols) (n, _, cs) =
+    {s with types = add s.types n, constructors = reduce_left (fn t -> fn (c, _) -> add t c) s.constructors cs}
+  in
+  case d do
+  | LetD (p, _, _, _, _, _) -> values p symbols
+  | LetRecD bs -> reduce_left (fn s -> fn (p, _, _, _, _, _) -> values p s) symbols bs
+  | AliasD (n, _, _) -> {symbols with types = add symbols.types n}
+  | SumD s -> sum symbols s
+  | SumRecD ss -> reduce_left sum symbols ss
+  | TraitD (n, _, _, members) ->
+      let method (t : Table) m = case m do | ValM (n, _) | LetM (n, _) -> Map.insert (place, n) n t in
+      {symbols with traits = add symbols.traits n, methods = reduce_left method symbols.methods members}
+  | ModD (n, ds) ->
+      let inner = inside ++ [n] in
+      reduce_left (declare inner) {symbols with modules = Map.insert (dotted inner) inner symbols.modules} ds
+  | _ -> symbols
+
+// ---------------------------------------------------------------------------
+// What a name stands for
+
+// scope ++ relative for the innermost scope around in which it is a module
+let rec find_module (symbols : Symbols) inside relative =
+  let path = inside ++ relative in
+  if Map.has (dotted path) symbols.modules then Some path
+  else if inside == [] then None
+  else find_module symbols (all_but_last inside) relative
+
+// found: the modules that have the name, each with its full name there
+let choose kind name found =
+  let distinct = sort_by (fn (_, a) -> fn (_, b) -> compare a b) found in
+  let rec unique l =
+    case l do
+    | x :: y :: rest -> if x == y then unique (y :: rest) else x :: unique (y :: rest)
+    | _ -> l
+  in
+  case unique distinct do
+  | [] -> None
+  | [(_, n)] -> Some n
+  | many ->
+      fail ("forge: ambiguous " ^ kind ^ " '" ^ name ^ "' from use: " ^ join ", " (unique (sort (map (fn (m, _) -> m) many)))) None
+
+let in_module (table : Table) path name =
+  let place = dotted path in
+  case Map.get (place, name) table do
+  | Some n -> [(place, n)]
+  | None -> []
+
+let lookup_simple (table : Table) kind (scope : Scope) name =
+  let rec around inside =
+    case Map.get (dotted inside, name) table do
+    | Some n -> Some n
+    | None -> if inside == [] then None else around (all_but_last inside)
+  in
+  case around scope.inside do
+  | Some n -> Some n
+  | None -> choose kind name (flat_map (fn path -> in_module table path name) scope.uses)
+
+// M.N.name, as its parts
+let lookup_qualified (table : Table) kind (scope : Scope) parts =
+  case reverse parts do
+  | name :: last :: others ->
+      let path = reverse (last :: others) in
+      let direct = case find_module scope.symbols scope.inside path do | Some m -> in_module table m name | None -> [] in
+      choose kind (dotted parts) (direct ++ flat_map (fn used -> in_module table (used ++ path) name) scope.uses)
+  | _ -> None
+
+let parts_of name = filter (fn p -> p != "") (split "." name)
+
+let resolve table kind scope name =
+  let found =
+    if str_contains "." name then lookup_qualified table kind scope (parts_of name)
+    else lookup_simple table kind scope name
+  in
+  with_default name found
+
+let type_name (scope : Scope) name = resolve scope.symbols.types "type" scope name
+let trait_name (scope : Scope) name = resolve scope.symbols.traits "trait" scope name
+let constructor_name (scope : Scope) name = resolve scope.symbols.constructors "constructor" scope name
+
+let or_else o other = case o do | None -> other () | found -> found
+
+let lookup_dotted (scope : Scope) parts =
+  or_else (lookup_qualified scope.symbols.values "value" scope parts) (fn () ->
+    or_else (lookup_qualified scope.symbols.constructors "constructor" scope parts) (fn () ->
+      lookup_qualified scope.symbols.methods "method" scope parts))
+
+let value_name (scope : Scope) name =
+  with_default name (
+    if str_contains "." name then lookup_dotted scope (parts_of name)
+    else
+      or_else (lookup_simple scope.symbols.values "value" scope name) (fn () ->
+        lookup_simple scope.symbols.constructors "constructor" scope name))
+
+// ---------------------------------------------------------------------------
+// The same code with full names
+
+let some f o = case o do | Some x -> Some (f x) | None -> None
+
+let rec full_ty scope t =
+  let go = full_ty scope in
+  case t do
+  | NameT n -> NameT (type_name scope n)
+  | AppT (n, ts) -> AppT (type_name scope n, map go ts)
+  | FunT (a, b) -> FunT (go a, go b)
+  | TupleT ts -> TupleT (map go ts)
+  | ListT t -> ListT (go t)
+  | RecordT fs -> RecordT (map (fn (n, t) -> (n, go t)) fs)
+  | ParenT t -> ParenT (go t)
+  | BasicT _ | VarT _ -> t
+
+let full_constraints scope cs = map (fn (n, t) -> (trait_name scope n, full_ty scope t)) cs
+
+// rename: what to do with the names the pattern defines
+let rec full_pat scope rename p =
+  let go = full_pat scope rename in
+  case p do
+  | NameP n -> NameP (rename n)
+  | OperatorP n -> OperatorP (rename n)
+  | ConstructorP (n, p) -> ConstructorP (constructor_name scope n, some go p)
+  | TypedP (p, t) -> TypedP (go p, full_ty scope t)
+  | TupleP ps -> TupleP (map go ps)
+  | RecordP fs -> RecordP (map (fn (n, p) -> (n, go p)) fs)
+  | ConsP (p, q) -> ConsP (go p, go q)
+  | OrP ps -> OrP (map go ps)
+  | AtP (line, p) -> AtP (line, go p)
+  | _ -> p
+
+let local_pat scope p = full_pat scope (fn n -> n) p
+
+// a.b.c, as its parts
+let rec dotted_parts e =
+  case e do
+  | NameE n -> Some [n]
+  | FieldE (e, n) -> some (fn parts -> parts ++ [n]) (dotted_parts e)
+  | _ -> None
+
+// The operators that are not functions
+let is_fixed_operator op =
+  contains op ["+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "::", "||", "&&", "|>"]
+
+// bound: the local names, which stand for themselves
+let rec full_expr scope bound e =
+  let go = full_expr scope bound in
+  let fields fs = map (fn (n, e) -> (n, go e)) fs in
+  let name n = if contains n bound then n else value_name scope n in
+  case e do
+  | NameE n -> NameE (name n)
+  | ParenE e -> ParenE (go e)
+  | ApplyE (f, x) -> let f = go f in ApplyE (f, go x)
+  | BinaryE (op, a, b, line) ->
+      let op = if is_fixed_operator op then op else name op in
+      let a = go a in
+      BinaryE (op, a, go b, line)
+  | NegateE e -> NegateE (go e)
+  | TupleE es -> TupleE (map go es)
+  | ListE es -> ListE (map go es)
+  | RangeE (a, b) -> let a = go a in RangeE (a, go b)
+  | ComprehensionE (e, gs) ->
+      let rec generators bound acc gs =
+        case gs do
+        | [] -> ComprehensionE (full_expr scope bound e, reverse acc)
+        | (p, source) :: rest ->
+            let source = full_expr scope bound source in
+            generators (pat_names p ++ bound) ((local_pat scope p, source) :: acc) rest
+      in
+      generators bound [] gs
+  | RecordE fs -> RecordE (fields fs)
+  | UpdateE (e, fs) -> let e = go e in UpdateE (e, fields fs)
+  | FieldE (inner, n) ->
+      let found =
+        case dotted_parts e do
+        | Some (first :: rest) when not (contains first bound) -> lookup_dotted scope (first :: rest)
+        | _ -> None
+      in
+      (case found do
+      | Some n -> NameE n
+      | None -> FieldE (go inner, n))
+  | FunctionE (p, t, e) ->
+      FunctionE (local_pat scope p, some (full_ty scope) t, full_expr scope (pat_names p ++ bound) e)
+  | IfE (a, b, c) -> let a = go a in let b = go b in IfE (a, b, go c)
+  | CaseE (e, arms, line) ->
+      let arm (p, e) = (local_pat scope p, full_expr scope (pat_names p ++ bound) e) in
+      let e = go e in
+      CaseE (e, map arm arms, line)
+  | LetE (p, t, e, body, result) ->
+      let e = go e in
+      LetE (local_pat scope p, some (full_ty scope) t, e, full_expr scope (pat_names p ++ bound) body, some (full_ty scope) result)
+  | LetRecE (bs, body) ->
+      let bound = flat_map (fn (p, _, _, _, _) -> pat_names p) bs ++ bound in
+      let binding (p, t, e, result, n) =
+        (local_pat scope p, some (full_ty scope) t, full_expr scope bound e, some (full_ty scope) result, n)
+      in
+      let bs = map binding bs in
+      LetRecE (bs, full_expr scope bound body)
+  | BlockE items -> BlockE (full_items scope bound items)
+  | _ -> e
+
+and full_items scope bound items =
+  case items do
+  | [] -> []
+  | Do_ e :: rest -> let e = full_expr scope bound e in Do_ e :: full_items scope bound rest
+  | Define d :: rest ->
+      let names = case d do | LetD b -> binding_names b | LetRecD bs -> flat_map binding_names bs | _ -> [] in
+      let inner = names ++ bound in
+      let d =
+        case d do
+        | LetD b -> LetD (full_binding scope (fn n -> n) bound b)
+        | LetRecD bs -> LetRecD (map (full_binding scope (fn n -> n) inner) bs)
+        | UseD _ | ModD _ | ImportD _ -> fail "forge: use/mod/import are not supported inside expression blocks" d
+        | MacroD _ -> fail "forge: macro_rules! is not supported inside expression blocks" d
+        | _ -> d
+      in
+      Define d :: full_items scope inner rest
+
+and binding_names (p, _, _, _, _, _) = pat_names p
+
+and full_binding scope rename bound (p, cs, t, e, result, n) =
+  (full_pat scope rename p, full_constraints scope cs, some (full_ty scope) t, full_expr scope bound e,
+    some (full_ty scope) result, n)
+
+let full_definition (scope : Scope) d =
+  let own n = if str_contains "." n then n else full_name scope.inside n in
+  let type_own n = if str_contains "." n then n else with_default (own n) (Map.get (dotted scope.inside, n) scope.symbols.types) in
+  let sum (n, ps, cs) = (type_own n, ps, map (fn (c, t) -> (own c, some (full_ty scope) t)) cs) in
+  let top = full_binding scope (full_name scope.inside) [] in
+  case d do
+  | LetD b -> LetD (top b)
+  | LetRecD bs -> LetRecD (map top bs)
+  | AliasD (n, ps, t) -> AliasD (type_own n, ps, full_ty scope t)
+  | SumD s -> SumD (sum s)
+  | SumRecD ss -> SumRecD (map sum ss)
+  | TraitD (n, ps, supers, members) ->
+      let methods = map (fn m -> case m do | ValM (n, _) | LetM (n, _) -> n) members in
+      let member m =
+        case m do
+        | ValM (n, t) -> ValM (n, full_ty scope t)
+        | LetM (n, e) -> LetM (n, full_expr scope methods e)
+      in
+      TraitD (own n, ps, full_constraints scope supers, map member members)
+  | ImplD (n, t, supers, methods) ->
+      let names = map (fn (n, _) -> n) methods in
+      ImplD (trait_name scope n, full_ty scope t, full_constraints scope supers,
+        map (fn (n, e) -> (n, full_expr scope names e)) methods)
+  | _ -> d
+
+// The definitions of a module, or of a program, one after the other
+let rec flatten_modules (scope : Scope) (defns : List<(Int, Defn)>) : List<(Int, Defn)> =
+  case defns do
+  | [] -> []
+  | (line, UseD path) :: rest -> {
+      enter line;
+      let used =
+        case find_module scope.symbols scope.inside path do
+        | Some m -> m
+        | None -> fail ("forge: unknown module in use: " ^ dotted path) [];
+      flatten_modules {scope with uses = used :: scope.uses} rest
+    }
+  | (_, ModD (n, ds)) :: rest ->
+      let inner = flatten_modules {scope with inside = scope.inside ++ [n]} ds in
+      inner ++ flatten_modules scope rest
+  | (_, MacroD _) :: rest -> flatten_modules scope rest
+  | (line, d) :: rest -> {
+      enter line;
+      let d = full_definition scope d;
+      (line, d) :: flatten_modules scope rest
+    }
+
+// The types declared outside modules, with their constructors
+let declared_types (defns : List<(Int, Defn)>) =
+  let entry (n, _, cs) = (n, sort (map (fn (c, _) -> c) cs)) in
+  let types (_, d) =
+    case d do
+    | SumD s -> [entry s]
+    | SumRecD ss -> map entry ss
+    | AliasD (n, _, _) -> [(n, [])]
+    | _ -> []
+  in
+  flat_map types defns
+
+// A program sees the modules of the prelude that it does not declare again.
+// The names of the prelude outside modules stand for themselves, so any name
+// of the program goes before them.
+let visible_symbols (prelude : Symbols) (user : List<(Int, Defn)>) =
+  let declared = flat_map (fn (_, d) -> case d do | ModD (n, _) -> [n] | _ -> []) user in
+  let seen place = place != "" && not (contains (list_head (split "." place)) declared) in
+  let table (t : Table) : Table =
+    Map.fold (fn acc -> fn (place, n) -> fn full -> if seen place then Map.insert (place, n) full acc else acc) Map.empty t
+  in
+  {
+    values: table prelude.values, types: table prelude.types, constructors: table prelude.constructors,
+    traits: table prelude.traits, methods: table prelude.methods,
+    modules: Map.fold (fn acc -> fn n -> fn path -> if seen n then Map.insert n path acc else acc) Map.empty prelude.modules
+  }
+
+// The definitions of the prelude and those of the program, without modules
+let expand_modules prelude user =
+  let symbols = reduce_left (declare []) empty_symbols prelude in
+  // A type of the prelude that the program declares in another way gets
+  // another name, so that its instances are not for the program's type.
+  let user_types = declared_types user in
+  let rename (s : Symbols) (n, cs) =
+    case find (fn (m, _) -> m == n) user_types do
+    | Some (_, others) when others != cs -> {s with types = Map.insert ("", n) ("Prelude." ^ n) s.types}
+    | _ -> s
+  in
+  let symbols = reduce_left rename symbols (declared_types prelude) in
+  let first = flatten_modules {symbols: symbols, inside: [], uses: []} prelude in
+  let seen = reduce_left (declare []) (visible_symbols symbols user) user in
+  let second = flatten_modules {symbols: seen, inside: [], uses: []} user in
+  (first, second)

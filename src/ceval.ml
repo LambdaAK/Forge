@@ -577,24 +577,6 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
   | EBop (op, e1, e2) -> eval_bop op e1 e2 env
   | EFunction (p, _, e) -> FunctionClosure (env, p, None, e) |> return
   | EListEnumeration (e1, e2) -> eval_list_enumeration e1 e2 env
-  | EBlock parts ->
-      let rec eval_block_parts parts env : value eval_result =
-        match parts with
-        | [] ->
-            UnitValue |> return (* when there are no parts, evaluate to unit *)
-        | [ Expr e ] -> eval_c_expr e env
-        | Expr e :: t ->
-            (* if the last part is an expression, we evaluate to it *)
-            let* _ = eval_c_expr e env in
-            eval_block_parts t env
-        | Defn d :: t ->
-            (* when the next part is a definition, we run the definition and add
-               to the env, then continue evaluating the rest of the block*)
-            let* new_bindings = eval_defn d env in
-            eval_block_parts t (new_bindings @ env)
-      in
-
-      eval_block_parts parts env
   | EListComprehension (e, generators) ->
       let* envs = generate_envs_from_generators generators env in
       let rec eval_envs acc = function

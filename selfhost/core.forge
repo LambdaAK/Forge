@@ -1,0 +1,193 @@
+// The core tree: Forge without modules, parentheses, blocks, pattern alternatives and guards, and with the instances of
+// traits as records of functions. The type checker works on it.
+
+import "token.forge"
+import "ast.forge"
+
+type rec Type_ =
+  | TCon of (String, List<Type_>)    // Int, List<a>, Map<k, v>
+  | TVar of String                   // a variable written in the program, or "_" for a type that is not
+  | THead of (String, List<Type_>)   // f<a>, where f is a variable
+  | TFun of (Type_, Type_)
+  | TTuple of List<Type_>
+  | TRecord of List<(String, Type_)>
+
+type rec Pattern =
+  | PName of String
+  | PUnit
+  | PInt of Int
+  | PChar of Char
+  | PString of String
+  | PBool of Bool
+  | PNil
+  | PCons of (Pattern, Pattern)
+  | PTuple of List<Pattern>
+  | PRecord of List<(String, Pattern)>
+  | PVariant of (String, Option<Pattern>)
+  | PAt of (String, Pattern)         // a pattern that can fail to match, and where it is
+
+type rec Core =
+  | XInt of Int
+  | XFloat of Float
+  | XBool of Bool
+  | XChar of Char
+  | XString of String
+  | XUnit
+  | XNil
+  | XName of String
+  | XApply of (Core, Core)
+  | XOp of (String, Core, Core, String)  // a fixed operator, and where it is if it can fail
+  | XTuple of List<Core>
+  | XRange of (Core, Core)
+  | XComprehension of (Core, List<(Pattern, Core)>)
+  | XRecord of List<(String, Core)>
+  | XUpdate of (Core, List<(String, Core)>)
+  | XField of (Core, String)
+  | XFunction of (Pattern, Option<Type_>, Core)
+  | XIf of (Core, Core, Core)
+  | XCase of (Core, List<(Pattern, Core)>, String)
+  // The pattern, its type, the value, the body, and the type of the value
+  | XLet of (Pattern, Option<Type_>, Core, Core, Option<Type_>)
+  | XLetRec of (List<(Pattern, Option<Type_>, Core, Option<Type_>, Int)>, Core)
+
+type CoreDefn =
+  // The pattern, constraints, its type, the value, the type of the result, and
+  // the number of parameters
+  | DLet of (Pattern, List<(String, Type_)>, Option<Type_>, Core, Option<Type_>, Int)
+  | DLetRec of List<(Pattern, List<(String, Type_)>, Option<Type_>, Core, Option<Type_>, Int)>
+  // The name, the parameter, the type of each method, and the default methods
+  | DTrait of (String, String, List<(String, Type_)>, List<(String, Core)>)
+  | DAlias of (String, List<String>, Type_)
+  | DSum of (String, List<String>, List<(String, Option<Type_>)>)
+  | DSumRec of List<(String, List<String>, List<(String, Option<Type_>)>)>
+
+// An impl: its trait and type, the name of its record, and what it requires.
+type Instance = {trait_name : String, head : Type_, record_name : String, needs : List<(String, Type_)>}
+
+let int_t = TCon ("Int", [])
+let bool_t = TCon ("Bool", [])
+let list_t t = TCon ("List", [t])
+
+let is_basic n = contains n ["Int", "Bool", "String", "Char", "Unit", "Float"]
+
+let rec bound_names p =
+  case p do
+  | PName n -> [n]
+  | PCons (p, q) -> bound_names p ++ bound_names q
+  | PTuple ps -> flat_map bound_names ps
+  | PRecord fs -> flat_map (fn (_, p) -> bound_names p) fs
+  | PVariant (_, Some p) | PAt (_, p) -> bound_names p
+  | _ -> []
+
+// Whether a name for which wanted holds is used in e, other than those bound
+// inside it. bound: the names bound around it.
+let rec uses_free wanted bound e =
+  let go = uses_free wanted bound in
+  let under ps = uses_free wanted (flat_map bound_names ps ++ bound) in
+  case e do
+  | XName n -> wanted n && not (contains n bound)
+  | XApply (a, b) | XOp (_, a, b, _) | XRange (a, b) -> go a || go b
+  | XTuple es -> any go es
+  | XComprehension (e, gs) ->
+      let rec generators ps gs =
+        case gs do
+        | [] -> under ps e
+        | (p, source) :: rest -> under ps source || generators (p :: ps) rest
+      in
+      generators [] gs
+  | XRecord fs -> any (fn (_, e) -> go e) fs
+  | XUpdate (e, fs) -> go e || any (fn (_, e) -> go e) fs
+  | XField (e, _) -> go e
+  | XFunction (p, _, e) -> under [p] e
+  | XIf (a, b, c) -> go a || go b || go c
+  | XCase (e, arms, _) -> go e || any (fn (p, e) -> under [p] e) arms
+  | XLet (p, _, e, body, _) -> go e || under [p] body
+  | XLetRec (bs, body) ->
+      let ps = map (fn (p, _, _, _, _) -> p) bs in
+      any (fn (_, _, e, _, _) -> under ps e) bs || under ps body
+  | _ -> false
+
+// A type as a program writes it, for messages
+let rec shown_type t =
+  let given ts = if ts == [] then "" else "<" ^ join ", " (map shown_type ts) ^ ">" in
+  case t do
+  | TCon (n, ts) | THead (n, ts) -> n ^ given ts
+  | TVar n -> n
+  | TFun (a, b) ->
+      let from = case a do | TFun _ -> "(" ^ shown_type a ^ ")" | _ -> shown_type a in
+      from ^ " -> " ^ shown_type b
+  | TTuple ts -> "(" ^ join ", " (map shown_type ts) ^ ")"
+  | TRecord fs -> "{" ^ join ", " (map (fn (n, t) -> n ^ ": " ^ shown_type t) fs) ^ "}"
+
+// ---------------------------------------------------------------------------
+// The tree as text, the same as test/selfhost_tests.ml writes
+
+let rec type_text t =
+  case t do
+  | TCon (n, []) -> n
+  | TCon (n, ts) -> node n (map type_text ts)
+  | TVar n -> "'" ^ n
+  | THead (n, ts) -> node ("'" ^ n) (map type_text ts)
+  | TFun (a, b) -> node "->" [type_text a, type_text b]
+  | TTuple ts -> node "tuple" (map type_text ts)
+  | TRecord fs -> node "record" (map (fn (n, t) -> node n [type_text t]) fs)
+
+let rec pattern_text p =
+  case p do
+  | PName n -> n
+  | PUnit -> "()"
+  | PInt n -> int_to_str n
+  | PChar c -> node "char" [quoted (char_to_str c)]
+  | PString s -> quoted s
+  | PBool b -> node "bool" [show b]
+  | PNil -> "nil"
+  | PCons (p, q) -> node "::" [pattern_text p, pattern_text q]
+  | PTuple ps -> node "tuple" (map pattern_text ps)
+  | PRecord fs -> node "record" (map (fn (n, p) -> node n [pattern_text p]) fs)
+  | PVariant (n, p) -> node "constructor" [n, maybe pattern_text p]
+  | PAt (w, p) -> node ("@" ^ quoted w) [pattern_text p]
+
+let needs_text cs = listed (fn (n, t) -> node n [type_text t]) cs
+
+let rec core_text e =
+  let fields fs = listed (fn (n, e) -> node n [core_text e]) fs in
+  let arms l = listed (fn (p, e) -> node "arm" [pattern_text p, core_text e]) l in
+  case e do
+  | XInt n -> int_to_str n
+  | XFloat f -> node "float" [float_to_str f]
+  | XBool b -> node "bool" [show b]
+  | XChar c -> node "char" [quoted (char_to_str c)]
+  | XString s -> quoted s
+  | XUnit -> "()"
+  | XNil -> "nil"
+  | XName n -> n
+  | XApply (f, x) -> node "apply" [core_text f, core_text x]
+  | XOp (op, a, b, w) -> node (if w == "" then op else op ^ "@" ^ quoted w) [core_text a, core_text b]
+  | XTuple es -> node "tuple" (map core_text es)
+  | XRange (a, b) -> node "range" [core_text a, core_text b]
+  | XComprehension (e, gs) -> node "comprehension" [core_text e, arms gs]
+  | XRecord fs -> node "record" [fields fs]
+  | XUpdate (e, fs) -> node "update" [core_text e, fields fs]
+  | XField (e, n) -> node "field" [core_text e, n]
+  | XFunction (p, t, e) -> node "fn" [pattern_text p, maybe type_text t, core_text e]
+  | XIf (a, b, c) -> node "if" [core_text a, core_text b, core_text c]
+  | XCase (e, l, w) -> node "case" [quoted w, core_text e, arms l]
+  | XLet (p, t, e, body, result) ->
+      node "let" [pattern_text p, maybe type_text t, core_text e, core_text body, maybe type_text result]
+  | XLetRec (bs, body) ->
+      let binding (p, t, e, result, _) = node "bind" [pattern_text p, maybe type_text t, core_text e, maybe type_text result] in
+      node "letrec" [listed binding bs, core_text body]
+
+let core_defn_text d =
+  let binding (p, cs, t, e, result, n) =
+    [pattern_text p, needs_text cs, maybe type_text t, core_text e, maybe type_text result, int_to_str n]
+  in
+  let sum (n, ps, cs) = [n, listed (fn p -> p) ps, listed (fn (c, t) -> node c [maybe type_text t]) cs] in
+  case d do
+  | DLet b -> node "def" (binding b)
+  | DLetRec bs -> node "defrec" (map (fn b -> node "bind" (binding b)) bs)
+  | DTrait (n, p, methods, defaults) ->
+      node "trait" [n, p, needs_text methods, listed (fn (n, e) -> node n [core_text e]) defaults]
+  | DAlias (n, ps, t) -> node "type" [n, listed (fn p -> p) ps, type_text t]
+  | DSum s -> node "sum" (sum s)
+  | DSumRec ss -> node "sumrec" (map (fn s -> node "sum" (sum s)) ss)

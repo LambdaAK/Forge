@@ -129,7 +129,6 @@ and c_expr =
   | EBindMutRec of
       (c_pat * c_type option * c_expr * c_type option * int) list
       * c_expr (* mutually recursive bindings and body *)
-  | EBlock of c_expr_or_c_defn list
   | ETernary of c_expr * c_expr * c_expr
   | ESwitch of c_expr * c_switch_branch list * string  (** where: see {!Loc.where} *)
   | EBool of bool

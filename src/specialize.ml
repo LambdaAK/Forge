@@ -52,7 +52,6 @@ let rec map_free (f : string -> c_expr option) (bound : SS.t) (e : c_expr) : c_e
       let bound' = List.fold_left (fun acc (p, _, _, _, _) -> add_pat acc p) bound bs in
       let g = map_free f bound' in
       EBindMutRec (List.map (fun (p, t, e1, r, n) -> (p, t, g e1, r, n)) bs, g body)
-  | EBlock parts -> EBlock (map_free_block f bound parts)
   | ETernary (a, b, c) -> ETernary (go a, go b, go c)
   | ESwitch (s, brs, w) -> ESwitch (go s, List.map (fun (p, b) -> (p, under p b)) brs, w)
   | EApp (a, b) -> EApp (go a, go b)
@@ -70,14 +69,6 @@ let rec map_free (f : string -> c_expr option) (bound : SS.t) (e : c_expr) : c_e
   | ERecordUpdate (r, fs) -> ERecordUpdate (go r, List.map (fun (n, x) -> (n, go x)) fs)
   | EFieldAccess (r, m) -> EFieldAccess (go r, m)
   | EBool _ | EString _ | EUnit | EInt _ | EChar _ | EFloat _ | ENil -> e
-
-and map_free_block f bound parts =
-  match parts with
-  | [] -> []
-  | Expr e :: rest -> Expr (map_free f bound e) :: map_free_block f bound rest
-  | Defn d :: rest ->
-      let d', bound' = map_free_defn f bound d in
-      Defn d' :: map_free_block f bound' rest
 
 and map_free_defn f bound d : c_defn * SS.t =
   match d with
@@ -127,25 +118,6 @@ and map_children (g : SS.t -> c_expr -> c_expr) (bound : SS.t) (e : c_expr) : c_
   | EBindMutRec (bs, body) ->
       let bound' = List.fold_left (fun acc (p, _, _, _, _) -> add_pat acc p) bound bs in
       EBindMutRec (List.map (fun (p, t, e1, r, n) -> (p, t, g bound' e1, r, n)) bs, g bound' body)
-  | EBlock parts ->
-      let rec block bound = function
-        | [] -> []
-        | Expr x :: rest -> Expr (g bound x) :: block bound rest
-        | Defn d :: rest ->
-            let d', bound' =
-              match d with
-              | CDefn (p, cs, t, e1, r, k) -> (CDefn (p, cs, t, g bound e1, r, k), add_pat bound p)
-              | CDefnRec (p, cs, t, e1, r, k) ->
-                  let b' = add_pat bound p in
-                  (CDefnRec (p, cs, t, g b' e1, r, k), b')
-              | CDefnMutRec ds ->
-                  let b' = List.fold_left (fun acc (p, _, _, _, _, _) -> add_pat acc p) bound ds in
-                  (CDefnMutRec (List.map (fun (p, cs, t, e1, r, k) -> (p, cs, t, g b' e1, r, k)) ds), b')
-              | d -> (d, bound)
-            in
-            Defn d' :: block bound' rest
-      in
-      EBlock (block bound parts)
   | ETernary (a, b, c) -> ETernary (go a, go b, go c)
   | ESwitch (sc, brs, w) -> ESwitch (go sc, List.map (fun (p, b) -> (p, under p b)) brs, w)
   | EBop (o, a, b) -> EBop (o, go a, go b)
@@ -530,7 +502,6 @@ and rw (ctx : ctx) (e : c_expr) : c_expr =
       let ctx' = bind_names ctx (List.concat_map (fun (p, _, _, _, _) -> pat_vars p) bs) in
       EBindMutRec
         (List.map (fun (p, t, e1, r, n) -> (p, ann ctx t, rw ctx' e1, ann ctx r, n)) bs, rw ctx' body)
-  | EBlock parts -> EBlock (rw_block ctx parts)
   | ETernary (a, b, c) -> ETernary (rw ctx a, rw ctx b, rw ctx c)
   | ESwitch (s, brs, w) -> ESwitch (rw ctx s, List.map (fun (p, b) -> (p, rw (bind_pat ctx p) b)) brs, w)
   | EBop (o, a, b) -> EBop (o, rw ctx a, rw ctx b)
@@ -647,42 +618,6 @@ and rw_local_group : 'a. ctx -> (c_pat * c_expr * int) list -> (ctx -> 'a) -> (s
   in
   loop ();
   (plain @ List.rev !copies, scope')
-
-and rw_block ctx parts =
-  match parts with
-  | [] -> []
-  | Expr e :: rest -> Expr (rw ctx e) :: rw_block ctx rest
-  | Defn (CDefn (CIdPat h, _, _, e1, _, k)) :: rest when has_dict_params e1 ->
-      let specs, rest' = rw_local ctx ~is_rec:false h e1 (fun c -> rw_block c rest) in
-      List.map (fun (n, b) -> Defn (CDefn (CIdPat n, [], None, b, None, k))) specs @ rest'
-  | Defn (CDefnRec (CIdPat h, _, _, e1, _, k)) :: rest when has_dict_params e1 -> (
-      let specs, rest' = rw_local ctx ~is_rec:true h e1 (fun c -> rw_block c rest) in
-      match specs with
-      | [ (n, b) ] -> Defn (CDefnRec (CIdPat n, [], None, b, None, k)) :: rest'
-      | _ ->
-          (if specs = [] then [] else
-             [ Defn (CDefnMutRec (List.map (fun (n, b) -> (CIdPat n, [], None, b, None, k)) specs)) ])
-          @ rest')
-  | Defn (CDefn (p, _, t, e1, r, k)) :: rest ->
-      Defn (CDefn (p, [], ann ctx t, rw ctx e1, ann ctx r, k)) :: rw_block (bind_pat ctx p) rest
-  | Defn (CDefnRec (p, _, t, e1, r, k)) :: rest ->
-      let ctx' = bind_pat ctx p in
-      Defn (CDefnRec (p, [], ann ctx t, rw ctx' e1, ann ctx r, k)) :: rw_block ctx' rest
-  | Defn (CDefnMutRec ds) :: rest ->
-      if List.exists (fun (_, _, _, e1, _, _) -> has_dict_params e1) ds then
-        let defs, rest' =
-          rw_local_group ctx
-            (List.map (fun (p, _, _, e1, _, k) -> (p, e1, k)) ds)
-            (fun c -> rw_block c rest)
-        in
-        Defn (CDefnMutRec (List.map (fun (n, b, k) -> (CIdPat n, [], None, b, None, k)) defs)) :: rest'
-      else
-      let ctx' = bind_names ctx (List.concat_map (fun (p, _, _, _, _, _) -> pat_vars p) ds) in
-      Defn
-        (CDefnMutRec
-           (List.map (fun (p, _, t, e1, r, k) -> (p, [], ann ctx t, rw ctx' e1, ann ctx r, k)) ds))
-      :: rw_block ctx' rest
-  | Defn d :: rest -> Defn d :: rw_block ctx rest
 
 (** {1 Emission} *)
 

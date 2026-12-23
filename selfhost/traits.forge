@@ -1,0 +1,416 @@
+// Traits and impls in the core tree: an impl is a record with a function for
+// each method of the trait, and a trait says what these records are like.
+
+import "ast.forge"
+import "core.forge"
+import "source.forge"
+import "simplify.forge"
+
+// A method: its name, its type, its trait, and what it is by default.
+type Method = {method : String, signature : Type_, owner : String, default : Option<Expr>}
+
+type TraitInfo = {
+  parameter : String,
+  takes : Int,            // how many types the parameter takes: 1 for f in f<a>
+  spec : List<Method>     // the methods, those of the required traits included
+}
+
+type State = {
+  traits : Map<String, TraitInfo>,
+  aliases : Map<String, (List<String>, Type_)>,
+  sizes : Map<String, Int>,        // how many types each declared type takes
+  instances : List<Instance>,      // the last first
+  made : List<(Int, CoreDefn)>     // the definitions, the last first
+}
+
+// A program in the core tree, each definition with its line.
+type CoreProgram = {defns : List<(Int, CoreDefn)>, instances : List<Instance>, prelude_size : Int}
+
+let empty_state = {traits: Map.empty, aliases: Map.empty, sizes: Map.empty, instances: [], made: []}
+
+// ---------------------------------------------------------------------------
+// Types
+
+let rec replace_vars subs t =
+  let go = replace_vars subs in
+  case t do
+  | TVar n -> (case find (fn (m, _) -> m == n) subs do | Some (_, u) -> u | None -> t)
+  | TCon (n, ts) -> TCon (n, map go ts)
+  | THead (n, ts) ->
+      let n = case find (fn (m, _) -> m == n) subs do | Some (_, TVar m) -> m | _ -> n in
+      THead (n, map go ts)
+  | TFun (a, b) -> TFun (go a, go b)
+  | TTuple ts -> TTuple (map go ts)
+  | TRecord fs -> TRecord (map (fn (n, t) -> (n, go t)) fs)
+
+// t with the names of types that stand for others replaced
+let rec expand_aliases (aliases : Map<String, (List<String>, Type_)>) t =
+  let go = expand_aliases aliases in
+  case t do
+  | TCon (n, ts) ->
+      let ts = map go ts in
+      (case Map.get n aliases do
+      | Some (params, body) when list_length params == list_length ts -> go (replace_vars (zip params ts) body)
+      | _ -> TCon (n, ts))
+  | TFun (a, b) -> TFun (go a, go b)
+  | TTuple ts -> TTuple (map go ts)
+  | TRecord fs -> TRecord (map (fn (n, t) -> (n, go t)) fs)
+  | THead (n, ts) -> THead (n, map go ts)
+  | TVar _ -> t
+
+let rec has_variables t =
+  case t do
+  | TVar _ | THead _ -> true
+  | TCon (_, ts) | TTuple ts -> any has_variables ts
+  | TFun (a, b) -> has_variables a || has_variables b
+  | TRecord fs -> any (fn (_, t) -> has_variables t) fs
+
+// How many types the variable v is given in each of its uses f<a, b>
+let rec uses_of v t =
+  case t do
+  | THead (n, ts) -> (if n == v then [list_length ts] else []) ++ flat_map (uses_of v) ts
+  | TCon (_, ts) | TTuple ts -> flat_map (uses_of v) ts
+  | TFun (a, b) -> uses_of v a ++ uses_of v b
+  | TRecord fs -> flat_map (fn (_, t) -> uses_of v t) fs
+  | TVar _ -> []
+
+// The part of the name of an instance that comes from its type
+let rec type_slug t =
+  let parts ts = join "__" (map type_slug ts) in
+  let variable n = "_written_" ^ n ^ "_" in
+  case t do
+  | TCon (n, []) -> if is_basic n then to_lower n else n
+  | TCon ("List", [t]) -> "list__" ^ type_slug t
+  | TCon (n, ts) -> n ^ "__" ^ parts ts
+  | TVar n -> variable n
+  | THead (n, ts) -> variable n ^ "__" ^ parts ts
+  | TTuple ts -> "vec__" ^ parts ts
+  | TFun _ -> "fn"
+  | TRecord fs ->
+      let by_name = sort_by (fn (a, _) -> fn (b, _) -> compare a b) fs in
+      "record" ^ join "" (map (fn (n, t) -> "__" ^ n ^ "_" ^ type_slug t) by_name)
+
+let instance_record trait_name head = "__forge_dict_" ^ trait_name ^ "_" ^ type_slug head
+
+// The name of a method inside the record of an instance. A character that
+// names cannot have becomes its code in hexadecimal.
+let inner_method trait_name method =
+  let hex n = str_slice "0123456789abcdef" n 1 in
+  let char c =
+    if is_letter c || is_digit c then char_to_str c
+    else if c == '_' then "__"
+    else let n = char_to_int c in "_" ^ hex (n / 16) ^ hex (n % 16)
+  in
+  "__forge_tc_" ^ trait_name ^ "_" ^ join "" (map char (string_to_list method))
+
+// ---------------------------------------------------------------------------
+// Replacing names in core expressions
+
+let rec replace_names subs e =
+  let go = replace_names subs in
+  let without ps = let names = flat_map bound_names ps in filter (fn (n, _) -> not (contains n names)) subs in
+  let under ps = replace_names (without ps) in
+  case e do
+  | XName n -> (case find (fn (m, _) -> m == n) subs do | Some (_, e) -> e | None -> e)
+  | XApply (a, b) -> XApply (go a, go b)
+  | XOp (op, a, b, w) -> XOp (op, go a, go b, w)
+  | XTuple es -> XTuple (map go es)
+  | XRange (a, b) -> XRange (go a, go b)
+  | XComprehension (e, gs) ->
+      let rec generators ps acc gs =
+        case gs do
+        | [] -> XComprehension (under ps e, reverse acc)
+        | (p, source) :: rest -> generators (p :: ps) ((p, under ps source) :: acc) rest
+      in
+      generators [] [] gs
+  | XRecord fs -> XRecord (map (fn (n, e) -> (n, go e)) fs)
+  | XUpdate (e, fs) -> XUpdate (go e, map (fn (n, e) -> (n, go e)) fs)
+  | XField (e, n) -> XField (go e, n)
+  | XFunction (p, t, e) -> XFunction (p, t, under [p] e)
+  | XIf (a, b, c) -> XIf (go a, go b, go c)
+  | XCase (e, arms, w) -> XCase (go e, map (fn (p, e) -> (p, under [p] e)) arms, w)
+  | XLet (p, t, e, body, result) -> XLet (p, t, go e, under [p] body, result)
+  | XLetRec (bs, body) ->
+      let go = under (map (fn (p, _, _, _, _) -> p) bs) in
+      XLetRec (map (fn (p, t, e, result, n) -> (p, t, go e, result, n)) bs, go body)
+  | _ -> e
+
+// ---------------------------------------------------------------------------
+// trait
+
+let repeated l = list_length (distinct l) != list_length l
+
+let add_trait line (n, params, supers, members) (state : State) =
+  let vals = flat_map (fn m -> case m do | ValM (n, t) -> [(n, t)] | _ -> []) members in
+  let lets = flat_map (fn m -> case m do | LetM (n, e) -> [(n, e)] | _ -> []) members in
+  let names = map (fn (n, _) -> n) vals in
+  let (parameter, written) = case params do | p :: _ -> p | [] -> ("", 0) in
+  let _ =
+    if params == [] then fail "forge: trait needs a type parameter list <a> (MVP)" ()
+    else if repeated (map (fn (p, _) -> p) params) then fail "forge: duplicate type parameter in trait" ()
+    else if Map.has n state.traits then fail ("forge: duplicate trait: " ^ n) ()
+    else if list_length params != 1 then
+      fail "forge: exactly one trait type parameter is supported in this MVP" ()
+    else if any (fn (_, t) -> t != VarT parameter) supers then
+      fail "forge: requires must use the trait type parameter (e.g. requires Functor<f> when the trait is <f>)" ()
+    else ()
+  in
+  let inherit (acc : List<Method>) (super, _) =
+    case Map.get super state.traits do
+    | None -> fail ("forge: trait " ^ n ^ " requires unknown trait '" ^ super ^ "'") acc
+    | Some info ->
+        let add (acc : List<Method>) (m : Method) =
+          if any (fn (k : Method) -> k.method == m.method) acc then acc else m :: acc
+        in
+        reduce_left add acc info.spec
+  in
+  let inherited = reduce_left inherit [] supers in
+  let _ = if repeated names then fail ("forge: duplicate method name in trait " ^ n) () else () in
+  let _ =
+    case find (fn (m, _) -> not (contains m names)) lets do
+    | Some (m, _) -> fail ("forge: trait " ^ n ^ ": default let for '" ^ m ^ "' has no matching val in this trait") ()
+    | None -> ()
+  in
+  let own = map (fn (m, t) -> (m, expand_aliases state.aliases (core_type t))) vals in
+  let counts = flat_map (fn (_, t) -> uses_of parameter t) own in
+  let used = case counts do | k :: _ -> k | [] -> 0 in
+  let _ =
+    case find (fn k -> k != used) counts do
+    | Some k ->
+        fail ("Inconsistent arity for type constructor " ^ parameter ^ " (expected " ^ int_to_str used ^ ", got "
+          ^ int_to_str k ^ ")") ()
+    | None ->
+        if written >= 0 && used > 0 && used != written then
+          fail ("forge: trait " ^ n ^ ": explicit arity for " ^ parameter
+            ^ " does not match use in method signatures (expected " ^ int_to_str written ^ ", inferred "
+            ^ int_to_str used ^ ")") ()
+        else ()
+  in
+  let default_of m = case find (fn (k, _) -> k == m) lets do | Some (_, e) -> Some e | None -> None in
+  let kept = filter (fn (m : Method) -> not (contains m.method names)) inherited in
+  let info = {
+    parameter: parameter, takes: if written >= 0 then written else used,
+    spec: kept ++ map (fn (m, t) -> {method: m, signature: t, owner: n, default: default_of m}) own
+  } in
+  let defn = DTrait (n, parameter, own, map (fn (m, e) -> (m, core e)) lets) in
+  {state with traits = Map.insert n info state.traits, made = (line, defn) :: state.made}
+
+// ---------------------------------------------------------------------------
+// impl
+
+// Whether the type can be the head of an impl of a trait whose parameter takes
+// some types
+let check_head trait_name takes (sizes : Map<String, Int>) head =
+  let bare () = fail ("forge: impl for " ^ trait_name ^ " requires a bare type constructor (type name or [u])") () in
+  if takes == 0 then ()
+  else
+    case head do
+    | TCon ("List", [_]) ->
+        if takes == 1 then ()
+        else fail ("Cannot use [] as " ^ trait_name ^ " (expected arity " ^ int_to_str takes ^ ", got 1)") ()
+    | TCon (n, given) ->
+        if is_basic n then bare ()
+        else
+          (case Map.get n sizes do
+          | Some k when k != list_length given + takes ->
+              if given == [] then
+                fail ("Cannot use " ^ n ^ " as " ^ trait_name ^ " (expected arity " ^ int_to_str takes ^ ", got "
+                  ^ int_to_str k ^ ")") ()
+              else
+                fail ("Cannot use " ^ n ^ "<...> with " ^ int_to_str (list_length given) ^ " argument(s) as "
+                  ^ trait_name ^ ": " ^ n ^ " takes " ^ int_to_str k ^ " type parameter(s), and " ^ trait_name
+                  ^ " needs " ^ int_to_str takes ^ " left out") ()
+          | _ -> ())
+    | _ -> bare ()
+
+// The type of a method for the instance of head: the parameter v replaced
+let rec method_type v takes head t =
+  let go = method_type v takes head in
+  case t do
+  | TVar n -> if n == v && takes == 0 then head else t
+  | THead (n, ts) ->
+      let ts = map go ts in
+      if n != v || takes == 0 then THead (n, ts)
+      else
+        (case (head, ts) do
+        | (TCon ("List", [_]), [_]) -> TCon ("List", ts)
+        | (TCon ("List", [_]), _) ->
+            fail "forge: internal list instance head expects exactly one type argument" t
+        | (TCon (n, given), _) -> TCon (n, given ++ ts)
+        | _ ->
+            fail "forge: invalid instance type for a higher-kind trait (expected a bare type constructor such as Option or [u])" t)
+  | TCon (n, ts) -> TCon (n, map go ts)
+  | TFun (a, b) -> TFun (go a, go b)
+  | TTuple ts -> TTuple (map go ts)
+  | TRecord fs -> TRecord (map (fn (n, t) -> (n, go t)) fs)
+
+// methods: those of the instance, each with its type and value. A method can
+// use the others, so they are defined in an order that allows it, or else
+// together.
+let record_of trait_name (methods : List<(String, Type_, Core)>) =
+  let names = map (fn (m, _, _) -> m) methods in
+  let inner = inner_method trait_name in
+  let made (m, t, e) =
+    // A method that uses its own name means the trait's method.
+    let others = filter (fn k -> k != m) names in
+    let e = replace_names (map (fn k -> (k, XName (inner k))) others) e in
+    let e =
+      case (t, e) do
+      | (TFun (from, _), XFunction (PName x, None, XName y)) when x == y -> XFunction (PName x, Some from, XName y)
+      | _ -> e
+    in
+    (m, t, e)
+  in
+  let methods = map made methods in
+  let record = XRecord (map (fn m -> (m, XName (inner m))) names) in
+  let needs (m, _, e) = filter (fn k -> k != m && uses_free (fn n -> n == inner k) [] e) names in
+  let rec order done left =
+    case find (fn m -> all (fn k -> contains k done) (needs m)) left do
+    | Some (m, t, e) -> 
+        (case order (m :: done) (filter (fn (k, _, _) -> k != m) left) do
+        | Some rest -> Some ((m, t, e) :: rest)
+        | None -> None)
+    | None -> if left == [] then Some [] else None
+  in
+  let bind (m, t, e) rest =
+    // Without the type, a recursive method would be more general than it is.
+    let t = if has_variables t then None else Some t in
+    case e do
+    | XFunction _ -> XLetRec ([(PName (inner m), t, e, None, 0)], rest)
+    | _ -> XLet (PName (inner m), t, e, rest, None)
+  in
+  case order [] methods do
+  | Some l -> reduce_right bind l record
+  | None -> XLetRec (map (fn (m, _, e) -> (PName (inner m), None, e, None, 0)) methods, record)
+
+let add_impl line (n, head, needs, given) (state : State) =
+  case Map.get n state.traits do
+  | None -> fail ("forge: impl for unknown trait '" ^ n ^ "' - declare the trait above this impl") state
+  | Some info -> {
+      let written = core_type head;
+      // The trait of f<a> can be for List or for [a], which are the same.
+      let head =
+        case expand_aliases state.aliases written do
+        | TCon ("List", []) when info.takes == 1 -> list_t (TVar "a")
+        | t -> t;
+      check_head n info.takes state.sizes head;
+      case find (fn (m, _) -> not (Map.has m state.traits)) needs do
+      | Some (m, _) -> fail ("forge: impl requires unknown trait '" ^ m ^ "'") ()
+      | None -> ();
+      let needs = core_constraints needs;
+      let names = map (fn (m, _) -> m) given;
+      if repeated names then fail ("forge: duplicate method in impl of " ^ n) () else ();
+      let check m =
+        case find (fn (k : Method) -> k.method == m) info.spec do
+        | None -> fail ("forge: impl of " ^ n ^ " has unknown method: " ^ m) ()
+        | Some k ->
+            if k.owner == n then ()
+            else
+              fail ("forge: method '" ^ m ^ "' belongs to trait '" ^ k.owner ^ "'; provide it in impl " ^ k.owner
+                ^ " instead") ();
+      for_each check names;
+      let own = filter (fn (k : Method) -> k.owner == n) info.spec;
+      let body (k : Method) =
+        case (find (fn (m, _) -> m == k.method) given, k.default) do
+        | (Some (_, e), _) | (None, Some e) -> Some e
+        | _ -> fail ("forge: impl of " ^ n ^ " is missing method: " ^ k.method) None;
+      let bodies = map (fn (k : Method) -> (k, body k)) own;
+      let types = map (fn (k : Method) -> (k.method, method_type info.parameter info.takes head k.signature)) own;
+      let value (((k : Method), e), (_, t)) = (k.method, t, case e do | Some e -> core e | None -> XUnit);
+      let name = instance_record n head;
+      if any (fn (i : Instance) -> i.record_name == name) state.instances then
+        fail ("forge: duplicate impl of " ^ n ^ " for " ^ shown_type head) ()
+      else ();
+      let record = record_of n (map value (zip bodies types));
+      let instance = {trait_name: n, head: head, record_name: name, needs: needs};
+      let defn = DLet (PName name, needs, Some (TRecord types), record, None, 0);
+      {state with instances = instance :: state.instances, made = (line, defn) :: state.made}
+    }
+
+// ---------------------------------------------------------------------------
+// Programs
+
+// Two types with one name, or two constructors in one type, are an error. A
+// program can replace a type of the prelude. declared: the types so far.
+let check_types declared d =
+  let sum (n, _, cs) =
+    let names = map (fn (c, _) -> c) cs in
+    let rec twice seen l = case l do | [] -> None | c :: rest -> if contains c seen then Some c else twice (c :: seen) rest in
+    (n, case twice [] names do | Some c -> Some ("constructor " ^ c ^ " appears twice in type " ^ n) | None -> None)
+  in
+  let types =
+    case d do
+    | AliasD (n, _, _) -> [(n, None)]
+    | SumD s -> [sum s]
+    | SumRecD ss -> map sum ss
+    | _ -> []
+  in
+  let add declared (n, wrong) = {
+    if contains n declared then fail ("type " ^ n ^ " is already defined") () else ();
+    case wrong do | Some message -> fail message () | None -> ();
+    n :: declared
+  } in
+  reduce_left add declared types
+
+let add_definition line d (state : State) =
+  let size (sizes : Map<String, Int>) (n, ps) = Map.insert n (list_length ps) sizes in
+  let sizes =
+    case d do
+    | AliasD (n, ps, _) | SumD (n, ps, _) -> size state.sizes (n, ps)
+    | SumRecD ss -> reduce_left (fn s -> fn (n, ps, _) -> size s (n, ps)) state.sizes ss
+    | _ -> state.sizes
+  in
+  let made = core_definition d in
+  let aliases = case made do | DAlias (n, ps, t) -> Map.insert n (ps, t) state.aliases | _ -> state.aliases in
+  {state with sizes = sizes, aliases = aliases, made = (line, made) :: state.made}
+
+let defined_name d =
+  case d do
+  | LetD (NameP n, _, _, _, _, _) | LetRecD ((NameP n, _, _, _, _, _) :: _) -> n
+  | _ -> ""
+
+// The program after the prelude, both as they were read
+let core_program prelude user : CoreProgram = {
+  annotation_count := 0;
+  let (prelude, user) = expand_modules prelude user;
+  let step ((state : State), declared) (line, d) = {
+    enter line;
+    current_name := defined_name d;
+    case d do
+    | TraitD t -> (add_trait line t state, declared)
+    | ImplD i -> (add_impl line i state, declared)
+    // Lists are part of the language; the prelude only shows their type.
+    | SumRecD [("List", _, cs)] when any (fn (c, _) -> c == "[]") cs && any (fn (c, _) -> c == "(::)") cs ->
+        (state, declared)
+    | _ ->
+        let declared = if line < file_size then declared else check_types declared d in
+        (add_definition line d state, declared)
+  };
+  let (first, _) = reduce_left step (empty_state, []) prelude;
+  let (all_of_it, _) = reduce_left step (first, []) user;
+  current_line := 0;
+  {defns: reverse all_of_it.made, instances: all_of_it.instances, prelude_size: list_length first.made}
+}
+
+// The prelude: its text, and its definitions
+let load_prelude file = {
+  start_program ();
+  let text = with_default "" (read_file file);
+  (text, read_source prelude_name text)
+}
+
+// A program from its file. The prelude goes before it, unless it is the
+// prelude itself.
+let load_program (prelude_text, prelude_defns) file : CoreProgram = {
+  start_program ();
+  files := [prelude_name];
+  let nothing = {defns: [], instances: [], prelude_size: 0};
+  case read_file file do
+  | None -> { problem := Some ("cannot read " ^ file); nothing }
+  | Some text ->
+      let defns = read_source file text in
+      if !problem != None then nothing
+      else
+        let defns = resolve_imports file defns in
+        if !problem != None then nothing else core_program (if text == prelude_text then [] else prelude_defns) defns
+}

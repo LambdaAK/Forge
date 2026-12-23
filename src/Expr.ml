@@ -28,7 +28,7 @@ and factor_type =
   | CharType
   | UnitType
   | FloatType
-  | TypeVarWritten of string (* a, b, … in type position *)
+  | TypeVarWritten of string (* a, b, … in type position; "_" for one not written *)
   | TypeName of string (* t, u, etc. *)
   | ParenFactorType of compound_type
   | VectorType of compound_type list

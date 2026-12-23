@@ -1,0 +1,211 @@
+// Warnings for a case that does not match every value, or has an arm that can
+// never match, by Maranget's method ("Warnings for pattern matching", 2007).
+//
+// A row of patterns is useful after others if it matches something they do
+// not. An arm must be useful after those before it, and _ after all of them
+// must not be.
+
+import "core.forge"
+import "source.forge"
+import "traits.forge"
+import "types.forge"
+import "infer.forge"
+
+type rec Shape =
+  | Anything
+  | Made of (String, List<Shape>)   // a constructor and its arguments
+  | Constant of String              // of a type with too many values to list
+
+let unknown = MBound 0
+let unknowns l = map (fn _ -> unknown) l
+let anything l = map (fn _ -> Anything) l
+
+let sorted_fields fs = sort_by (fn (a, _) -> fn (b, _) -> compare a b) fs
+
+let record_name fs = "{" ^ join "," (map (fn (n, _) -> n) fs) ^ "}"
+
+// What a constructor holds in a value of the type t
+let payload_type (env : Env) c t =
+  case Map.get c env.values do
+  | None -> unknown
+  | Some e ->
+      case (e.scheme.body, known t) do
+      | (MFun (from, _), MCon (_, given)) ->
+          map_type (fn u -> case u do | MBound n when n < list_length given -> list_nth given n | _ -> u) from
+      | _ -> unknown
+
+// The constructors of the type t with the types of their arguments, if it has
+// a number of them that is known.
+let constructors_of (env : Env) t =
+  case known t do
+  | MCon ("Bool", _) -> Some [("true", []), ("false", [])]
+  | MCon ("Unit", _) -> Some [("()", [])]
+  | MCon ("List", [a]) -> Some [("[]", []), ("::", [a, t])]
+  | MTuple ts -> Some [("(,)", ts)]
+  | MRecord (fs, _) -> let fs = sorted_fields fs in Some [(record_name fs, map (fn (_, t) -> t) fs)]
+  | MCon (n, _) ->
+      (case Map.get n env.types do
+      | Some (_, Constructors cs) ->
+          Some (map (fn (c, p) -> (c, case p do | None -> [] | Some _ -> [payload_type env c t])) cs)
+      | _ -> None)
+  | _ -> None
+
+let argument_types env t c args =
+  let found = case constructors_of env t do | Some cs -> find (fn (d, _) -> d == c) cs | None -> None in
+  case found do
+  | Some (_, ts) when list_length ts == list_length args -> ts
+  | _ -> unknowns args
+
+let rec shape_of env t p =
+  let made c ps = Made (c, zip_with (shape_of env) (argument_types env t c ps) ps) in
+  case p do
+  | PName _ -> Anything
+  | PUnit -> Made ("()", [])
+  | PBool b -> Made (show b, [])
+  | PNil -> Made ("[]", [])
+  | PCons (p, q) -> made "::" [p, q]
+  | PTuple ps -> made "(,)" ps
+  | PAt (_, p) -> shape_of env t p
+  | PVariant (c, None) -> Made (c, [])
+  | PVariant (c, Some p) -> Made (c, [shape_of env (payload_type env c t) p])
+  | PInt n -> Constant (int_to_str n)
+  | PString s -> Constant ("\"" ^ escaped '"' s ^ "\"")
+  | PChar c -> Constant ("'" ^ escaped '\'' (char_to_str c) ^ "'")
+  | PRecord fs ->
+      let of_field (n, t) = case find (fn (m, _) -> m == n) fs do | Some (_, p) -> shape_of env t p | None -> Anything in
+      (case known t do
+      | MRecord (known_ones, _) -> let l = sorted_fields known_ones in Made (record_name l, map of_field l)
+      | _ -> let l = sorted_fields fs in Made (record_name l, map (fn (n, _) -> of_field (n, unknown)) l))
+
+// The text s as it is between the quotes
+and escaped quote s =
+  let digits n = int_to_str (n / 100) ^ int_to_str (n / 10 % 10) ^ int_to_str (n % 10) in
+  let one c =
+    let n = char_to_int c in
+    if c == '\\' then "\\\\"
+    else if c == quote then "\\" ^ char_to_str c
+    else if n == 10 then "\\n"
+    else if n == 9 then "\\t"
+    else if n == 13 then "\\r"
+    else if n == 8 then "\\b"
+    else if n < 32 || n > 126 then "\\" ^ digits n
+    else char_to_str c
+  in
+  join "" (map one (string_to_list s))
+
+let rec shape_text p =
+  let inner p =
+    case p do
+    | Made (c, _ :: _) when c != "(,)" && not (starts_with "{" c) -> "(" ^ shape_text p ^ ")"
+    | _ -> shape_text p
+  in
+  case p do
+  | Anything -> "_"
+  | Constant s -> s
+  | Made ("::", [a, b]) -> inner a ^ " :: " ^ shape_text b
+  | Made ("(,)", ps) -> "(" ^ join ", " (map shape_text ps) ^ ")"
+  | Made (c, ps) ->
+      if starts_with "{" c then
+        let names = split "," (str_slice c 1 (str_length c - 2)) in
+        let shown = filter (fn (_, p) -> p != Anything) (zip names ps) in
+        if shown == [] then "{ ... }"
+        else "{ " ^ join ", " (map (fn (n, p) -> n ^ ": " ^ shape_text p) shown) ^ " }"
+      else join " " (c :: map inner ps)
+
+// ---------------------------------------------------------------------------
+// The method. rows: the patterns before, each a list with one for each column.
+
+// The rows that match a value made by c, with its arguments as columns
+let rows_of c args rows =
+  let row r =
+    case r do
+    | Made (d, ps) :: rest when c == d -> [ps ++ rest]
+    | Anything :: rest -> [anything args ++ rest]
+    | _ -> []
+  in
+  flat_map row rows
+
+let rows_of_constant s rows =
+  flat_map (fn r -> case r do | Constant u :: rest when s == u -> [rest] | Anything :: rest -> [rest] | _ -> []) rows
+
+let other_rows rows = flat_map (fn r -> case r do | Anything :: rest -> [rest] | _ -> []) rows
+
+let made_in rows = flat_map (fn r -> case r do | Made (c, ps) :: _ -> [(c, ps)] | _ -> []) rows
+
+// The type t of the first column, or what its patterns say of it
+let column_type (env : Env) t rows =
+  case (known t, made_in rows) do
+  | (MVar _, (c, ps) :: _) | (MApp _, (c, ps) :: _) | (MBound _, (c, ps) :: _) ->
+      if c == "true" || c == "false" then bool_m
+      else if c == "()" then unit_m
+      else if c == "[]" || c == "::" then list_m unknown
+      else if c == "(,)" then MTuple (unknowns ps)
+      else
+        (case Map.get c env.values do
+        | Some e -> (case e.scheme.body do | MFun (_, t) -> t | t -> t)
+        | None -> t)
+  | (t, _) -> t
+
+let complete rows cs = let used = map (fn (c, _) -> c) (made_in rows) in all (fn (c, _) -> contains c used) cs
+
+let rec useful env rows row types =
+  case (row, types) do
+  | (p :: rest, t :: ts) ->
+      let t = column_type env t (row :: rows) in
+      (case p do
+      | Made (c, ps) -> useful env (rows_of c ps rows) (ps ++ rest) (argument_types env t c ps ++ ts)
+      | Constant s -> useful env (rows_of_constant s rows) rest ts
+      | Anything ->
+          case constructors_of env t do
+          | Some cs when made_in rows != [] && complete rows cs ->
+              any (fn (c, us) -> useful env (rows_of c us rows) (anything us ++ rest) (us ++ ts)) cs
+          | _ -> useful env (other_rows rows) rest ts)
+  | _ -> rows == []
+
+// Patterns, one for each type, for values that no row matches
+let rec unmatched env rows types =
+  case types do
+  | [] -> if rows == [] then Some [] else None
+  | t :: ts ->
+      let t = column_type env t rows in
+      let cs = constructors_of env t in
+      let used = map (fn (c, _) -> c) (made_in rows) in
+      case cs do
+      | Some cs when used != [] && complete rows cs ->
+          let rec first cs =
+            case cs do
+            | [] -> None
+            | (c, us) :: others ->
+                (case unmatched env (rows_of c us rows) (us ++ ts) do
+                | Some ps -> let n = list_length us in Some (Made (c, take n ps) :: drop n ps)
+                | None -> first others)
+          in
+          first cs
+      | _ ->
+          case unmatched env (other_rows rows) ts do
+          | None -> None
+          | Some ps ->
+              let missing =
+                case cs do
+                | Some cs when used != [] -> find (fn (c, _) -> not (contains c used)) cs
+                | _ -> None
+              in
+              Some ((case missing do | Some (c, us) -> Made (c, anything us) | None -> Anything) :: ps)
+
+// The warnings for one case
+let case_warnings env (_, t, arms) = {
+  let rec each before arms =
+    case arms do
+    | [] ->
+        (case unmatched env (reverse before) [t] do
+        | Some [p] -> ["this case is not exhaustive: `" ^ shape_text p ^ "` is not matched"]
+        | _ -> [])
+    | (p, e) :: rest ->
+        let row = [shape_of env t p] in
+        // An arm with a guard may not take what its pattern matches.
+        let guarded = case e do | XIf (_, _, XName "__next_arm") -> true | _ -> false in
+        let others = each (if guarded then before else row :: before) rest in
+        if useful env (reverse before) row [t] then others
+        else ("redundant case arm: `" ^ shape_text (list_head row) ^ "` can never match") :: others;
+  each [] arms
+}

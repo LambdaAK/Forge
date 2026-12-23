@@ -1,0 +1,238 @@
+// Types while they are being inferred. A variable is a place that gets its
+// type when it is known.
+
+import "core.forge"
+import "source.forge"
+
+type rec Mono =
+  | MCon of (String, List<Mono>)       // Int, List<a>, Map<k, v>
+  | MFun of (Mono, Mono)
+  | MTuple of List<Mono>
+  | MRecord of (List<(String, Mono)>, Option<Mono>)  // the fields, and what stands for any others
+  | MApp of (Mono, List<Mono>)         // f<a>, where f is a variable
+  | MVar of Ref<Variable>
+  | MBound of Int                      // a variable of a scheme
+
+// A variable that is not known yet has a number and a level: how many lets it
+// is inside of. A let makes a scheme of the variables deeper than itself.
+and Variable =
+  | Unknown of (Int, Int)
+  | Known of Mono
+
+// For all types in place of the MBound, those that needs allows
+type Scheme = {size : Int, needs : List<(String, Mono)>, body : Mono}
+
+let (variable_count : Ref<Int>) = ref 0
+let (level : Ref<Int>) = ref 0
+
+let fresh () = {
+  variable_count := !variable_count + 1;
+  MVar (ref (Unknown (!variable_count, !level)))
+}
+
+let int_m = MCon ("Int", [])
+let bool_m = MCon ("Bool", [])
+let string_m = MCon ("String", [])
+let unit_m = MCon ("Unit", [])
+let list_m t = MCon ("List", [t])
+
+// t with what is known of its outermost part
+let rec known t =
+  case t do
+  | MVar v -> (case !v do | Known t -> known t | Unknown _ -> t)
+  | MApp (f, ts) -> (case known f do | MCon (n, first) -> MCon (n, first ++ ts) | f -> MApp (f, ts))
+  | MRecord (fields, Some row) ->
+      (case known row do
+      | MRecord (more, row) -> known (MRecord (fields ++ more, row))
+      | row -> MRecord (fields, Some row))
+  | _ -> t
+
+// The variables of t that are not known, as (number, level, variable)
+let rec variables_of t =
+  case known t do
+  | MVar v -> (case !v do | Unknown (n, l) -> [(n, l, v)] | Known _ -> [])
+  | MCon (_, ts) | MTuple ts -> flat_map variables_of ts
+  | MFun (a, b) -> variables_of a ++ variables_of b
+  | MApp (f, ts) -> variables_of f ++ flat_map variables_of ts
+  | MRecord (fields, row) ->
+      flat_map (fn (_, t) -> variables_of t) fields ++ (case row do | Some r -> variables_of r | None -> [])
+  | MBound _ -> []
+
+// ---------------------------------------------------------------------------
+// Types as text
+
+let letter n = char_to_str (int_to_char (97 + n % 26)) ^ (if n < 26 then "" else int_to_str (n / 26))
+
+// The types with their variables as a, b, ... in the order they appear
+let written_types ts = {
+  let names = ref [];
+  let name n =
+    case find (fn (m, _) -> m == n) !names do
+    | Some (_, name) -> name
+    | None -> { let name = letter (list_length !names); names := (n, name) :: !names; name };
+  let rec write t =
+    case known t do
+    | MCon (n, ts) -> TCon (n, map write ts)
+    | MFun (a, b) -> let a = write a in TFun (a, write b)
+    | MTuple ts -> TTuple (map write ts)
+    | MRecord (fields, _) -> TRecord (map (fn (n, t) -> (n, write t)) fields)
+    | MApp (f, ts) -> (case write f do | TVar n | TCon (n, _) -> THead (n, map write ts) | t -> t)
+    | MVar v -> (case !v do | Unknown (n, _) -> TVar (name n) | Known t -> write t)
+    | MBound n -> TVar (name (0 - n - 1));
+  map write ts
+}
+
+let shown t = shown_type (list_head (written_types [t]))
+
+// ---------------------------------------------------------------------------
+// Making two types equal
+
+let mismatch a b =
+  case written_types [a, b] do
+  | [a, b] -> fail ("cannot match " ^ shown_type a ^ " with " ^ shown_type b) ()
+  | _ -> ()
+
+// Bring the unknown variables of t up to the level, and look for the variable
+// numbered n: a type cannot be a part of itself.
+let rec lift n to t =
+  case known t do
+  | MVar v ->
+      (case !v do
+      | Unknown (m, l) -> { (if l > to then v := Unknown (m, to) else ()); m == n }
+      | Known _ -> false)
+  | MCon (_, ts) | MTuple ts -> lift_all n to ts
+  | MFun (a, b) -> lift_all n to [a, b]
+  | MApp (f, ts) -> lift_all n to (f :: ts)
+  | MRecord (fields, row) ->
+      lift_all n to (map (fn (_, t) -> t) fields ++ (case row do | Some r -> [r] | None -> []))
+  | MBound _ -> false
+
+// All of them, even when the first already has n
+and lift_all n to ts = reduce_left (fn found -> fn t -> lift n to t || found) false ts
+
+let field name (fields : List<(String, Mono)>) =
+  case find (fn (n, _) -> n == name) fields do | Some (_, t) -> Some t | None -> None
+
+
+
+let rec unify a b =
+  let clash () = mismatch a b in
+  let rec each xs ys =
+    case (xs, ys) do
+    | (x :: xs, y :: ys) -> { unify x y; each xs ys }
+    | _ -> ()
+  in
+  let same_length xs ys = list_length xs == list_length ys in
+  let a = known a in
+  let b = known b in
+  let bind v t =
+    case !v do
+    | Unknown (n, l) -> if lift n l t then clash () else v := Known t
+    | Known _ -> ()
+  in
+  case (a, b) do
+  | (MVar v, MVar w) ->
+      (case (!v, !w) do
+      | (Unknown (n, _), Unknown (m, _)) when n == m -> ()
+      | _ -> bind v b)
+  | (MVar v, _) -> bind v b
+  | (_, MVar w) -> bind w a
+  | (MCon (n, xs), MCon (m, ys)) -> if n == m && same_length xs ys then each xs ys else clash ()
+  | (MFun (a, b), MFun (c, d)) -> { unify a c; unify b d }
+  | (MTuple xs, MTuple ys) -> if same_length xs ys then each xs ys else clash ()
+  | (MApp (f, xs), MApp (g, ys)) -> if same_length xs ys then { unify f g; each xs ys } else clash ()
+  | (MApp (f, xs), MCon (n, ys)) | (MCon (n, ys), MApp (f, xs)) ->
+      // f<a> is Result<e, a> when f is Result<e>
+      let given = list_length ys - list_length xs in
+      if given < 0 then clash () else { unify f (MCon (n, take given ys)); each xs (drop given ys) }
+  | (MRecord (fs, row), MRecord (gs, other)) -> {
+      for_each (fn (n, t) -> case field n gs do | Some u -> unify t u | None -> ()) fs;
+      let missing_in l = filter (fn (n, _) -> field n l == None);
+      let more = missing_in gs fs;
+      let others = missing_in fs gs;
+      let same =
+        case (row, other) do
+        | (Some (MVar v), Some (MVar w)) -> !v == !w
+        | (None, None) -> true
+        | _ -> false;
+      if same then (if more == [] && others == [] then () else clash ())
+      else
+        case (row, other) do
+        | (Some r, Some s) -> {
+            let rest = Some (fresh ());
+            unify r (MRecord (others, rest));
+            unify s (MRecord (more, rest))
+          }
+        | (Some r, None) -> if more == [] then unify r (MRecord (others, None)) else clash ()
+        | (None, Some s) -> if others == [] then unify s (MRecord (more, None)) else clash ()
+        | (None, None) -> clash ()
+    }
+  | _ -> clash ()
+
+let rec equal_types a b =
+  case (known a, known b) do
+  | (MVar v, MVar w) -> (case (!v, !w) do | (Unknown (n, _), Unknown (m, _)) -> n == m | _ -> false)
+  | (MCon (n, xs), MCon (m, ys)) -> n == m && all_equal xs ys
+  | (MFun (a, b), MFun (c, d)) -> all_equal [a, b] [c, d]
+  | (MTuple xs, MTuple ys) -> all_equal xs ys
+  | (MApp (f, xs), MApp (g, ys)) -> all_equal (f :: xs) (g :: ys)
+  | (MRecord (fs, _), MRecord (gs, _)) ->
+      list_length fs == list_length gs
+        && all (fn (n, t) -> case field n gs do | Some u -> equal_types t u | None -> false) fs
+  | (MBound n, MBound m) -> n == m
+  | _ -> false
+
+and all_equal xs ys =
+  list_length xs == list_length ys && all (fn (x, y) -> equal_types x y) (zip xs ys)
+
+// ---------------------------------------------------------------------------
+// Schemes
+
+let one_type t = {size: 0, needs: [], body: t}
+
+let rec map_type f t =
+  let go = map_type f in
+  case known t do
+  | MCon (n, ts) -> MCon (n, map go ts)
+  | MFun (a, b) -> let a = go a in MFun (a, go b)
+  | MTuple ts -> MTuple (map go ts)
+  | MApp (g, ts) -> let g = go g in MApp (g, map go ts)
+  | MRecord (fields, row) ->
+      let fields = map (fn (n, t) -> (n, go t)) fields in
+      MRecord (fields, case row do | Some r -> Some (go r) | None -> None)
+  | t -> f t
+
+// The type and the needs of one use of the scheme
+let instantiate (s : Scheme) =
+  if s.size == 0 then (s.body, s.needs)
+  else
+    let fresh_ones = map (fn _ -> fresh ()) [1 ... s.size] in
+    let at_use = map_type (fn t -> case t do | MBound n -> list_nth fresh_ones n | _ -> t) in
+    (at_use s.body, map (fn (c, t) -> (c, at_use t)) s.needs)
+
+// The scheme of t: its variables deeper than the level are its own. Of the
+// needs, those on such a variable go with it.
+let generalize (needs : List<(String, Mono)>) t : Scheme = {
+  let own vs = filter (fn (_, l, _) -> l > !level) vs;
+  let numbers vs = map (fn (n, _, _) -> n) vs;
+  let of_type = numbers (variables_of t);
+  let belongs (_, u) =
+    let vs = variables_of u in
+    any (fn n -> contains n of_type) (numbers vs) && own vs != [];
+  let add acc (c, u) = if any (fn (d, v) -> c == d && equal_types u v) acc then acc else (c, u) :: acc;
+  let needs = reverse (reduce_left add [] (filter belongs needs));
+  let bound = ref [];
+  let bind u =
+    case u do
+    | MVar v ->
+        (case !v do
+        | Unknown (n, l) when l > !level ->
+            (case find (fn (m, _) -> m == n) !bound do
+            | Some (_, i) -> MBound i
+            | None -> { let i = list_length !bound; bound := (n, i) :: !bound; MBound i })
+        | _ -> u)
+    | _ -> u;
+  let body = map_type bind t;
+  let needs = map (fn (c, u) -> (c, map_type bind u)) needs;
+  {size: list_length !bound, needs: needs, body: body}
+}

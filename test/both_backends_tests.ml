@@ -533,7 +533,7 @@ U (X 1)
 |});
     case "only Show" "type T = | X deriving Eq" (Rejected "main.forge:1: only `Show` can be derived");
     case "a function inside" "type T = | X of (Int -> Int)\n  deriving Show"
-      (Rejected "main.forge:2: type error in an impl of Show: No instance `Show` for type (Int -> Int)");
+      (Rejected "main.forge:2: type error in an impl of Show: No instance `Show` for type Int -> Int");
     case "an alias" "type T = Int deriving Show"
       (Rejected "main.forge:1: `deriving Show` is for types with constructors and for records");
     case "the word is not reserved"
@@ -838,7 +838,7 @@ let () = println (map (fn r -> !r) [])
 {|let r = ref []
 let () = { r := [1]; println (map (fn s -> s ^ "a") !r) }
 |}
-      (Rejected {|main.forge:1: type error in `r`: the type Ref<[a]> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+      (Rejected {|main.forge:1: type error in `r`: the type Ref<List<a>> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
     case "one type: in a function"
 {|let () = { let r = ref []; r := [1]; println (map (fn s -> s ^ "a") !r) }
 |}
@@ -848,7 +848,7 @@ let () = { r := [1]; println (map (fn s -> s ^ "a") !r) }
 let r = mk ()
 let () = r := [1]
 |}
-      (Rejected {|main.forge:2: type error in `r`: the type Ref<[a]> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+      (Rejected {|main.forge:2: type error in `r`: the type Ref<List<a>> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
     case "one type: hidden in closures"
 {|let cell u = { let r = ref None; (fn x -> r := Some x, fn v -> !r) }
 let () = { let (set, get) = cell (); set 1; println (case get () do | Some s -> s ^ "x" | None -> "") }
@@ -871,7 +871,7 @@ let () = r := "a"
 {|let make_any = (fn f -> f) ref
 let a = make_any []
 |}
-      (Rejected {|main.forge:1: type error in `make_any`: the type (a -> Ref<a>) is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
+      (Rejected {|main.forge:1: type error in `make_any`: the type a -> Ref<a> is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter|});
     case "one type: made by a function from a list"
 {|let () = { let mk = { let h = [ref]; list_head h }; let r = mk []; r := [1]; println (!r == ["a"]) }
 |}
@@ -939,6 +939,64 @@ let missing_semicolons =
       (Rejected "main.forge:1: type error in `f`: cannot match String with Int");
   ]
 
+let names =
+  [
+    case "operators of a module"
+      (lines
+         [ "mod M where"; "  let (+++) a b = a + b"; "  let (<+>) a b = a * b"; "  let (***) a b = a - b";
+           "  let x = 1 +++ 5 *** 3 <+> 2"; "end"; "use M"; "let f (+++) = 1 +++ 2";
+           "let () = println (show (M.x, 1 +++ 2, f (fn x -> fn y -> x * 10)))" ])
+      (Prints "(6, 3, 10)\n");
+    case "a local name in a method"
+      (lines
+         [ "trait T<a> where"; "  val one : a -> [Int]"; "  val two : a -> Int"; "  val three : a -> Int"; "end";
+           "impl T for Int where"; "  one x = [two + 1 | two <- [x, 10], two > 5]"; "  two x = x";
+           "  three x = { let two = 3; two + x }"; "end"; "let () = println (show (one 5, three 5))" ])
+      (Prints "([11], 8)\n");
+  ]
+
+(* What the checker once let through, or refused, wrongly. *)
+let types =
+  let show e = "let () = println (show " ^ e ^ ")" in
+  let ok name program out = case name (lines program) (Prints (out ^ "\n")) in
+  let bad name program error = case name (lines program) (Rejected ("main.forge:" ^ error)) in
+  let box = [ "trait Box<f> where"; "  val open_it : f<Int> -> Int"; "end" ] in
+  [
+    ok "a constraint is for its own variable" [ "let f [Show a] (x : a) = show x ^ show 1"; "let () = println (f \"s\")" ] "s1";
+    bad "a constraint names a trait" [ "let f [Nope a] (x : a) = x" ] "1: type error in `f`: unknown trait: Nope";
+    ok "the result type of a local function" [ "let g () = let f x : Int -> Int = fn y -> x + y in f 1 2"; show "(g ())" ] "3";
+    ok "a generator with the name of its list" [ "let f x = [x | x <- x]"; show "(f [1, 2])" ] "[1, 2]";
+    bad "a generator does not see its own names" [ "let f () = [y | y <- [y]]" ] "1: type error in `f`: Unbound variable: y";
+    bad "the type of a generator's pattern" [ "let l = [x | (x : String) <- [1, 2]]" ] "1: type error in `l`: cannot match Int with String";
+    ok "a polymorphic group" [ "let rec f x = x and g y = f y"; show "(f 1, f \"a\")" ] "(1, a)";
+    bad "a result type in a group" [ "let rec f x : String = g x and g y = y + 1" ] "1: type error in `f`: cannot match Int with String";
+    ok "a recursive definition of a pattern" [ "let rec Some x = Some 3"; show "x" ] "3";
+    bad "the type of a name in such a pattern" [ "let rec Some x = Some \"s\""; "let y = x + 1" ] "2: type error in `y`: cannot match String with Int";
+    bad "an instance for a part" [ show "(Some (fn x -> x + 1))" ] "1: type error: No instance `Show` for type Option<Int -> Int>";
+    bad "an unknown type in a constructor" [ "type T = | A of Strng" ] "1: type error: Unknown type: Strng";
+    bad "an unknown type in an alias" [ "type T = Nope" ] "1: type error: Unknown type: Nope";
+    bad "an unknown type in a trait" [ "trait C<a> where"; "  val m : a -> Strng"; "end" ] "1: type error: Unknown type: Strng";
+    bad "an unknown type in requires"
+      [ "type P<a> = | P of a"; "trait C<a> where"; "  val m : a -> Int"; "end"; "impl C for P<a> requires C<Nope> where"; "  m x = 1"; "end" ]
+      "5: type error in an impl of C: Unknown type: Nope";
+    bad "a variable that is no parameter" [ "type T = | A of a" ] "1: type error: `a` is not a parameter of the type T";
+    bad "a parameter twice" [ "type T<a, a> = | A of a" ] "1: type error: the parameter `a` appears twice in the type T";
+    bad "a type without its arguments" [ "type P<a> = | P of a"; "let f (x : P) = 1" ] "2: type error in `f`: Type P expects 1 arguments, got 0";
+    bad "an impl's pattern of another type"
+      (box @ [ "impl Box for Option where"; "  open_it o = case o do | [] -> 0 | x :: _ -> x"; "end" ])
+      "4: type error in an impl of Box: cannot match List<a> with Option<Int>";
+    bad "an impl for a type that takes nothing" (box @ [ "impl Box for Int where"; "  open_it o = 3"; "end" ])
+      "4: impl for Box requires a bare type constructor (type name or [u])";
+    ok "an impl for List" (box @ [ "impl Box for List where"; "  open_it l = list_length l"; "end"; show "(open_it [1, 2])" ]) "2";
+    ok "a written polymorphic type" [ "let (f : a -> a) = fn x -> x"; show "(f 1, f true)" ] "(1, true)";
+    bad "a written variable of a parameter is one type" [ "let f (x : a) = let g (y : a) = y in g 1"; "let z = f \"s\"" ]
+      "2: type error in `z`: cannot match Int with String";
+    bad "one container is not another"
+      [ "let f gen = let p = fmap (fn x -> x) (gen 1) in"; "  (case p do | Some n -> n | None -> 0) + (case p do | n :: _ -> n | [] -> 0)" ]
+      "1: type error in `f`: cannot match List<a> with Option<Int>";
+    bad "a type in a block" [ "let f x = { type T = | A; 1 }" ] "1: a type cannot be declared inside a block";
+  ]
+
 (* The parser once took twice as long, or more, with each level. *)
 let nesting =
   let repeat n f = String.concat "" (List.init n f) in
@@ -968,6 +1026,8 @@ let () =
            "groups" >::: groups;
            "patterns" >::: patterns;
            "nesting" >::: nesting;
+           "names" >::: names;
+           "types" >::: types;
            "deriving" >::: deriving;
            "library" >::: library;
            "references" >::: references;
