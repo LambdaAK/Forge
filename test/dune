@@ -173,6 +173,7 @@
   (source_tree ../projects)
   (source_tree ../prelude)
   (source_tree ../documentation/examples)
+  (source_tree ../runtime)
   ../bin/interpreter.exe
   ../bin/forge.exe)
  (action
