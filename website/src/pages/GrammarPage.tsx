@@ -47,21 +47,23 @@ function     ::= "fn" arg_pat "->" expr
 bind         ::= "let" pat arg_pat* [":" type] "=" expr "in" expr
 bind_rec     ::= "let" "rec" rec_binding ("and" rec_binding)* "in" expr
 switch       ::= "case" expr "do" branch+
-branch       ::= "|" pat "->" expr
+branch       ::= "|" or_pat ["when" expr] "->" expr
 if_then_else ::= "if" expr "then" expr "else" expr`;
 
-const patGrammar = `pat          ::= sub_pat
+const patGrammar = `or_pat       ::= pat ("|" pat)*
+
+pat          ::= sub_pat
                | sub_pat "::" pat
 
 sub_pat      ::= id | "_" | literal
                | "()"
-               | "[]"
-               | "(" pat ("," pat)+ ")"
+               | "[" [or_pat ("," or_pat)*] "]"
+               | "(" or_pat ("," or_pat)* ")"
                | "{" record_pat_fields "}"
                | constructor [sub_pat]
 
 record_pat_fields ::= record_pat_field ("," record_pat_field)*
-record_pat_field  ::= id | id ":" pat`;
+record_pat_field  ::= id | id ":" or_pat`;
 
 const typeGrammar = `type         ::= type_atom
                | type_atom "->" type
@@ -76,7 +78,8 @@ type_atom     ::= "int" | "float" | "bool" | "string" | "char" | "unit"
 
 type_defn     ::= "type" id type_params? "=" type
                | "type" id type_params? "=" constructor+
-               | "type" "rec" sum_type ("and" sum_type)*`;
+               | "type" "rec" sum_type ("and" sum_type)*
+                 (each may end with "deriving" "Show")`;
 
 const macroGrammar = `macro_defn   ::= "macro_rules" "!" id "where" macro_arm+ "end"
 macro_arm    ::= matcher "=>" transcriber [";" | ","]

@@ -138,6 +138,7 @@
   ../bin/interpreter.exe
   ../bin/compile_forge.exe
   ../bin/repl.exe
+  ../bin/forge.exe
   ../bin/forge_hover.exe
   ../bin/dump_min_ir.exe
   (source_tree ../prelude)

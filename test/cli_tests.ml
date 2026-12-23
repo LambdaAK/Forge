@@ -23,7 +23,6 @@ let clean_error ?(mentions = []) name prog args =
 let interpreter_tests =
   [
     expect_usage "interpreter: no arguments" "interpreter" [];
-    expect_usage "interpreter: too many arguments" "interpreter" [ "a.forge"; "b.forge" ];
     clean_error ~mentions:[ "no_such_file.forge" ] "interpreter: missing file" "interpreter"
       [ "/nonexistent/no_such_file.forge" ];
     clean_error "interpreter: directory instead of file" "interpreter" [ "/tmp" ];
@@ -193,19 +192,17 @@ let compiler_tests =
       write_file src "let () = println \"default\"";
       let r =
         run_process ~timeout:120.0 ~cwd:dir
-          ~env:(Array.append [| "FORGE_ROOT=" ^ repo () |] (Unix.environment ()))
           (exe "compile_forge") [ src ]
       in
       (match r.status with Exited 0 -> () | _ -> assert_failure ("compile failed: " ^ describe r));
       assert_bool "a.out exists" (Sys.file_exists (Filename.concat dir "a.out")) );
-    ( "compile_forge: works outside the repo with FORGE_ROOT" >:: fun _ ->
+    ( "compile_forge: works outside the repo" >:: fun _ ->
       with_tmpdir @@ fun dir ->
       let src = Filename.concat dir "p.forge" in
       write_file src "let () = println (1 + 1)";
       let out = Filename.concat dir "p.out" in
       let r =
         run_process ~timeout:120.0 ~cwd:dir
-          ~env:(Array.append [| "FORGE_ROOT=" ^ repo () |] (Unix.environment ()))
           (exe "compile_forge") [ src; out ]
       in
       (match r.status with Exited 0 -> () | _ -> assert_failure ("compile failed: " ^ describe r));
@@ -402,12 +399,71 @@ let project_tests =
     (fun p -> p >::: program_tests (Filename.concat "projects" p))
     [ "textkit"; "learn"; "minilisp"; "systems"; "tinyc" ]
 
+(* The [forge] command, away from the repository. *)
+let forge ?stdin dir args = run_process ~timeout:120.0 ?stdin ~cwd:dir (exe "forge") args
+
+let forge_tests =
+  let program =
+    "let () = println (args ())\n\
+     let () = println (read_line ())\n\
+     let () = println (read_lines ())\n\
+     let () = println (read_line () == None)\n\
+     let () = { eprintln \"problem\"; exit 3 }\n\
+     let () = println \"not reached\"\n"
+  in
+  let expected = "[a, b c]\nSome one\n[two, , three]\ntrue\n" and stdin = "one\ntwo\n\nthree" in
+  let check (r : result) =
+    assert_equal ~msg:(describe r) ~printer:string_of_status (Exited 3) r.status;
+    assert_equal ~printer:(Printf.sprintf "%S") expected r.out;
+    assert_equal ~printer:(Printf.sprintf "%S") "problem\n" r.err
+  in
+  let ok (r : result) = assert_equal ~msg:(describe r) ~printer:string_of_status (Exited 0) r.status in
+  [
+    ( "run: arguments, input, exit status" >:: fun _ ->
+      with_tmpdir @@ fun dir ->
+      write_file (Filename.concat dir "p.forge") program;
+      check (forge ~stdin dir [ "run"; "p.forge"; "a"; "b c" ]) );
+    ( "build: leaves only the executable" >:: fun _ ->
+      with_tmpdir @@ fun dir ->
+      write_file (Filename.concat dir "p.forge") program;
+      ok (forge dir [ "build"; "p.forge" ]);
+      assert_equal ~printer:(String.concat " ") [ "p"; "p.forge" ]
+        (List.sort compare (Array.to_list (Sys.readdir dir)));
+      check (run_process ~stdin ~cwd:dir (Filename.concat dir "p") [ "a"; "b c" ]) );
+    ( "build: -o and --emit" >:: fun _ ->
+      with_tmpdir @@ fun dir ->
+      write_file (Filename.concat dir "p.forge") "let () = println 1";
+      ok (forge dir [ "build"; "p.forge"; "-o"; "q"; "--emit" ]);
+      List.iter
+        (fun f -> assert_bool f (Sys.file_exists (Filename.concat dir f)))
+        [ "q"; "p.mir"; "p.ll"; "p.s" ] );
+    ( "check" >:: fun _ ->
+      with_tmpdir @@ fun dir ->
+      write_file (Filename.concat dir "p.forge") "let () = println \"not run\"";
+      write_file (Filename.concat dir "bad.forge") "let x = 1 + \"a\"";
+      let r = forge dir [ "check"; "p.forge" ] in
+      ok r;
+      assert_equal ~printer:(Printf.sprintf "%S") "" r.out;
+      let r = forge dir [ "check"; "bad.forge" ] in
+      assert_equal ~printer:string_of_status (Exited 1) r.status;
+      assert_bool r.err (contains r.err "bad.forge:1: type error") );
+    ( "repl" >:: fun _ ->
+      with_tmpdir @@ fun dir ->
+      let r = forge ~stdin:"sum [1, 2];;\nMap.size (Map.insert 1 2 Map.empty);;\n" dir [ "repl" ] in
+      assert_bool (describe r) (contains r.out "m3\027" && contains r.out "m1\027" && not (contains r.out "rror")) );
+    expect_usage "no such command" "forge" [ "frobnicate" ];
+    expect_usage "run without a file" "forge" [ "run" ];
+    expect_usage "build with an unknown option" "forge" [ "build"; "p.forge"; "--fast" ];
+    clean_error ~mentions:[ "no_such_file.forge" ] "missing file" "forge" [ "build"; "/nonexistent/no_such_file.forge" ];
+  ]
+
 let suite =
   "cli"
   >::: [
          "ml example" >::: ml_example_tests;
          "projects" >::: project_tests;
          "garbage collection" >::: gc_tests;
+         "forge" >::: forge_tests;
          "interpreter" >::: interpreter_tests;
          "ambiguity" >::: ambiguity_tests;
          "compile_forge" >::: compiler_tests;

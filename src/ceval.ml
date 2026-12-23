@@ -58,6 +58,33 @@ let ( >>= ) (x : 'a eval_result) (f : 'a -> 'b eval_result) : 'b eval_result =
     ]} *)
 let ( let* ) = ( >>= )
 
+(** What [args ()] gives. *)
+let program_args : string list ref = ref []
+
+(** A line without its final newline, or [None] at the end of the input. *)
+let read_line_raw (ic : in_channel) : string option =
+  match input_line ic with l -> Some l | exception End_of_file -> None
+
+(** [-]digits[.digits][e[+-]digits]: what [str_to_float] accepts (the same in
+    the native runtime). *)
+let is_float_text (s : string) : bool =
+  let n = String.length s in
+  let rec digits i = if i < n && s.[i] >= '0' && s.[i] <= '9' then digits (i + 1) else i in
+  let sign cs i = if i < n && List.mem s.[i] cs then i + 1 else i in
+  let start = sign [ '-' ] 0 in
+  let i = digits start in
+  i > start
+  &&
+  let i = if i < n && s.[i] = '.' then digits (i + 1) else i in
+  let i =
+    if i < n && (s.[i] = 'e' || s.[i] = 'E') then
+      let j = sign [ '+'; '-' ] (i + 1) in
+      let k = digits j in
+      if k > j then k else i
+    else i
+  in
+  i = n
+
 (** The value a pattern must match does not. *)
 let no_match (p : c_pat) : 'a eval_result = Error (Located (Loc.where_pat p, "no pattern matched"))
 
@@ -573,20 +600,19 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
       let* v_raw : value = eval_c_expr e env in
       let v = resolve_tc_method_value env v_raw in
       (* see if v matches any pattern in branches *)
-      let rec find_bindings_and_body_if_possible
-          (branches : (c_pat * c_expr) list) (v : value) : (env * c_expr) option
-          =
-        match branches with
-        | [] -> None
-        | (p, e) :: t -> (
-            match bind_pat p v with
-            | None -> find_bindings_and_body_if_possible t v
-            | Some bindings -> Some (bindings, e))
+      let rec take_arm = function
+        | [] -> Error (Located (w, "no pattern matched"))
+        | (p, e) :: rest -> (
+            match (bind_pat p v, e) with
+            | None, _ -> take_arm rest
+            | Some bindings, ETernary (guard, e, EId (n, _)) when String.equal n next_arm -> (
+                let* g = eval_c_expr guard (bindings @ env) in
+                match g with
+                | BooleanValue true -> eval_c_expr e (bindings @ env)
+                | _ -> take_arm rest)
+            | Some bindings, e -> eval_c_expr e (bindings @ env))
       in
-
-      match find_bindings_and_body_if_possible branches v with
-      | None -> Error (Located (w, "no pattern matched"))
-      | Some (bindings, e) -> eval_c_expr e (bindings @ env))
+      take_arm branches)
   | ETernary (e1, e2, e3) -> (
       let* v1 : value = eval_c_expr e1 env in
       match v1 with
@@ -987,6 +1013,33 @@ and eval_builtin (f : builtin_function) (v : value) : value eval_result =
       (* Show whole lines at once, as a terminal's line buffering would. *)
       if String.ends_with ~suffix:"\n" s then flush stdout;
       return UnitValue
+  | Eprint, StringValue s ->
+      flush stdout;
+      prerr_string s;
+      flush stderr;
+      return UnitValue
+  | ReadLine, UnitValue -> (
+      flush stdout;
+      match read_line_raw stdin with
+      | Some l -> return (ListValue [ StringValue l ])
+      | None -> return (ListValue []))
+  | ReadFile, StringValue path -> (
+      match In_channel.with_open_bin path In_channel.input_all with
+      | s -> return (ListValue [ StringValue s ])
+      | exception Sys_error _ -> return (ListValue []))
+  | WriteFile append, StringValue path -> BuiltInFunction (WriteFilePartial (append, path)) |> return
+  | WriteFilePartial (append, path), StringValue s -> (
+      let mode = if append then Open_append else Open_trunc in
+      match
+        Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_binary; mode ] 0o666 path (fun oc ->
+            output_string oc s)
+      with
+      | () -> return (BooleanValue true)
+      | exception Sys_error _ -> return (BooleanValue false))
+  | Args, UnitValue -> return (ListValue (List.map (fun a -> StringValue a) !program_args))
+  | Exit, IntegerValue n -> Stdlib.exit (Int64.to_int (Int64.logand n 255L))
+  | StrToFloat, StringValue s ->
+      return (ListValue (if is_float_text s then [ FloatValue (float_of_string s) ] else []))
   | IntToString, IntegerValue i -> StringValue (Int64.to_string i) |> return
   | IntToFloat, IntegerValue i -> FloatValue (Int64.to_float i) |> return
   | FloatToInt, FloatValue f -> IntegerValue (int64_of_forge_float f) |> return

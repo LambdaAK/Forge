@@ -4,3 +4,18 @@
  (libraries unix)
  (instrumentation
   (backend bisect_ppx)))
+
+; The prelude and the C runtime are built into the executables.
+
+(rule
+ (targets embedded.ml)
+ (deps ../prelude/prelude.forge ../runtime/ls_runtime.c)
+ (action
+  (with-stdout-to
+   embedded.ml
+   (progn
+    (echo "let prelude = {embedded|")
+    (cat ../prelude/prelude.forge)
+    (echo "|embedded}\n\nlet runtime_c = {embedded|")
+    (cat ../runtime/ls_runtime.c)
+    (echo "|embedded}\n")))))

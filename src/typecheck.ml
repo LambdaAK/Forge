@@ -2463,6 +2463,10 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
         in
         process_bodies [] defns
       in
+      let explicit = List.concat_map (fun (_, cs, _, _, _, _) -> cs) defns in
+      let p_bodies = !pending_expression_class_preds in
+      pending_expression_class_preds := [];
+      let class_link_equations = class_constraint_link_equations p_bodies explicit in
 
       (* Generate constraints for each definition *)
       let all_equations =
@@ -2482,26 +2486,21 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
       (* Handle type annotations if present *)
       let- annotation_equations =
         let rec process_annotations acc = function
-          | [] -> return (List.rev acc)
-          | (_, pattern_type, _, _, _) :: pats_rest -> (
-              match defns with
-              | (_, _, type_annotation, _, _, _) :: _ ->
-                  let- annot_eqs =
-                    match type_annotation with
-                    | Some t ->
-                        let- simplified_t =
-                          instantiate_and_simplify t type_env
-                        in
-                        return [ (pattern_type, simplified_t) ]
-                    | None -> return []
-                  in
-                  process_annotations (annot_eqs @ acc) pats_rest
-              | [] -> return acc)
+          | (_, pattern_type, _, _, _) :: pats_rest, (_, _, type_annotation, _, _, _) :: defns_rest ->
+              let- annot_eqs =
+                match type_annotation with
+                | Some t ->
+                    let- simplified_t = instantiate_and_simplify t type_env in
+                    return [ (pattern_type, simplified_t) ]
+                | None -> return []
+              in
+              process_annotations (annot_eqs @ acc) (pats_rest, defns_rest)
+          | _ -> return (List.rev acc)
         in
-        process_annotations [] patterns_and_fresh_types
+        process_annotations [] (patterns_and_fresh_types, defns)
       in
 
-      let all_equations = all_equations @ annotation_equations in
+      let all_equations = all_equations @ annotation_equations @ class_link_equations in
       last_defn_equations := all_equations;
 
       (* Generalize all the types. Use [rec_env] (not outer [env]) so the
@@ -2513,9 +2512,22 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
           | [] -> return (List.rev acc)
           | (body_type, _) :: rest ->
               let- gen_type =
-                generalize all_equations rec_env type_env body_type
+                generalize ~class_preds:(p_bodies @ explicit) all_equations rec_env type_env body_type
               in
-              generalize_all (gen_type :: acc) rest
+              (* The predicates are those of the whole group; keep the ones on
+                 the variables of this definition's type. *)
+              let rec own (t : c_type) : c_type =
+                match t with
+                | PolyType (v, t) -> PolyType (v, own t)
+                | Constrained (ps, (Mono m as t)) -> (
+                    let vars = get_type_vars m in
+                    let in_type = function TypeVar v -> List.mem v (List.filter_map (function TypeVar v -> Some v | _ -> None) vars) | _ -> false in
+                    match List.filter (fun (_, ty) -> List.exists in_type (get_type_vars ty)) ps with
+                    | [] -> t
+                    | ps -> Constrained (ps, t))
+                | t -> t
+              in
+              generalize_all (own gen_type :: acc) rest
         in
         generalize_all [] all_body_results
       in
@@ -3927,7 +3939,41 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
               let _, body' = elab_binding ~is_rec:true p body in
               CDefnRec (p, cs, a, body', r, n)
           | CDefnMutRec ds ->
-              CDefnMutRec (List.map (fun (p, cs, a, body, r, n) -> (p, cs, a, elab [] [] body, r, n)) ds)
+              (* Each definition takes the dictionaries of its own scheme. The
+                 types are shared within the group, so a reference to another
+                 of its definitions passes those of the same variables. *)
+              let resolved ((cls, v), prm) =
+                match resolve_ty (TypeVar v) with TypeVar v' -> ((cls, v'), prm) | _ -> ((cls, v), prm)
+              in
+              let params_of p =
+                match p with
+                | CIdPat name -> (
+                    match top_scheme name with
+                    | Some sch when scheme_has_class_constraint sch -> List.map resolved (dict_params_of sch)
+                    | _ -> [])
+                | _ -> []
+              in
+              let all_params = List.map (fun (p, _, _, _, _, _) -> (p, params_of p)) ds in
+              CDefnMutRec
+                (List.map2
+                   (fun (p, cs, a, body, r, n) (_, params) ->
+                     let scope = scope_of params in
+                     let recs =
+                       List.filter_map
+                         (fun (q, needed) ->
+                           match q with
+                           | CIdPat name when needed <> [] ->
+                               let dict (((cls, _) as key), _) =
+                                 match List.assoc_opt key scope with
+                                 | Some d -> d
+                                 | None -> dynamic_dictionary cls
+                               in
+                               Some (name, List.map dict needed)
+                           | _ -> None)
+                         all_params
+                     in
+                     (p, cs, a, wrap params (elab scope recs body), r, n))
+                   ds all_params)
           | other -> other)
 
 (** Elaborate a REPL expression with evidence (see

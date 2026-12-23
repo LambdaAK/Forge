@@ -1,0 +1,3 @@
+let () = println (split "," "a,b,c", join " - " ["x", "y"], words "  two  words ")
+let () = println (trim "  hi  ", to_upper "loud", replace "l" "L" "hello")
+let () = println (starts_with "for" "forge", str_contains "org" "forge", str_find "g" "forge")

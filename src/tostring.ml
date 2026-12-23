@@ -6,6 +6,7 @@ let indentations_with_newline (level : int) = "\n" ^ indentations level
 let rec string_of_pat : pat -> string = function
   | SubPat sub_pat -> string_of_sub_pat sub_pat
   | LocPat (_, p) -> string_of_pat p
+  | OrPat ps -> "Or Pattern (" ^ String.concat " | " (List.map string_of_pat ps) ^ ")"
   | ConsPat (p1, p2) ->
       "Cons Pattern ("
       ^ indentations_with_newline 1

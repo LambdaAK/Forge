@@ -730,6 +730,10 @@ let program (defs : c_defn list) : c_defn list =
                  ds)
           in
           emit d'
+      (* Every use of a method has been resolved to an instance. The names of
+         the methods must not hide definitions that were there before the
+         trait: copies of the functions that use those come after it. *)
+      | CClassDecl _ -> ()
       | d -> emit d)
     defs;
   deps := [];

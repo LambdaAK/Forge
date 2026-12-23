@@ -596,7 +596,7 @@ connection.onWorkspaceSymbol(async (params): Promise<SymbolInformation[]> => {
 
 // --------------------------------------------------------------- completion
 
-const keywords = ["let", "rec", "and", "in", "fn", "if", "then", "else", "case", "do", "type", "of", "trait", "impl", "for", "where", "end", "val", "requires", "mod", "use", "import", "macro_rules", "with", "true", "false"];
+const keywords = ["let", "rec", "and", "in", "fn", "if", "then", "else", "case", "when", "do", "type", "of", "trait", "impl", "for", "where", "end", "val", "requires", "mod", "use", "import", "macro_rules", "with", "deriving", "true", "false"];
 
 connection.onCompletion(async (params): Promise<CompletionItem[]> => {
   const doc = documents.get(params.textDocument.uri);

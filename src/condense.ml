@@ -243,12 +243,42 @@ let rec mentions_free (x : string) (e : c_expr) : bool =
   | EFieldAccess (r, _) -> go r
   | EBool _ | EString _ | EUnit | EInt _ | EChar _ | EFloat _ | ENil -> false
 
+(** The patterns without alternatives that [p] stands for, in order. *)
+let rec alternatives (p : pat) : pat list =
+  match p with
+  | OrPat ps -> List.concat_map alternatives ps
+  | LocPat (l, p) -> List.map (fun p -> LocPat (l, p)) (alternatives p)
+  | SubPat sp -> List.map (fun sp -> SubPat sp) (sub_alternatives sp)
+  | ConsPat (a, b) ->
+      let bs = alternatives b in
+      List.concat_map (fun a -> List.map (fun b -> ConsPat (a, b)) bs) (sub_alternatives a)
+
+and sub_alternatives (sp : sub_pat) : sub_pat list =
+  (* One of each list, in every way. *)
+  let rec product = function
+    | [] -> [ [] ]
+    | l :: rest ->
+        let rests = product rest in
+        List.concat_map (fun x -> List.map (fun r -> x :: r) rests) l
+  in
+  match sp with
+  | VectorPat ps -> List.map (fun ps -> VectorPat ps) (product (List.map alternatives ps))
+  | RecordPat fs ->
+      List.map
+        (fun ps -> RecordPat (List.map2 (fun (f, _) p -> (f, p)) fs ps))
+        (product (List.map (fun (_, p) -> alternatives p) fs))
+  | Pat p -> List.map (fun p -> Pat p) (alternatives p)
+  | VariantPat (c, Some p) -> List.map (fun p -> VariantPat (c, Some p)) (alternatives p)
+  | AnnotPat (p, t) -> List.map (fun p -> AnnotPat (p, t)) (alternatives p)
+  | sp -> [ sp ]
+
 let rec condense_pat : pat -> c_pat = function
   | SubPat sub_pat -> condense_sub_pat sub_pat
   | LocPat (pos, p) ->
       let cp = condense_pat p in
       Loc.record_pat cp pos;
       cp
+  | OrPat _ -> failwith "`|` in a pattern is only allowed in the arms of a `case`"
   | ConsPat (sub_pat, pat) ->
       let a = condense_sub_pat sub_pat in
       CConsPat (a, condense_pat pat)
@@ -600,10 +630,30 @@ and condense_expr : expr -> c_expr = function
       let scrutinee = condense_expr e in
       ESwitch
         ( scrutinee,
-          List.map
+          List.concat_map
             (fun (pat, expr) ->
-              let p, check = condense_annotated_pat pat in
-              (p, check (condense_expr expr)))
+              let arm pat =
+                let p, check = condense_annotated_pat pat in
+                (p, check (condense_expr expr))
+              in
+              match alternatives pat with
+              | [ pat ] -> [ arm pat ]
+              | pats ->
+                  (* The arm is written once: each copy reads its tokens. *)
+                  let start = Stdlib.Option.map Queue.copy !id_queue in
+                  let arms =
+                    List.map
+                      (fun pat ->
+                        id_queue := Stdlib.Option.map Queue.copy start;
+                        arm pat)
+                      pats
+                  in
+                  let vars (p, _) =
+                    List.sort_uniq String.compare (List.filter (( <> ) "_") (c_pat_bound_vars p))
+                  in
+                  if List.exists (fun a -> vars a <> vars (List.hd arms)) arms then
+                    failwith "the alternatives of a pattern must bind the same variables";
+                  arms)
             branches,
           Loc.where pos )
   | Block parts ->
@@ -998,11 +1048,17 @@ let rec expand_aliases (m : mono_type) : mono_type =
     Definitions must appear in order: each [impl] references a [trait] defined
     earlier in the same file. With [~unique_types:true] (a program, not a REPL
     session), declaring a type twice is an error, though a type of the prelude
-    may be replaced. *)
-let condense_program ?(user_id_byte_min_after_prelude : (int * int) option)
+    may be replaced. The first [prelude] definitions are the prelude's;
+    [user_id_byte_min_after_prelude] is their number, and where the program
+    starts in the source the identifier queue was made from. *)
+let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(prelude = 0)
     ?(unique_types = false) (defns : defn list) : c_defn list =
   type_aliases := [];
-  let defns = expand_program defns in
+  let prelude = match user_id_byte_min_after_prelude with Some (n, _) -> n | None -> prelude in
+  let defns, prelude_n = expand_program_with_prelude ~rename_replaced:unique_types ~prelude defns in
+  let user_id_byte_min_after_prelude =
+    Stdlib.Option.map (fun (_, d) -> (prelude_n, d)) user_id_byte_min_after_prelude
+  in
   user_region_byte_lo :=
     ( match user_id_byte_min_after_prelude with
     | Some (_, d) -> Some d

@@ -44,6 +44,7 @@ type pat =
   | ConsPat of sub_pat * pat
   | SubPat of sub_pat
   | LocPat of pos * pat (* a pattern that can fail to match *)
+  | OrPat of pat list (* [p | q], in a [case] *)
 
 and sub_pat =
   | IdPat of string

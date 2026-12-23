@@ -17,9 +17,9 @@ const dockerRepl = `docker run --rm -it forge:local repl`;
 const dockerRunProgramsMount = `# from the repo root (mounts your working tree at /work)
 docker run --rm -v "$PWD":/work -w /work forge:local run /work/programs/minimal.forge`;
 
-const dockerCompileMount = `# native compile writes /work/a.out → ./a.out on the host
-docker run --rm -it -v "$PWD":/work -w /work forge:local compile /work/hello.forge
-docker run --rm -v "$PWD":/work -w /work forge:local /work/a.out`;
+const dockerCompileMount = `# native compile writes ./hello (a Linux executable)
+docker run --rm -it -v "$PWD":/work -w /work forge:local build hello.forge
+docker run --rm -v "$PWD":/work -w /work --entrypoint ./hello forge:local`;
 
 function QuickstartPage() {
   return (
@@ -87,10 +87,9 @@ function QuickstartPage() {
 
       <h3>Native compile a local file</h3>
       <p>
-        <code className="inline-code">forge compile</code> always writes the
-        executable to <code className="inline-code">/work/a.out</code> in the
-        container. With <code className="inline-code">-v &quot;$PWD&quot;:/work</code>, that is{' '}
-        <code className="inline-code">./a.out</code> in your mounted directory.
+        <code className="inline-code">forge build hello.forge</code> writes the
+        executable <code className="inline-code">hello</code> next to it. In the
+        container it is a Linux program, so run it there too.
       </p>
       <CodeBlock code={dockerCompileMount} language="plain" />
 

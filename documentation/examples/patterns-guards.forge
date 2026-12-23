@@ -1,0 +1,9 @@
+let describe xs =
+  case xs do
+  | [] -> "empty"
+  | [x] when x < 0 -> "one negative number"
+  | [x] -> "just " ^ show x
+  | [0, x] | [x, 0] -> "zero and " ^ show x
+  | _ -> show (list_length xs) ^ " numbers"
+
+let () = for_each (fn xs -> println (describe xs)) [[], [-4], [7], [3, 0], [1, 2, 3]]
