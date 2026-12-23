@@ -517,7 +517,7 @@ and rewrite_rel_expr (sym : symbols) (path : string list)
           rewrite_arith_expr sym path uses bound b )
   | CustomRelExpr (op, a, b) ->
       CustomRelExpr
-        ( op,
+        ( rewrite_id sym path uses bound op,
           rewrite_rel_expr sym path uses bound a,
           rewrite_arith_expr sym path uses bound b )
   | ArithmeticUnderRelExpr a ->
@@ -536,7 +536,7 @@ and rewrite_arith_expr (sym : symbols) (path : string list)
           rewrite_term sym path uses bound r )
   | CustomArithExpr (op, l, r) ->
       CustomArithExpr
-        ( op,
+        ( rewrite_id sym path uses bound op,
           rewrite_arith_expr sym path uses bound l,
           rewrite_term sym path uses bound r )
   | Term t -> Term (rewrite_term sym path uses bound t)
@@ -552,7 +552,7 @@ and rewrite_term (sym : symbols) (path : string list) (uses : string list list)
       Mod (rewrite_term sym path uses bound a, rewrite_app_factor sym path uses bound b, l)
   | CustomTerm (op, a, b) ->
       CustomTerm
-        ( op,
+        ( rewrite_id sym path uses bound op,
           rewrite_term sym path uses bound a,
           rewrite_app_factor sym path uses bound b )
   | Factor af -> Factor (rewrite_app_factor sym path uses bound af)

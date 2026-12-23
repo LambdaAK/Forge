@@ -1,0 +1,173 @@
+// The type checker: the types of the definitions of a program, or what is
+// wrong with them.
+
+import "ast.forge"
+import "core.forge"
+import "source.forge"
+import "traits.forge"
+import "types.forge"
+import "infer.forge"
+import "builtins.forge"
+import "exhaustive.forge"
+
+// What a definition adds: its names, and the warnings about it
+type Checked = {env : Env, names : List<(String, Scheme)>, warnings : List<String>}
+
+let start_env (program : CoreProgram) : Env =
+  let nothing = {values: Map.empty, types: Map.empty, trait_names: [], instances: program.instances, makers: []} in
+  // The builtins mention Ordering, which the prelude declares.
+  let env = {nothing with types = Map.insert "Ordering" ([], Constructors []) Map.empty} in
+  {nothing with values =
+    Map.from_list (map (fn (n, t) -> (n, {scheme: scheme_of env [] [] t, making: MakesNone})) builtins)}
+
+// ---------------------------------------------------------------------------
+// Declared types
+
+let rec variables_in t =
+  case t do
+  | TVar n -> [n]
+  | THead (n, ts) -> n :: flat_map variables_in ts
+  | TCon (_, ts) | TTuple ts -> flat_map variables_in ts
+  | TFun (a, b) -> variables_in a ++ variables_in b
+  | TRecord fs -> flat_map (fn (_, t) -> variables_in t) fs
+
+let distinct_parameters n params =
+  let rec twice l = case l do | [] -> () | p :: rest ->
+    if contains p rest then fail ("the parameter `" ^ p ^ "` appears twice in the type " ^ n) () else twice rest
+  in
+  twice params
+
+let own_variables n params t =
+  case find (fn v -> not (contains v params)) (variables_in t) do
+  | Some v -> fail ("`" ^ v ^ "` is not a parameter of the type " ^ n) ()
+  | None -> ()
+
+let declare_sums (env : Env) sums : Checked =
+  let add types (n, params, cs) = Map.insert n (params, Constructors cs) types in
+  let env = {env with types = reduce_left add env.types sums} in
+  let sum (n, params, cs) = {
+    distinct_parameters n params;
+    let whole = TCon (n, map TVar params);
+    let constructor (c, payload) =
+      case payload do
+      | None -> (c, scheme_of env params [] whole)
+      | Some t -> { let s = scheme_of env params [] (TFun (t, whole)); own_variables n params t; (c, s) };
+    map constructor cs
+  } in
+  let names = flat_map sum sums in
+  {env: bind_all (map (fn (n, s) -> (n, {scheme: s, making: MakesNone})) names) env, names: names, warnings: []}
+
+// ---------------------------------------------------------------------------
+// Definitions
+
+let rec result_after n t =
+  case known t do
+  | MFun (_, result) when n > 0 -> result_after (n - 1) result
+  | t -> t
+
+let known_traits (env : Env) cs =
+  case find (fn (c, _) -> not (contains c env.trait_names)) cs do
+  | Some (c, _) -> fail ("unknown trait: " ^ c) ()
+  | None -> ()
+
+// The definitions of one let, which may use each other when recursive
+let define (env : Env) recursive bindings : Checked = {
+  let constraints = flat_map (fn (_, cs, _, _, _, _) -> cs) bindings;
+  known_traits env constraints;
+  level := 1;
+  // An instance can be used in its own methods.
+  let own_record (p, _, t, _, _, _) =
+    case (p, t) do
+    | (PName n, Some t) when is_instance n -> [(n, {scheme: scheme_of env [] [] t, making: MakesNone})]
+    | _ -> [];
+  let around = bind_all (flat_map own_record bindings) env;
+  let patterns = map (fn (p, _, _, _, _, _) -> pattern env p) bindings;
+  let binds = flat_map (fn (_, binds) -> binds) patterns;
+  let inside = if recursive then bind_mono binds around else around;
+  let binding ((from, _), (_, _, t, e, result, n)) = {
+    let made = infer inside e;
+    annotate env from t;
+    (case result do | Some r -> unify (result_after n made) (annotation env r) | None -> ());
+    unify from made;
+    made
+  };
+  let types = map binding (zip patterns bindings);
+  let needs = reverse !needed ++ map (fn (c, t) -> (c, annotation env t)) constraints;
+  level := 0;
+  let es = map (fn (_, _, _, e, _, _) -> e) bindings;
+  let restricted = any (may_make_reference env) es;
+  let one_reference t =
+    if restricted && any (fn (_, l, _) -> l > 0) (variables_of t) then
+      fail ("the type " ^ shown t ^ " is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter") ()
+    else ();
+  for_each one_reference types;
+  let instance_for (c, t) =
+    if instance_possible around 0 c t then ()
+    else fail ("No instance `" ^ c ^ "` for type " ^ shown t) ();
+  for_each instance_for needs;
+  let names = map (fn (n, t) -> (n, generalize needs t)) binds;
+  let made = entries env es names;
+  let title = case (bindings, binds) do | ([(PName n, _, _, _, _, _)], _) -> "in `" ^ n ^ "`: " | _ -> "";
+  let env = bind_all made env;
+  let warnings =
+    if !problem != None then []
+    else
+      let in_order = sort_by (fn (a, _, _) -> fn (b, _, _) -> compare a b) !cases in
+      map (fn w -> title ^ w) (flat_map (case_warnings env) in_order);
+  let maker (n, (e : Entry)) =
+    if e.making == MakesNone || not (is_instance n) then []
+    else
+      case find (fn (i : Instance) -> i.record_name == n) env.instances do
+      | Some i -> [(i.trait_name, e.making)]
+      | None -> [];
+  {env: {env with makers = flat_map maker made ++ env.makers}, names: names, warnings: warnings}
+}
+
+let check_definition (env : Env) d : Checked = {
+  start_definition ();
+  case d do
+  | DLet b -> define env false [b]
+  | DLetRec bs -> define env true bs
+  | DSum s -> declare_sums env [s]
+  | DSumRec ss -> declare_sums env ss
+  | DAlias (n, params, t) -> {
+      distinct_parameters n params;
+      scheme_of env params [] t;
+      own_variables n params t;
+      {env: {env with types = Map.insert n (params, Alias t) env.types}, names: [], warnings: []}
+    }
+  | DTrait (c, p, methods, _) ->
+      let names = map (fn (m, t) -> (m, scheme_of env [p] [(c, TVar p)] t)) methods in
+      let env = bind_all (map (fn (m, s) -> (m, {scheme: s, making: MakesNone})) names) env in
+      {env: {env with trait_names = c :: env.trait_names}, names: names, warnings: []}
+}
+
+// What a definition is called in an error
+let title d =
+  let named p =
+    case p do
+    | PName n ->
+        if is_instance n then " in an impl of " ^ list_head (split "_" (str_slice n 13 (str_length n - 13)))
+        else if starts_with "__" n then ""
+        else " in `" ^ n ^ "`"
+    | _ -> ""
+  in
+  case d do
+  | DLet (p, _, _, _, _, _) | DLetRec ((p, _, _, _, _, _) :: _) -> named p
+  | _ -> ""
+
+// Check the definitions in order until one is wrong; each: what to do with
+// what a definition adds, given its line.
+let check_program (program : CoreProgram) each = {
+  let rec go env defns =
+    case defns do
+    | [] -> ()
+    | (line, d) :: rest -> {
+        current_line := 0;
+        let checked = check_definition env d;
+        case !problem do
+        | Some message -> problem := Some (place line ^ ": type error" ^ title d ^ ": " ^ message)
+        | None -> { each line checked; go checked.env rest }
+      };
+  go (start_env program) program.defns
+}

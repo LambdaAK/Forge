@@ -1273,8 +1273,13 @@ end = struct
       ( pat,
         cto,
         wrap_e1_in_functions e1 arg_pats_and_type_annotations,
-        return_type_option,
+        Stdlib.Option.map (whole_type num_explicit_params) return_type_option,
         num_explicit_params )
+
+  (* In [let f p q : T = e in ...], [T] is the type of what [f] gives after its
+     [n] parameters: the whole is [_ -> _ -> T]. *)
+  and whole_type (n : int) (t : compound_type) : compound_type =
+    if n = 0 then t else FunctionType (TypeVarWritten "_", whole_type (n - 1) t)
 
   and bind_rec_parser () : expr parser =
     let* () = expect_token Let in
@@ -1325,7 +1330,7 @@ end = struct
            cto,
            wrap_e1_in_functions e1 arg_pats_and_type_annotations,
            e2,
-           return_type_option ))
+           Stdlib.Option.map (whole_type (List.length arg_pats_and_type_annotations)) return_type_option ))
 
   and branch_parser () : switch_branch parser =
     (* | pat -> expr, | p | q when guard -> expr *)

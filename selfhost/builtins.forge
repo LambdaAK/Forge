@@ -1,0 +1,64 @@
+// The functions that are part of the language, with their types.
+
+import "core.forge"
+
+let builtins : List<(String, Type_)> =
+  let a = TVar "a" in
+  let b = TVar "b" in
+  let int = int_t in
+  let bool = bool_t in
+  let string = TCon ("String", []) in
+  let char = TCon ("Char", []) in
+  let float = TCon ("Float", []) in
+  let unit = TCon ("Unit", []) in
+  let ordering = TCon ("Ordering", []) in
+  // [a, b, c] is a -> b -> c
+  let rec function types = case types do | [t] -> t | t :: rest -> TFun (t, function rest) | [] -> unit in
+  let same types names = map (fn n -> (n, function types)) names in
+  let comparisons (name, t) =
+    [(name ^ "_eq", function [t, t, bool]), (name ^ "_compare", function [t, t, ordering])]
+  in
+  concat [
+    same [string, unit] ["print", "eprint"],
+    same [unit, list_t string] ["args", "prim_read_line"],
+    same [int, unit] ["exit"],
+    same [string, list_t string] ["prim_read_file"],
+    same [string, list_t float] ["prim_str_to_float"],
+    same [string, string, bool] ["write_file", "append_file"],
+    same [string, list_t string, int] ["run_command"],
+    same [a, b, unit] ["prim_assign"],
+    same [a] ["__next_arm"],
+    same [int, string] ["int_to_str"],
+    same [int, float] ["int_to_float"],
+    same [int, char] ["int_to_char"],
+    same [float, int] ["float_to_int"],
+    same [float, string] ["float_to_str"],
+    same [float, float] ["sqrt", "exp", "log"],
+    same [float, float, float] ["+.", "-.", "*.", "/."],
+    same [char, string] ["char_to_str"],
+    same [char, int] ["char_to_int"],
+    same [list_t char, string] ["string_of_list"],
+    same [string, list_t char] ["string_to_list"],
+    same [string, int] ["str_length"],
+    same [string, int, int, string] ["str_slice"],
+    flat_map comparisons [
+      ("int", int), ("float", float), ("str", string), ("char", char), ("bool", bool), ("unit", unit)
+    ],
+    same [int, int, int] ["+", "-", "*", "/", "%"],
+    same [a, a, bool] ["==", "!=", "<", ">", "<=", ">="],
+    same [bool, bool, bool] ["&&", "||"],
+    same [string, string, string] ["^"],
+    same [bool, bool] ["not"],
+    same [a, list_t a, list_t a] ["::"],
+    same [TFun (a, b), list_t a, list_t b] ["map"],
+    same [TFun (a, bool), list_t a, list_t a] ["filter"],
+    same [function [b, a, b], b, list_t a, b] ["reduce_left"],
+    same [function [a, b, b], list_t a, b, b] ["reduce_right"],
+    same [list_t a, int] ["list_length"],
+    same [list_t a, a] ["list_head"],
+    same [list_t a, list_t a] ["list_tail"],
+    same [list_t a, int, a] ["list_nth"],
+    same [TTuple [a, b], a] ["tuple_fst"],
+    same [TTuple [a, b], b] ["tuple_snd"],
+    map (fn n -> (n, TCon (n, []))) ["Bool", "Int", "String", "Char", "Float", "Unit"]
+  ]

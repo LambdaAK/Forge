@@ -63,13 +63,6 @@ let rec min_lo_spanned_id_byte (e : c_expr) : int option =
       List.fold_left
         (fun acc (_, _, e1, _, _) -> min2 acc (min_lo_spanned_id_byte e1))
         (min_lo_spanned_id_byte body) bs
-  | EBlock parts ->
-      List.fold_left
-        (fun acc part ->
-          match part with
-          | Expr ex -> min2 acc (min_lo_spanned_id_byte ex)
-          | Defn _ -> acc)
-        None parts
   | ESwitch (scr, brs, _) ->
       List.fold_left
         (fun acc (_, be) -> min2 acc (min_lo_spanned_id_byte be))
@@ -123,13 +116,6 @@ let rec min_lo_spanned_id_byte_from (byte_min : int) (e : c_expr) : int option =
       List.fold_left
         (fun acc (_, _, e1, _, _) -> min2 acc (min_lo_spanned_id_byte_from byte_min e1))
         (min_lo_spanned_id_byte_from byte_min body) bs
-  | EBlock parts ->
-      List.fold_left
-        (fun acc part ->
-          match part with
-          | Expr ex -> min2 acc (min_lo_spanned_id_byte_from byte_min ex)
-          | Defn _ -> acc)
-        None parts
   | ESwitch (scr, brs, _) ->
       List.fold_left
         (fun acc (_, be) -> min2 acc (min_lo_spanned_id_byte_from byte_min be))
@@ -171,10 +157,6 @@ let rec expr_contains_eid (e : c_expr) : bool =
   | EBindMutRec (bs, body) ->
       List.exists (fun (_, _, e1, _, _) -> expr_contains_eid e1) bs
       || expr_contains_eid body
-  | EBlock parts ->
-      List.exists
-        (function Expr ex -> expr_contains_eid ex | Defn _ -> false)
-        parts
   | ESwitch (scr, brs, _) ->
       expr_contains_eid scr
       || List.exists (fun (_, be) -> expr_contains_eid be) brs
@@ -873,25 +855,6 @@ let rec visit_expr (env : static_env) (type_env : type_env) (user_byte_lo : int)
               | Some _ as r -> r
               | None -> visit_expr env type_env user_byte_lo lex_id offset full_tokens e)
             None es
-      | EBlock parts ->
-          let rec walk_block (benv : static_env) = function
-            | [] -> None
-            | Expr ex :: rest -> (
-                match visit_expr benv type_env user_byte_lo lex_id offset full_tokens ex with
-                | Some _ as r -> r
-                | None -> walk_block benv rest)
-            | Defn d :: rest -> (
-                match generate_defn benv type_env d with
-                | Error _ -> None
-                | Ok (nb, _, _) ->
-                    let benv' = nb @ benv in
-                    match
-                      hover_in_defn benv' type_env user_byte_lo lex_id offset full_tokens d
-                    with
-                    | Some _ as r -> r
-                    | None -> walk_block benv' rest)
-          in
-          walk_block env parts
       | ERecordLit fs ->
           List.fold_left
             (fun acc (_, ex) ->

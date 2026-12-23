@@ -692,7 +692,6 @@ and conv ?expect (ctx : ctx) (e : c_expr) : expr =
   | EFieldAccess (r, f) ->
       let r' = conv ctx r in
       mk (Field (r', f))
-  | EBlock _ -> unsupported "type declarations inside a block"
 
 and conv_id (ctx : ctx) (node : c_expr) (x : string) : expr =
   let occ () = node_ty ctx node in

@@ -627,6 +627,10 @@ and let_ defining (toks : List<At>) =
       let constrained = any (fn (_, c) -> c) (first :: others) in
       case after In expr rest do
       | Some (body, rest) ->
+          let whole (p, t, e, result, n) =
+            (p, t, e, case result do | Some r -> Some (whole_type n r) | None -> None, n)
+          in
+          let bindings = map whole bindings in
           Some (Do_ (
             if recursive then LetRecE (bindings, body)
             else let (p, t, e, result, _) = list_head bindings in LetE (p, t, e, body, result)), rest)
@@ -635,6 +639,10 @@ and let_ defining (toks : List<At>) =
           else
             let ds = map to_definition bindings in
             Some (Define (if recursive then LetRecD ds else LetD (list_head ds)), rest)
+
+// In let f p q : T = e, T is what f gives after its n parameters: the whole is
+// _ -> _ -> T, where _ is a type that is not written.
+and whole_type n t = if n == 0 then t else FunT (VarT "_", whole_type (n - 1) t)
 
 // p parameters : T = e
 // The second result is whether a definition would have constraints there, which

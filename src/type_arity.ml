@@ -36,8 +36,13 @@ let rec collect_ctypeapp_heads_for_params (params : string list)
       List.fold_left
         (fun a (_, t) -> collect_ctypeapp_heads_for_params params a t)
         acc fields
-  | TCtorApp (_, args) ->
-      List.fold_left (collect_ctypeapp_heads_for_params params) acc args
+  | TCtorApp (w, args) ->
+      let acc' =
+        match List.find_opt (fun p -> String.equal w (written_param_var p)) params with
+        | Some p -> merge_param_arity acc p (List.length args)
+        | None -> acc
+      in
+      List.fold_left (collect_ctypeapp_heads_for_params params) acc' args
   | IntType
   | FloatType
   | BoolType

@@ -1,0 +1,122 @@
+// The files of a program, and the errors in them.
+//
+// All lines are counted in one sequence: line n of file number i is
+// i * file_size + n. The prelude is file 0, the program is file 1, and the
+// files it imports come after.
+
+import "token.forge"
+import "ast.forge"
+import "lexer.forge"
+import "parser.forge"
+
+let file_size = 1000000
+let prelude_name = "prelude.forge"
+
+let (files : Ref<List<String>>) = ref []  // the last first
+
+// The definition being processed: its line, and its name or ""
+let (current_line : Ref<Int>) = ref 0
+let (current_name : Ref<String>) = ref ""
+
+// The first error. What is computed after it does not matter.
+let (problem : Ref<Option<String>>) = ref None
+
+let file_of line = list_nth !files (list_length !files - 1 - line / file_size)
+
+// The messages of the OCaml compiler start with where they come from.
+let clean message =
+  let without prefix s = if starts_with prefix s then str_slice s (str_length prefix) (str_length s - str_length prefix) else s in
+  without "parser: " (without "forge: " message)
+
+let place line = file_of line ^ ":" ^ int_to_str (line % file_size)
+
+// Report an error at a line, and go on with instead.
+let fail_at line message instead = {
+  if !problem == None then problem := Some (place line ^ ": " ^ clean message) else ();
+  instead
+}
+
+let fail message instead =
+  if !current_line == 0 then { (if !problem == None then problem := Some (clean message) else ()); instead }
+  else fail_at !current_line message instead
+
+let start_program () = { files := []; current_line := 0; current_name := ""; problem := None }
+
+let enter line = current_line := line
+
+// Where a run-time error is, as text: the file and line, or the function if it
+// is in the prelude, whose text the user has not seen.
+let position line =
+  if line >= file_size then place line
+  else if !current_name == "" then "in the prelude"
+  else "in `" ^ !current_name ^ "`"
+
+// The definitions of a file, each with its line.
+let read_source name text : List<(Int, Defn)> = {
+  let base = list_length !files * file_size;
+  files := name :: !files;
+  case lex text do
+  | Failed (message, line) -> fail_at (base + line) message []
+  | Tokens tokens ->
+      let moved (t : Token) = {kind: t.kind, line: base + t.line, start: t.start, stop: t.stop} in
+      case parse (map moved tokens) do
+      | SyntaxError (message, line) -> fail_at (if line < base then base + line else line) message []
+      | Program defns -> defns
+}
+
+// ---------------------------------------------------------------------------
+// Imports
+
+// a/./b/../c is a/c
+let simple_path path =
+  let step acc part =
+    case (part, acc) do
+    | ("", _) | (".", _) -> acc
+    | ("..", up :: rest) when up != ".." -> rest
+    | ("..", []) when starts_with "/" path -> []
+    | _ -> part :: acc
+  in
+  let parts = join "/" (reverse (reduce_left step [] (split "/" path))) in
+  if starts_with "/" path then "/" ^ parts else if parts == "" then "." else parts
+
+let folder path =
+  case reverse (split "/" path) do
+  | [_] -> "."
+  | _ :: rest -> (case join "/" (reverse rest) do | "" -> "/" | f -> f)
+  | [] -> "."
+
+// The definitions with those of the imported files in place of the imports. A
+// file is imported once.
+let resolve_imports root (defns : List<(Int, Defn)>) : List<(Int, Defn)> = {
+  let root = simple_path root;
+  let imported = ref [root];
+  let rec resolve visiting base defns =
+    let one (line, d) =
+      case d do
+      | ImportD path -> { enter line; import_file visiting base path }
+      | ModD (n, ds) -> [(line, ModD (n, resolve visiting base ds))]
+      | _ -> [(line, d)]
+    in
+    flat_map one defns
+  and import_file visiting base path =
+    let full p = simple_path (if starts_with "/" p then p else base ^ "/" ^ p) in
+    let candidates = sort (map full (if ends_with ".forge" path then [path] else [path, path ^ ".forge"])) in
+    let rec look l =
+      case l do
+      | [] ->
+          fail ("forge: import not found: " ^ path ^ " (looked in " ^ join ", " candidates ^ ")") []
+      | file :: rest ->
+          if contains file visiting then fail ("forge: import cycle detected at " ^ file) []
+          else if contains file !imported then []
+          else
+            case read_file file do
+            | None -> look rest
+            | Some text -> {
+                imported := file :: !imported;
+                let defns = read_source file text;
+                resolve (file :: visiting) (folder file) defns
+              }
+    in
+    look candidates;
+  resolve [root] (folder root) defns
+}
