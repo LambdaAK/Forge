@@ -1,0 +1,64 @@
+// The compiler: makes a program that can be run from a Forge file.
+//   forge build selfhost/compile.forge -o compile
+//   ./compile ROOT FILE OUT
+// ROOT is the folder of Forge, with prelude/ and runtime/. The program goes to
+// OUT, and its text for LLVM to OUT.ll.
+
+import "source.forge"
+import "traits.forge"
+import "typed.forge"
+import "infer.forge"
+import "check.forge"
+import "builtins.forge"
+import "copies.forge"
+import "llvm.forge"
+
+// Clang, with the library that collects garbage: where pkg-config says it is,
+// or else in the usual places
+let clang_script = join "\n" [
+  "gc=$FORGE_GC_FLAGS",
+  "[ -n \"$gc\" ] || gc=$(pkg-config --cflags --libs bdw-gc 2>/dev/null)",
+  "for d in /opt/homebrew/opt/bdw-gc /usr/local/opt/bdw-gc; do",
+  "  [ -n \"$gc\" ] || [ ! -d $d ] || gc=\"-I$d/include -L$d/lib -lgc\"",
+  "done",
+  "exec clang -O1 -Wno-override-module -pthread -o \"$1\" \"$2\" \"$3\" ${gc:--lgc} -lm"
+]
+
+// The text for LLVM of the program in the file, or "" if it is wrong
+let translate root file = {
+  start_program ();
+  let first = read_source prelude_name library;
+  let (text, prelude) = load_prelude (root ^ "/prelude/prelude.forge");
+  let program = load_program (text, first ++ prelude) file;
+  let typed = ref [];
+  let last = ref (start_env program);
+  let each line (checked : Checked) = {
+    (if line < file_size then () else for_each (fn w -> eprintln ("warning: " ^ w)) checked.warnings);
+    last := checked.env;
+    case checked.typed do
+    | Some d -> typed := (d, checked.env) :: !typed
+    | None -> ()
+  };
+  (if !problem == None then check_program program each else ());
+  if !problem != None then ""
+  else {
+    // The instances there are at each definition
+    let with_instances (d, (env : Env)) =
+      (filter (fn (i : Instance) -> Map.has i.record_name env.values) env.instances, d);
+    current_line := 0;
+    let made = copies !last (map with_instances (reverse !typed));
+    if !problem == None then program_text made else ""
+  }
+}
+
+let () =
+  case args () do
+  | [root, file, out] -> {
+      let text = translate root file;
+      case !problem do
+      | Some message -> { eprintln ("error: " ^ message); exit 1 }
+      | None ->
+          if not (write_file (out ^ ".ll") text) then { eprintln ("error: cannot write " ^ out ^ ".ll"); exit 1 }
+          else exit (run_command "sh" ["-c", clang_script, "sh", out, out ^ ".ll", root ^ "/runtime/ls_runtime.c"])
+    }
+  | _ -> { eprintln "usage: compile ROOT FILE OUT"; exit 2 }
