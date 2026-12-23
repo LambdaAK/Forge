@@ -18,12 +18,16 @@ generated code with a small C runtime, and the Boehm garbage collector
 $ opam switch create 5.1.1 && eval "$(opam env)"
 $ opam install dune ounit2
 $ git clone https://github.com/LambdaAK/Forge && cd Forge
-$ make
+$ make install
 \end{lstlisting}
 \end{shellpanel}
 
+\noindent This puts the \texttt{forge} command in \texttt{\textasciitilde/.local/bin};
+\texttt{make install PREFIX=}\textit{dir} chooses another place. The command
+needs nothing else from the repository.
+
 \paragraph{With Docker} The repository's \texttt{Dockerfile} builds an
-image with the interpreter, the REPL and the compiler, so nothing but Docker
+image that runs the \texttt{forge} command, so nothing but Docker
 is needed:\index{Docker}
 
 \begin{shellpanel}
@@ -32,20 +36,30 @@ $ docker build -t forge:local .
 $ docker run --rm forge:local run /opt/forge/programs/minimal.forge
 3
 $ docker run --rm -it forge:local repl
-$ docker run --rm -v "$PWD":/work -w /work forge:local compile /work/hello.forge
-$ docker run --rm -v "$PWD":/work -w /work forge:local /work/a.out
+$ docker run --rm -v "$PWD":/work -w /work forge:local build hello.forge
+$ docker run --rm -v "$PWD":/work -w /work --entrypoint ./hello forge:local
 Hello, World!
 \end{lstlisting}
 \end{shellpanel}
 
 \section{The tools}
 
-All executables are built under \texttt{\_build/default/bin} and can be run
-with \texttt{dune exec}. They look for the standard prelude
-(\texttt{prelude/prelude.forge}) and the C runtime
-(\texttt{runtime/ls\_runtime.c}) by searching upwards from the current
-directory; set \texttt{FORGE\_ROOT} to the checkout when running them from
-elsewhere.
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+\toprule
+\textbf{Command} & \textbf{Purpose} \\
+\midrule
+\texttt{forge run} \textit{file} [\textit{arg} \dots] & Run a program with the interpreter; the arguments are what \fc|args ()| gives. \\
+\texttt{forge build} \textit{file} [\texttt{-o} \textit{out}] & Compile to a native executable, named after the file unless given. \texttt{-{}-emit} also writes the intermediate \texttt{.mir}, \texttt{.ll} and \texttt{.s} files next to the source. \\
+\texttt{forge check} \textit{file} & Report errors and warnings without running the program. \\
+\texttt{forge repl} [\textit{file}] & Interactive session; an optional file is loaded first. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The repository also builds these executables, under
+\texttt{\_build/default/bin}, for editors and for work on Forge itself:
 
 \begin{center}
 \small
@@ -73,6 +87,7 @@ The \texttt{Makefile} wraps the common tasks:
 \textbf{Target} & \textbf{Effect} \\
 \midrule
 \texttt{make} & Build everything. \\
+\texttt{make install} & Install the \texttt{forge} command. \\
 \texttt{make run FILE=}\textit{f} & Run \textit{f} with the interpreter. \\
 \texttt{make repl [FILE=}\textit{f}\texttt{]} & Start the REPL. \\
 \texttt{make compile-forge FILE=}\textit{f} \texttt{[OUT=}\textit{exe}\texttt{]} & Native compilation. \\
@@ -94,7 +109,7 @@ and prints its value and type. Commands start with a colon:
 
 \begin{shellpanel}
 \begin{lstlisting}
-$ dune exec ./bin/repl.exe
+$ forge repl
 λ> let square x = x * x;;
 Name : square
 function : Int -> Int

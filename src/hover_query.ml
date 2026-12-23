@@ -1057,21 +1057,21 @@ let rec walk_defns (acc_env : static_env) (acc_te : type_env) (user_byte_lo : in
       let gen_res =
         try Some (generate_defn acc_env acc_te d) with _ -> None
       in
+      let skip_hover_in_this_defn =
+        user_byte_lo > 0 && offset >= user_byte_lo && idx < prelude_defn_cap_count
+      in
       match gen_res with
       | None | Some (Error _) -> (
           (* Keep hover working even when this definition fails to typecheck.
              Try hovering within the failing defn using the accumulated prefix
              environment, then continue scanning later defs. *)
-          match safe_hover_in_defn acc_env acc_te d with
+          match if skip_hover_in_this_defn then None else safe_hover_in_defn acc_env acc_te d with
           | Some _ as r -> r
           | None ->
               walk_defns acc_env acc_te user_byte_lo lex_id offset full_tokens
                 ~prelude_defn_cap_count ~idx:(idx + 1) rest)
       | Some (Ok (nb, _, _)) ->
           let env_for_hover = nb @ acc_env in
-          let skip_hover_in_this_defn =
-            user_byte_lo > 0 && offset >= user_byte_lo && idx < prelude_defn_cap_count
-          in
           ( match
               if skip_hover_in_this_defn then None
               else safe_hover_in_defn env_for_hover acc_te d
@@ -1152,7 +1152,7 @@ let hover_type_definition_at_offset (defs : c_defn list) (tokens : Lex.token lis
 
 let hover_for_position ~(prelude : bool) ~(src_path : string) ~(source : string)
     ~(line0 : int) ~(char0 : int) : (hover_result, string) result =
-  let full_source = Prelude.prepend_to_source ~enabled:prelude ~src_path source in
+  let full_source = Prelude.prepend_to_source ~enabled:prelude source in
   let user_off = byte_offset_of_line_char source line0 char0 in
   let delta = String.length full_source - String.length source in
   let prelude_n_for_ids, prelude_n_condensed =

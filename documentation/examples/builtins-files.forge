@@ -1,0 +1,11 @@
+let path = "/tmp/forge-manual-example.txt"
+
+let () =
+  if write_file path "first\nsecond\n" && append_file path "third\n" then
+    case read_file path do
+    | Some text -> println (lines text)
+    | None -> println "cannot read it"
+  else println "cannot write it"
+
+let () = println (read_file "/no/such/file" == None)
+let () = println (args ())

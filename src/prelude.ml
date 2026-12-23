@@ -1,4 +1,4 @@
-(** Standard prelude path resolution and source concatenation.
+(** The standard prelude, and its concatenation with programs.
 
     When compiling or interpreting a user [.forge] file, the prelude text is
     prepended so canonical traits (e.g. [Monad]) are in scope. The REPL loads
@@ -7,90 +7,40 @@
 
 let prelude_basename = "prelude.forge"
 
-let normalize_abs_path (path : string) : string =
-  if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path
+(** The text of the prelude ([prelude/prelude.forge] when Forge was built). *)
+let contents () : string = Embedded.prelude
 
-let ancestor_dirs_from (start : string) : string list =
-  let rec go acc dir =
-    let dir = normalize_abs_path dir in
-    let parent = Filename.dirname dir in
-    if List.mem dir acc then List.rev acc
-    else if String.equal parent dir then List.rev (dir :: acc)
-    else go (dir :: acc) parent
+(** Whether [source] is the prelude itself, which must not be prepended to
+    itself. *)
+let is_prelude (source : string) : bool = String.equal source Embedded.prelude
+
+(** A file holding the prelude, for an editor to open: that of the source tree
+    [src_path] is in, else a copy in the temporary directory. *)
+let file_to_show ~(src_path : string) : string =
+  let same p = try String.equal (In_channel.with_open_bin p In_channel.input_all) Embedded.prelude with Sys_error _ -> false in
+  let absolute p = if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p in
+  let rec search dir =
+    let p = Filename.concat dir ("prelude/" ^ prelude_basename) in
+    if same p then Some p
+    else
+      let parent = Filename.dirname dir in
+      if String.equal parent dir then None else search parent
   in
-  go [] start
-
-let dedupe_preserve_order (paths : string list) : string list =
-  let rec go seen acc = function
-    | [] -> List.rev acc
-    | p :: rest ->
-        if List.mem p seen then go seen acc rest
-        else go (p :: seen) (p :: acc) rest
-  in
-  go [] [] paths
-
-let path_has_component ~(component : string) (path : string) : bool =
-  normalize_abs_path path |> String.split_on_char '/'
-  |> List.exists (fun p -> String.equal p component)
-
-let path_candidates () : string list =
-  let roots =
-    [
-      (match Sys.getenv_opt "DUNE_SOURCEROOT" with
-      | Some p -> normalize_abs_path p
-      | None -> normalize_abs_path (Sys.getcwd ()));
-      Sys.getcwd ();
-      Filename.dirname (normalize_abs_path Sys.executable_name);
-    ]
-  in
-  let dirs_raw =
-    roots |> List.map ancestor_dirs_from |> List.flatten |> dedupe_preserve_order
-  in
-  (* When running under Dune, cwd may be inside [_build/default]. Prefer
-     workspace/source directories over build-tree mirrors of [prelude.forge]. *)
-  let dirs =
-    let src_dirs, build_dirs =
-      List.partition
-        (fun d -> not (path_has_component ~component:"_build" d))
-        dirs_raw
-    in
-    src_dirs @ build_dirs
-  in
-  List.fold_right
-    (fun dir acc ->
-      Filename.concat dir ("prelude/" ^ prelude_basename)
-      :: Filename.concat dir prelude_basename :: acc)
-    dirs []
-
-let first_existing (paths : string list) : string option =
-  List.find_opt Sys.file_exists paths
-
-let resolved_path () : string option = first_existing (path_candidates ())
-
-let contents () : string =
-  match resolved_path () with
-  | None -> ""
-  | Some p ->
-      let ic = open_in_bin p in
-      Fun.protect
-        ~finally:(fun () -> close_in ic)
-        (fun () -> really_input_string ic (in_channel_length ic))
-
-let normalize_for_compare (path : string) : string =
-  normalize_abs_path path
-
-(** [true] if [path] is the resolved prelude file — avoid self-prepend when
-    compiling the prelude. *)
-let is_prelude_path (path : string) : bool =
-  match resolved_path () with
-  | None -> false
-  | Some pre ->
-      String.equal (normalize_for_compare path) (normalize_for_compare pre)
+  match search (Filename.dirname (absolute src_path)) with
+  | Some p -> p
+  | None -> (
+      match search (Sys.getcwd ()) with
+      | Some p -> p
+      | None ->
+          let p = Filename.concat (Filename.get_temp_dir_name ()) ("forge-" ^ prelude_basename) in
+          (if not (same p) then
+             try Out_channel.with_open_bin p (fun oc -> output_string oc Embedded.prelude)
+             with Sys_error _ -> ());
+          p)
 
 (** Prepend prelude to program source for compile / interpret. *)
-let prepend_to_source ?(enabled = true) ~(src_path : string) (source : string) :
-    string =
-  if not enabled || is_prelude_path src_path then source
+let prepend_to_source ?(enabled = true) (source : string) : string =
+  if not enabled || is_prelude source then source
   else
     let p = contents () in
     if p = "" then source else p ^ "\n" ^ source

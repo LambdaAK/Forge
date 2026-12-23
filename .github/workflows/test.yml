@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.2"
+      - run: sudo apt-get update && sudo apt-get install -y clang libgc-dev pkg-config
+      - run: opam install -y dune ounit2
+      - run: opam exec -- dune build
+      - run: opam exec -- dune test
+      - name: Install, and use Forge from another folder
+        run: |
+          opam exec -- make install PREFIX="$RUNNER_TEMP/forge"
+          cd "$(mktemp -d)"
+          echo 'let () = println (sum [1, 2, 3])' > sum.forge
+          test "$("$RUNNER_TEMP/forge/bin/forge" run sum.forge)" = 6
+          "$RUNNER_TEMP/forge/bin/forge" build sum.forge
+          test "$(./sum)" = 6

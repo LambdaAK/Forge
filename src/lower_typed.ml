@@ -470,6 +470,7 @@ let rec match_pat (fc : fctx) (env : env) (p : pat) (op : operand) (fail : strin
 let prim_arity (p : string) : int =
   match p with
   | "str_slice" -> 3
+  | "write_file" | "append_file" -> 2
   | "+." | "-." | "*." | "/." | "int_eq" | "float_eq" | "str_eq" | "char_eq" | "bool_eq" | "unit_eq"
   | "int_compare" | "float_compare" | "str_compare" | "char_compare" | "bool_compare"
   | "unit_compare" ->
@@ -484,6 +485,17 @@ let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : 
   | "print", [ s ] ->
       emit fc (VoidCall ("print", [ s ]));
       ConstUnit
+  | ("eprint" | "exit"), [ x ] ->
+      ignore (assign fc (Call ("ls_" ^ p, [ x ])));
+      ConstUnit
+  | "args", [ _ ] -> assign fc (Call ("ls_args", []))
+  | "prim_read_line", [ _ ] -> assign fc (Call ("ls_read_line", []))
+  | ("prim_read_file" | "prim_str_to_float"), [ x ] ->
+      let n = String.length "prim_" in
+      assign fc (Call ("ls_" ^ String.sub p n (String.length p - n), [ x ]))
+  | ("write_file" | "append_file"), [ path; s ] ->
+      let ok = assign fc (Call ("ls_" ^ p, [ path; s ])) in
+      assign fc (ICmp (Ne, ok, ConstI64 0))
   | "int_to_str", [ x ] -> assign fc (Call ("int_to_str", [ x ]))
   | "int_to_float", [ x ] -> assign fc (Call ("ls_int_to_float", [ x ]))
   | "float_to_int", [ x ] -> assign fc (Call ("ls_float_to_int", [ x ]))
@@ -626,6 +638,16 @@ let rec lower (fc : fctx) (env : env) (e : expr) : operand =
           (fun (p, body) ->
             let next = fresh "L" in
             let env' = match_pat fc env p v next in
+            let body =
+              match body.e with
+              | If (guard, body, { e = Global n; _ }) when String.equal n Env.next_arm ->
+                  let g = lower fc env' guard in
+                  let taken = fresh "L" in
+                  close fc (BrCond (g, taken, next));
+                  open_block fc taken;
+                  body
+              | _ -> body
+            in
             let r = lower fc env' body in
             let from = fc.label in
             close fc (Br join);

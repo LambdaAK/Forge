@@ -20,6 +20,7 @@ type token_type =
   | Pipe
   | Pipeline
   | Case
+  | When
   | Do
   | Plus
   | Minus
@@ -146,6 +147,7 @@ let string_of_token_type : token_type -> string = function
   | Pipe -> "<pipe>"
   | Pipeline -> "<pipeline |>"
   | Case -> "<case>"
+  | When -> "<when>"
   | Do -> "<do>"
   | Semicolon -> "<semicolon>"
   | Enum -> "<enum>"
@@ -197,6 +199,7 @@ let source_of_token_type : token_type -> string = function
   | Pipe -> "|"
   | Pipeline -> "|>"
   | Case -> "case"
+  | When -> "when"
   | Do -> "do"
   | Plus -> "+"
   | Minus -> "-"
@@ -425,6 +428,7 @@ let keywords =
     ("fn", Fn);
     ("for", For);
     ("case", Case);
+    ("when", When);
     ("do", Do);
     ("Float", FloatType);
     ("of", Of);
@@ -731,7 +735,237 @@ let separate_impl_methods (tokens : token list) : token list =
   in
   go [] None None false tokens
 
-let lex (lst : char list) : token list =
+(** Whether an expression can end, or start, with this token. *)
+let ends_expression : token_type -> bool = function
+  | Id _ | Integer _ | FloatToken _ | Boolean _ | CharToken _ | StringToken _ | Unit | RParen
+  | RBracket | RBrace ->
+      true
+  | _ -> false
+
+let starts_expression : token_type -> bool = function
+  | Id _ | Integer _ | FloatToken _ | Boolean _ | CharToken _ | StringToken _ | Unit | LParen
+  | LBracket | LBrace ->
+      true
+  | _ -> false
+
+(** {1 [deriving Show]}
+
+    [type T = ... deriving Show] is the type followed by an [impl Show for T],
+    written here as source text. A type prints as the program would write its
+    values, except that strings and characters have no quotes. *)
+
+type field_type =
+  | Named of string * field_type list  (** [T<a, b>], a type parameter or a basic type *)
+  | Tuple of field_type list
+  | Record of (string * field_type) list
+  | Arrow_type
+
+(** Reads the tokens of a type; [None] if they are not one. *)
+let rec read_type (toks : token list) : (field_type * token list) option =
+  match read_simple_type toks with
+  | Some (_, { token_type = Arrow; _ } :: rest) -> (
+      match read_type rest with Some (_, rest) -> Some (Arrow_type, rest) | None -> None)
+  | r -> r
+
+and read_simple_type = function
+  | { token_type = IntegerType | BooleanType | StringType | CharType | UnitType | FloatType; _ } :: rest ->
+      Some (Named ("", []), rest)
+  | { token_type = Id n; _ } :: { token_type = Relop "<"; _ } :: rest -> (
+      match read_types (Relop ">") rest with Some (ts, rest) -> Some (Named (n, ts), rest) | None -> None)
+  | { token_type = Id _; _ } :: { token_type = Dot; _ } :: ({ token_type = Id _; _ } :: _ as rest) ->
+      read_simple_type rest
+  | { token_type = Id n; _ } :: rest -> Some (Named (n, []), rest)
+  | { token_type = LParen; _ } :: rest -> (
+      match read_types RParen rest with
+      | Some ([ t ], rest) -> Some (t, rest)
+      | Some (ts, rest) -> Some (Tuple ts, rest)
+      | None -> None)
+  | { token_type = LBracket; _ } :: rest -> (
+      match read_types RBracket rest with
+      | Some ([ t ], rest) -> Some (Named ("List", [ t ]), rest)
+      | _ -> None)
+  | { token_type = LBrace; _ } :: rest ->
+      let rec fields acc = function
+        | { token_type = Id f; _ } :: { token_type = Colon; _ } :: rest -> (
+            match read_type rest with
+            | Some (t, { token_type = Comma; _ } :: rest) -> fields ((f, t) :: acc) rest
+            | Some (t, { token_type = RBrace; _ } :: rest) -> Some (Record (List.rev ((f, t) :: acc)), rest)
+            | _ -> None)
+        | _ -> None
+      in
+      fields [] rest
+  | _ -> None
+
+(** Types separated by commas, up to [close]. *)
+and read_types (close : token_type) (toks : token list) : (field_type list * token list) option =
+  match read_type toks with
+  | Some (t, { token_type = Comma; _ } :: rest) -> (
+      match read_types close rest with Some (ts, rest) -> Some (t :: ts, rest) | None -> None)
+  | Some (t, { token_type = c; _ } :: rest) when c = close -> Some ([ t ], rest)
+  | _ -> None
+
+type declared = {
+  name : string;
+  params : string list;
+  body : [ `Sum of (string * field_type option) list | `Record of (string * field_type) list | `Other ];
+}
+
+(** The declarations after [type] or [type rec]. *)
+let rec read_declared (toks : token list) : (declared list * token list) option =
+  let rec ctors acc = function
+    | { token_type = Pipe; _ } :: { token_type = Id c; _ } :: { token_type = Of; _ } :: rest -> (
+        match read_type rest with Some (t, rest) -> ctors ((c, Some t) :: acc) rest | None -> None)
+    | { token_type = Pipe; _ } :: { token_type = Id c; _ } :: rest -> ctors ((c, None) :: acc) rest
+    | rest -> Some (List.rev acc, rest)
+  in
+  let body name params rest =
+    let result =
+      match rest with
+      | { token_type = Pipe; _ } :: _ -> (
+          match ctors [] rest with Some (cs, rest) -> Some (`Sum cs, rest) | None -> None)
+      | _ -> (
+          match read_type rest with
+          | Some (Record fs, rest) -> Some (`Record fs, rest)
+          | Some (_, rest) -> Some (`Other, rest)
+          | None -> None)
+    in
+    match result with
+    | Some (body, { token_type = And; _ } :: rest) -> (
+        match read_declared rest with
+        | Some (ds, rest) -> Some ({ name; params; body } :: ds, rest)
+        | None -> None)
+    | Some (body, rest) -> Some ([ { name; params; body } ], rest)
+    | None -> None
+  in
+  match toks with
+  | { token_type = Id name; _ } :: { token_type = Equals; _ } :: rest -> body name [] rest
+  | { token_type = Id name; _ } :: { token_type = Relop "<"; _ } :: rest -> (
+      match read_types (Relop ">") rest with
+      | Some (ts, { token_type = Equals; _ } :: rest) ->
+          body name (List.map (function Named (n, _) -> n | _ -> "") ts) rest
+      | _ -> None)
+  | _ -> None
+
+let rec mentions (names : string list) (t : field_type) : bool =
+  match t with
+  | Named (n, ts) -> List.mem n names || List.exists (mentions names) ts
+  | Tuple ts -> List.exists (mentions names) ts
+  | Record fs -> List.exists (fun (_, t) -> mentions names t) fs
+  | Arrow_type -> false
+
+let derived_show (group : declared list) : string =
+  (* Instances are defined one after the other. The types of a group need each
+     other, so these are printed by functions, and the instances call them. *)
+  let mutual = match group with [ _ ] -> [] | _ -> List.map (fun d -> d.name) group in
+  let counter = ref 0 in
+  let fresh () = incr counter; Printf.sprintf "__v%d" !counter in
+  let sequence l = String.concat " ^ \", \" ^ " l in
+  let rec print (t : field_type) (e : string) : string =
+    match t with
+    | t when not (mentions mutual t) -> "show " ^ e
+    | Named (n, _) when List.mem n mutual -> Printf.sprintf "__show_%s %s" n e
+    | Named ((("List" | "Option") as n), [ t ]) ->
+        let x = fresh () in
+        Printf.sprintf "__show_%s (fn %s -> %s) %s" (String.lowercase_ascii n) x (print t x) e
+    | Tuple ts ->
+        let xs = List.map (fun _ -> fresh ()) ts in
+        Printf.sprintf "(case %s do | (%s) -> %s)" e (String.concat ", " xs) (tuple ts xs)
+    | Record fs ->
+        let x = fresh () in
+        Printf.sprintf "(let %s = %s in %s)" x e (record fs x)
+    | Named (n, _) ->
+        lex_error
+          (Printf.sprintf
+             "cannot derive Show: `%s` holds a type of the same `type rec ... and ...` (only lists, options, \
+              tuples and records can)"
+             n)
+    | Arrow_type -> "show " ^ e
+  and tuple ts xs = "\"(\" ^ " ^ sequence (List.map2 print ts xs) ^ " ^ \")\""
+  and record fs x =
+    let field (f, t) = Printf.sprintf "\"%s: \" ^ %s" f (print t (Printf.sprintf "%s.%s" x f)) in
+    "\"{ \" ^ " ^ sequence (List.map field fs) ^ " ^ \" }\""
+  in
+  let shown (d : declared) : string =
+    match d.body with
+    | `Record fs -> record fs "__x"
+    | `Sum cs ->
+        let arm (c, payload) =
+          match payload with
+          | None -> Printf.sprintf "| %s -> \"%s\"" c c
+          | Some (Tuple ts) ->
+              let xs = List.map (fun _ -> fresh ()) ts in
+              Printf.sprintf "| %s (%s) -> \"%s \" ^ %s" c (String.concat ", " xs) c (tuple ts xs)
+          | Some t ->
+              let x = fresh () in
+              let s = print t x in
+              let nested =
+                match t with
+                | Named (n, _) -> n <> "" && n <> "List" && not (List.mem n d.params)
+                | _ -> false
+              in
+              Printf.sprintf "| %s %s -> \"%s \" ^ %s" c x c
+                (if nested then Printf.sprintf "__show_argument (%s)" s else s)
+        in
+        "case __x do " ^ String.concat " " (List.map arm cs)
+    | `Other -> lex_error "`deriving Show` is for types with constructors and for records"
+  in
+  let used d p =
+    let in_type t = mentions [ p ] t in
+    match d.body with
+    | `Sum cs -> List.exists (fun (_, t) -> Stdlib.Option.fold ~none:false ~some:in_type t) cs
+    | `Record fs -> List.exists (fun (_, t) -> in_type t) fs
+    | `Other -> false
+  in
+  let functions =
+    if mutual = [] then ""
+    else
+      "let rec "
+      ^ String.concat " and " (List.map (fun d -> Printf.sprintf "__show_%s __x = %s" d.name (shown d)) group)
+      ^ "\n"
+  in
+  let instance d =
+    let head = if d.params = [] then d.name else Printf.sprintf "%s<%s>" d.name (String.concat ", " d.params) in
+    let needed =
+      match List.filter (used d) d.params with
+      | [] -> ""
+      | ps -> " requires " ^ String.concat ", " (List.map (Printf.sprintf "Show<%s>") ps)
+    in
+    Printf.sprintf "impl Show for %s%s where show __x = %s end\n" head needed
+      (if mutual = [] then shown d else Printf.sprintf "__show_%s __x" d.name)
+  in
+  functions ^ String.concat "" (List.map instance group)
+
+(** Replace each [deriving Show] by the definitions it stands for, whose
+    tokens are at its place in the source. *)
+let expand_deriving (lex_source : string -> token list) (tokens : token list) : token list =
+  let rec go acc = function
+    | [] -> List.rev acc
+    | ({ token_type = Type; _ } as t) :: rest -> (
+        let declared, after_rec =
+          match rest with
+          | ({ token_type = Rec; _ } as r) :: rest -> ([ r; t ], rest)
+          | _ -> ([ t ], rest)
+        in
+        match read_declared after_rec with
+        | Some (group, ({ token_type = Id "deriving"; _ } as d) :: rest') -> (
+            let rec before acc l = if l == rest' then List.tl acc else before (List.hd l :: acc) (List.tl l) in
+            let typ = before (declared @ acc) after_rec in
+            line_of_lex_error := d.line;
+            match rest' with
+            | ({ token_type = Id "Show"; _ } as s) :: rest' ->
+                (match rest' with
+                | { token_type = Comma; _ } :: _ -> lex_error "only `Show` can be derived"
+                | _ -> ());
+                let text = derived_show group in
+                let place t = { t with line = d.line; byte_start = s.byte_end; byte_end = s.byte_end } in
+                go (List.rev_append (List.map place (lex_source text)) typ) rest'
+            | _ -> lex_error "only `Show` can be derived")
+        | _ -> go (t :: acc) rest)
+    | t :: rest -> go (t :: acc) rest
+  in
+  if List.exists (fun t -> t.token_type = Id "deriving") tokens then go [] tokens else tokens
+
+let rec lex (lst : char list) : token list =
   let line_number : int ref = ref 1 in
   let byte_offset : int ref = ref 0 in
   line_of_lex_error := 1;
@@ -754,11 +988,11 @@ let lex (lst : char list) : token list =
     let start = !byte_offset and line = !line_number in
     bump_chars lst (consumed lst rest);
     let tok = { token_type = tt; line; byte_start = start; byte_end = !byte_offset } in
-    tok :: lex rest
+    tok :: lex_from rest
   and skip (lst : char list) (rest : char list) : token list =
     bump_chars lst (consumed lst rest);
-    lex rest
-  and lex (lst : char list) : token list =
+    lex_from rest
+  and lex_from (lst : char list) : token list =
     line_of_lex_error := !line_number;
     (* Check for keywords first *)
     match find_leading_keyword_if_it_exists lst keywords with
@@ -821,7 +1055,8 @@ let lex (lst : char list) : token list =
                     in
                     lex_error ("unexpected character " ^ shown))))
   in
-  separate_impl_methods (lex lst)
+  let tokens = lex_from lst in
+  separate_impl_methods (expand_deriving (fun text -> lex (List.of_seq (String.to_seq text))) tokens)
 
 let rec remove_line_numbers (tokens : token list) : token_type list =
   match tokens with

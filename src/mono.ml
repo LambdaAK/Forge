@@ -410,6 +410,10 @@ let rec is_value (e : c_expr) : bool =
   | EApp (EId (c, _), a) -> (String.equal c nil_name || ctor_tag c <> None) && is_value a
   | _ -> false
 
+(** The primitives that do more than compute a value. *)
+let effects =
+  [ "print"; "eprint"; "exit"; "prim_read_line"; "prim_read_file"; "write_file"; "append_file" ]
+
 (** Whether [e] mentions something that may print: a definition that does, or
     a local function (which may be anything). *)
 let may_print (ctx : ctx) (e : c_expr) : bool =
@@ -421,7 +425,7 @@ let may_print (ctx : ctx) (e : c_expr) : bool =
           match SM.find_opt x ctx.scope with
           | Some _ -> (
               match head_form (raw_ty ctx e) with FunctionType _ -> true | _ -> false)
-          | None -> String.equal x "print" || Hashtbl.mem printing x
+          | None -> List.mem x effects || Hashtbl.mem printing x
         then found := true
     | _ -> ());
     ignore (Specialize.map_children (fun b x -> go b x; x) bound e)
@@ -579,7 +583,7 @@ and poly_bindings (ctx : ctx) (v : poly_val) : (pat * expr) list =
   then
     unsupported
       ("`" ^ String.concat "`, `" (List.map fst v.v_types)
-     ^ "` holds polymorphic functions used at several types, and computing it may print");
+     ^ "` holds polymorphic functions used at several types, and computing it may print or read");
   base
   @ List.map
       (fun (key, (n, th)) ->
@@ -603,6 +607,7 @@ and conv ?expect (ctx : ctx) (e : c_expr) : expr =
   | EUnit -> { e = Unit; ty = UnitType }
   | ENil -> { e = Nil; ty = (match expect with Some t -> t | None -> CListType UnitType) }
   | EApp (EId (n, _), EUnit) when String.equal n nil_name -> mk Nil
+  | EId (x, _) when String.equal x Env.next_arm -> mk (Global x)
   | EId (x, _) -> conv_id ctx e x
   | EApp (a, b) ->
       let a' = conv ctx a in

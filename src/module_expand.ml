@@ -212,6 +212,7 @@ let rec bound_ids_in_sub_pat : sub_pat -> string list = function
 and bound_ids_in_pat : pat -> string list = function
   | SubPat sp -> bound_ids_in_sub_pat sp
   | LocPat (_, p) -> bound_ids_in_pat p
+  | OrPat ps -> List.concat_map bound_ids_in_pat ps
   | ConsPat (sp, p) -> bound_ids_in_sub_pat sp @ bound_ids_in_pat p
 
 let collect_value_bindings (path : string list) (pat : pat) (sym : symbols) :
@@ -332,6 +333,7 @@ and rewrite_pat_local (sym : symbols) (path : string list)
   match p with
   | SubPat sp -> SubPat (rewrite_sub_pat_local sym path uses sp)
   | LocPat (l, p) -> LocPat (l, rewrite_pat_local sym path uses p)
+  | OrPat ps -> OrPat (List.map (rewrite_pat_local sym path uses) ps)
   | ConsPat (sp, rest) ->
       ConsPat
         (rewrite_sub_pat_local sym path uses sp, rewrite_pat_local sym path uses rest)
@@ -361,6 +363,7 @@ and qualify_pat_top (sym : symbols) (path : string list) (uses : string list lis
   match p with
   | SubPat sp -> SubPat (qualify_sub_pat_top sym path uses sp)
   | LocPat (l, p) -> LocPat (l, qualify_pat_top sym path uses p)
+  | OrPat ps -> OrPat (List.map (qualify_pat_top sym path uses) ps)
   | ConsPat (sp, rest) ->
       ConsPat
         (qualify_sub_pat_top sym path uses sp, qualify_pat_top sym path uses rest)
@@ -677,6 +680,12 @@ let method_names_of_trait_items (items : trait_item list) : StringSet.t =
 let qualify_decl_name (path : string list) (name : string) : string =
   if String.contains name '.' then name else qualify path name
 
+(** The name of a type declared as [name] in [path]. *)
+let type_decl_name (sym : symbols) (path : string list) (name : string) : string =
+  match Hashtbl.find_opt sym.types (scoped_key path name) with
+  | Some fq when not (String.contains name '.') -> fq
+  | _ -> qualify_decl_name path name
+
 let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
     (uses : string list list) (d : defn) : defn list =
   match d with
@@ -716,14 +725,14 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
   | TypeDef (name, args, body) ->
       [
         TypeDef
-          ( qualify_decl_name path name,
+          ( type_decl_name sym path name,
             args,
             rewrite_compound_type sym path uses body );
       ]
   | SumTypeDef (name, args, ctors) ->
       [
         SumTypeDef
-          ( qualify_decl_name path name,
+          ( type_decl_name sym path name,
             args,
             List.map
               (fun (c, payload) ->
@@ -734,7 +743,7 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
   | SumTypeDefRec (name, args, ctors) ->
       [
         SumTypeDefRec
-          ( qualify_decl_name path name,
+          ( type_decl_name sym path name,
             args,
             List.map
               (fun (c, payload) ->
@@ -747,7 +756,7 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
         SumTypeDefMutRec
           (List.map
              (fun (name, args, ctors) ->
-               ( qualify_decl_name path name,
+               ( type_decl_name sym path name,
                  args,
                  List.map
                    (fun (c, payload) ->
@@ -830,13 +839,66 @@ let rec has_expandables_defn (d : defn) : bool =
 and has_expandables (defns : defn list) : bool =
   List.exists has_expandables_defn defns
 
-let expand_program (defns : defn list) : defn list =
-  let defns = Macro_expand.expand_program defns in
-  if not (has_expandables defns) then defns
+let take_drop (n : int) (l : 'a list) : 'a list * 'a list =
+  (List.filteri (fun i _ -> i < n) l, List.filteri (fun i _ -> i >= n) l)
+
+(** The names of the program [user], and those of the modules of [prelude] it
+    does not declare again. The top-level names of the prelude stand for
+    themselves, so that any name of the program goes before them. *)
+let user_symbols (prelude : symbols) (user : defn list) : symbols =
+  let sym = make_symbols () in
+  let declared = List.filter_map (function ModDef (name, _) -> Some name | _ -> None) user in
+  let visible key =
+    let path = List.hd (String.split_on_char '|' key) in
+    path <> "" && not (List.mem (List.hd (String.split_on_char '.' path)) declared)
+  in
+  let copy from into = Hashtbl.iter (fun k v -> if visible k then Hashtbl.replace into k v) from in
+  copy prelude.values sym.values;
+  copy prelude.types sym.types;
+  copy prelude.ctors sym.ctors;
+  copy prelude.traits sym.traits;
+  copy prelude.methods sym.methods;
+  copy prelude.modules sym.modules;
+  collect_declared_symbols [] sym user;
+  sym
+
+(** Sum types declared in [defns] outside modules, with their constructors. *)
+let sum_types (defns : defn list) : (string * string list) list =
+  let entry (n, _, cs) = (n, List.sort compare (List.map fst cs)) in
+  List.concat_map
+    (function
+      | SumTypeDef (n, p, cs) | SumTypeDefRec (n, p, cs) -> [ entry (n, p, cs) ]
+      | SumTypeDefMutRec group -> List.map entry group
+      | TypeDef (n, _, _) -> [ (n, []) ]
+      | _ -> [])
+    defns
+
+(** Expand the modules of [defns], whose first [prelude] definitions are the
+    prelude's. Also gives the number of definitions these become.
+    [rename_replaced]: a type of the prelude that the program declares in
+    another way is renamed, so that the instances for it are not taken for
+    instances of the program's type. *)
+let expand_program_with_prelude ?(rename_replaced = false) ~(prelude : int) (defns : defn list) :
+    defn list * int =
+  let pre, user = take_drop prelude (Macro_expand.expand_program defns) in
+  if not (has_expandables pre || has_expandables user) then (pre @ user, prelude)
   else
     let sym = make_symbols () in
-    collect_declared_symbols [] sym defns;
-    rewrite_top_defns sym [] [] defns
+    collect_declared_symbols [] sym pre;
+    if rename_replaced then (
+      let user_types = sum_types user in
+      List.iter
+        (fun (n, ctors) ->
+          match List.assoc_opt n user_types with
+          | Some ctors' when ctors <> ctors' ->
+              Hashtbl.replace sym.types (scoped_key [] n) ("Prelude." ^ n)
+          | _ -> ())
+        (sum_types pre));
+    let pre' = rewrite_top_defns sym [] [] pre in
+    (pre' @ rewrite_top_defns (user_symbols sym user) [] [] user, List.length pre')
+
+let expand_program (defns : defn list) : defn list =
+  fst (expand_program_with_prelude ~prelude:0 defns)
 
 let collect_active_toplevel_uses (sym : symbols) (defns : defn list) :
     string list list =
@@ -849,9 +911,11 @@ let collect_active_toplevel_uses (sym : symbols) (defns : defn list) :
   in
   go [] defns
 
-let expand_expr_in_context (context_defns : defn list) (e : expr) : expr =
-  let e = Macro_expand.expand_expr_in_context context_defns e in
-  let sym = make_symbols () in
-  collect_declared_symbols [] sym context_defns;
-  let uses = collect_active_toplevel_uses sym context_defns in
+(** Expand [e], which follows the definitions [prelude] and [user]. *)
+let expand_expr_in_context ~(prelude : defn list) ~(user : defn list) (e : expr) : expr =
+  let e = Macro_expand.expand_expr_in_context (prelude @ user) e in
+  let prelude_sym = make_symbols () in
+  collect_declared_symbols [] prelude_sym prelude;
+  let sym = user_symbols prelude_sym user in
+  let uses = collect_active_toplevel_uses sym user in
   rewrite_expr sym [] uses StringSet.empty e

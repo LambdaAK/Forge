@@ -445,6 +445,7 @@ open ParserUtils
 
 module rec PatParser : sig
   val pat_parser : pat parser
+  val alternatives_parser : pat parser
 end = struct
   module rec SubPatParser : sig
     val sub_pat_parser : sub_pat parser
@@ -525,10 +526,13 @@ end = struct
       in
       return (CharPat c)
 
-    let nil_pat_parser : sub_pat parser =
+    (* [[p, q]] is [p :: q :: []]. *)
+    let list_pat_parser : sub_pat parser =
       let* () = expect_token LBracket in
+      let* pats = parse_sep_delim PatParser.alternatives_parser Comma in
       let* () = expect_token RBracket in
-      return NilPat
+      if pats = [] then return NilPat
+      else return (Pat (List.fold_right (fun p l -> ConsPat (Pat p, l)) pats (SubPat NilPat)))
 
     let infix_pat_parser : sub_pat parser =
       let* s =
@@ -560,7 +564,7 @@ end = struct
     (* [(p : T)] inside a pattern, e.g. [Some (x : Int)]. *)
     let annot_pat_parser : sub_pat parser =
       let* () = expect_token LParen in
-      let* p = PatParser.pat_parser in
+      let* p = PatParser.alternatives_parser in
       let* () = expect_token Colon in
       let* ct = CompoundTypeParser.compound_type_parser in
       let* () = expect_token RParen in
@@ -568,7 +572,7 @@ end = struct
 
     let vector_pat_parser : sub_pat parser =
       let* () = expect_token LParen in
-      let* pats = parse_sep_delim PatParser.pat_parser Comma in
+      let* pats = parse_sep_delim PatParser.alternatives_parser Comma in
       let* () = expect_token RParen in
       return (VectorPat pats)
 
@@ -581,7 +585,7 @@ end = struct
             | _ -> None)
         in
         (let* () = expect_token Colon in
-         let* p = PatParser.pat_parser in
+         let* p = PatParser.alternatives_parser in
          return (field_name, p))
         <|>
         (* Punning: [{ x, y }] binds fields [x] and [y] to variables of the
@@ -601,7 +605,7 @@ end = struct
           string_pat_parser;
           char_pat_parser;
           id_pat_parser;
-          nil_pat_parser;
+          list_pat_parser;
           infix_pat_parser;
           paren_infix_pat_parser;
           wildcard_pat_parser;
@@ -613,6 +617,9 @@ end = struct
 
   and PatParser : sig
     val pat_parser : pat parser
+
+    val alternatives_parser : pat parser
+    (** [p | q]: in brackets, and in the arms of a [case]. *)
   end = struct
     let rec pat_parser () : pat parser =
       let* sub_pat = SubPatParser.sub_pat_parser in
@@ -628,7 +635,7 @@ end = struct
     (** Whether a value of its type may fail to match (constructors count,
         whatever their type). *)
     let rec refutable : pat -> bool = function
-      | ConsPat _ | LocPat _ -> true
+      | ConsPat _ | LocPat _ | OrPat _ -> true
       | SubPat sp -> (
           match sp with
           | IdPat _ | UnitPat | WildcardPat | InfixPat _ -> false
@@ -642,6 +649,15 @@ end = struct
       match pat_parser () tokens with
       | Some (p, rest) when !Loc.enabled && refutable p -> Some (LocPat (position tokens, p), rest)
       | r -> r
+
+    let alternatives_parser : pat parser =
+      let* p = pat_parser in
+      let* others =
+        parse_several
+          (let* () = expect_token Pipe in
+           pat_parser)
+      in
+      return (if others = [] then p else OrPat (p :: others))
   end
 
   include PatParser
@@ -1247,12 +1263,22 @@ end = struct
            return_type_option ))
 
   and branch_parser () : switch_branch parser =
-    (* | pat -> expr *)
+    (* | pat -> expr, | p | q when guard -> expr *)
     let* () = expect_token Pipe in
-    let* pat = PatParser.pat_parser in
+    let* pat = PatParser.alternatives_parser in
+    let* guard =
+      (let* () = expect_token When in
+       let* g = expr_parser () in
+       return (Some g))
+      <|> return None
+    in
     let* () = expect_token Arrow in
     let* expr = expr_parser () in
-    return (pat, expr)
+    return
+      ( pat,
+        match guard with
+        | None -> expr
+        | Some g -> Ternary (g, expr, id_to_expr Env.next_arm) )
 
   and switch_parser () : expr parser =
     (* case e do branches *)
@@ -2275,6 +2301,12 @@ and parse_one_program (tokens : Lex.token list) : program =
           | true, Some (Id _ | Integer _ | FloatToken _ | StringToken _ | CharToken _ | Boolean _ | LParen) ->
               near at
               ^ " (top-level code must be a definition such as `let () = …`)"
+          | _, _
+            when at > 0 && at < total
+                 && (match arr.(at).Lex.token_type with If | Case | Fn | Let -> true | _ -> false)
+                 && Lex.ends_expression arr.(at - 1).Lex.token_type
+                 && arr.(at).Lex.line > arr.(at - 1).Lex.line ->
+              near at ^ " (to do one thing and then another, put `;` between them, inside `{ }`)"
           | _ -> near at
         in
         raise (Parse_error (msg, line_of_index at))

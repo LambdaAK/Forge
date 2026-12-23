@@ -70,9 +70,10 @@ starting with one of them.
 
 \subsection*{Patterns and types}
 \begin{ebnf}
+\prodn{alternatives}{\nt{pattern} $\{$\tk{|} \nt{pattern}$\}$}
 \prodn{pattern}{\nt{subpattern} $[$ \tk{::} \nt{pattern} $]$}
-\prodn{subpattern}{\nt{name} $|$ \tk{\_} $|$ \nt{literal} $|$ \tk{-}\nt{int} $|$ \tk{()} $|$ \tk{[]}}
-\alt{\tk{(} \nt{pattern} $\{$\tk{,} \nt{pattern}$\}$ \tk{)} $|$ \tk{\{} \nt{name} $[$\tk{:} \nt{pattern}$]$ $\{$\tk{,} \ldots$\}$ \tk{\}}}
+\prodn{subpattern}{\nt{name} $|$ \tk{\_} $|$ \nt{literal} $|$ \tk{-}\nt{int} $|$ \tk{()} $|$ \tk{[} $[$\nt{alternatives} $\{$\tk{,} \nt{alternatives}$\}]$ \tk{]}}
+\alt{\tk{(} \nt{alternatives} $\{$\tk{,} \nt{alternatives}$\}$ \tk{)} $|$ \tk{\{} \nt{name} $[$\tk{:} \nt{alternatives}$]$ $\{$\tk{,} \ldots$\}$ \tk{\}}}
 \alt{\nt{Name} $[$ \nt{subpattern} $]$}
 \prodn{type}{\nt{tfactor} $[$ \tk{->} \nt{type} $]$}
 \prodn{tfactor}{\tk{Int} $|$ \tk{Float} $|$ \tk{Bool} $|$ \tk{Char} $|$ \tk{String} $|$ \tk{Unit} $|$ \nt{tyvar}}

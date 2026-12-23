@@ -18,6 +18,8 @@ binds the pattern's variables.
 \tc{42}, \tc{-1}, \tc{'c'}, \tc{"text"}, \tc{true}, \tc{()} & exactly that literal \\
 \tc{[]} & the empty list \\
 \tc{p1 :: p2} & a non-empty list whose head matches \tc{p1} and tail \tc{p2} \\
+\tc{[p1, p2]} & a list of exactly these elements \\
+\tc{p1 | p2} & what \tc{p1} or \tc{p2} matches (in \tc{case} arms only) \\
 \tc{(p1, p2, p3)} & a tuple, component by component \\
 \tc{{ f: p, g }} & a record whose field \tc{f} matches \tc{p}; \tc{g} alone binds field \tc{g} to a variable \tc{g}; other fields are ignored \\
 \tc{C} & the constant constructor \tc{C} \\
@@ -28,9 +30,17 @@ binds the pattern's variables.
 \end{center}
 
 Patterns nest freely: \fc|Some (x :: _)| matches an option holding a
-non-empty list. A variable may appear only once in a pattern. List
-patterns are written with \fc|::| and \fc|[]| (there is no
-\fc|[x, y]| pattern: write \fc|x :: y :: []|).
+non-empty list. A variable may appear only once in a pattern.
+
+\section{Alternatives and guards}
+\index{guards}\index{when@\texttt{when}}
+The alternatives of \fc@p1 | p2@ are tried from left to right, and must bind
+the same variables. Inside another pattern they are written in brackets:
+\fc@Some (1 | 2)@. An arm can have a \emph{guard}, \fc@| p when e -> ...@:
+it is taken only if \fc|e|, which can use the variables of \fc|p|, is
+\fc|true|; otherwise the next arm is tried.
+
+\forgeexample{patterns-guards}
 
 \section{Refutable patterns}
 A pattern that can fail --- a literal, a constructor of a type with several
@@ -48,6 +58,7 @@ Both back ends check every \fc|case|, using the type of the value matched:
 \begin{itemize}
   \item If some value matches no arm, the \fc|case| is \emph{not
     exhaustive}; the warning shows one such value.
+  \item An arm with a guard does not count as covering what it matches.
   \item If an arm can never be reached because the arms before it cover
     everything it matches, it is \emph{redundant}.
 \end{itemize}

@@ -244,18 +244,28 @@
     empty = []
   end
 
-  // [show [1, 2, 3]] is "[1, 2, 3]". Written with self-recursion only:
-  // [show t] is "[e2, e3]", whose leading "[" is replaced by "e1, ".
+  // The first n elements, and the others.
+  let rec take n xs =
+    if n <= 0 then []
+    else case xs do | [] -> [] | x :: t -> x :: take (n - 1) t
+
+  let rec drop n xs =
+    if n <= 0 then xs
+    else case xs do | [] -> [] | _ :: t -> drop (n - 1) t
+
+  // join ", " ["a", "b"] is "a, b".
+  let join sep strings =
+    let rec go half l =
+      case l do
+      | [] -> ""
+      | x :: [] -> x
+      | _ -> go (half / 2) (take half l) ^ sep ^ go ((list_length l - half) / 2) (drop half l)
+    in
+    go (list_length strings / 2) strings
+
+  // [show [1, 2, 3]] is "[1, 2, 3]".
   impl Show for List<a> requires Show<a> where
-    show x =
-      case x do
-      | [] -> "[]"
-      | h :: t ->
-          case t do
-          | [] -> "[" ^ show h ^ "]"
-          | _ ->
-              let rest = show t in
-              "[" ^ show h ^ ", " ^ str_slice rest 1 (str_length rest)
+    show xs = "[" ^ join ", " (map show xs) ^ "]"
   end
   
   // Tuples: [show (1, true)] is "(1, true)".
@@ -409,3 +419,295 @@
         (case digits cs 0 do
         | Some n -> if n < 0 && 0 - n < 0 then None else Some (0 - n)
         | None -> None)
+
+
+// ---------------------------------------------------------------------------
+// Input and output. Reading gives None at the end of the input, or if the
+// file cannot be read.
+
+let read_line () = case prim_read_line () do | line :: _ -> Some line | [] -> None
+
+let read_lines () =
+  let rec go acc = case prim_read_line () do | line :: _ -> go (line :: acc) | [] -> acc in
+  reduce_left (fn acc -> fn x -> x :: acc) [] (go [])
+
+let read_file path = case prim_read_file path do | text :: _ -> Some text | [] -> None
+
+let eprintln x = eprint (show x ^ "\n")
+
+// The number written in s: digits, then an optional fraction and exponent.
+let str_to_float s = case prim_str_to_float s do | x :: _ -> Some x | [] -> None
+
+// ---------------------------------------------------------------------------
+// Numbers and order
+
+let abs n = if n < 0 then 0 - n else n
+let min a b = case compare b a do | LT -> b | _ -> a
+let max a b = case compare b a do | GT -> b | _ -> a
+
+// ---------------------------------------------------------------------------
+// Lists
+
+let reverse xs = reduce_left (fn acc -> fn x -> x :: acc) [] xs
+let sum xs = reduce_left (fn a -> fn b -> a + b) 0 xs
+let product xs = reduce_left (fn a -> fn b -> a * b) 1 xs
+
+let concat xss = reduce_right (fn xs -> fn acc -> xs ++ acc) xss []
+let flat_map f xs = concat (map f xs)
+
+// Apply f to every element, for its effects.
+let rec for_each f xs = case xs do | [] -> () | x :: t -> { f x; for_each f t }
+
+let rec take_while f xs =
+  case xs do
+  | [] -> []
+  | x :: t -> if f x then x :: take_while f t else []
+
+let rec drop_while f xs =
+  case xs do
+  | [] -> []
+  | x :: t -> if f x then drop_while f t else xs
+
+// The pairs of elements at the same place, up to the end of the shorter list.
+let rec zip xs ys =
+  case (xs, ys) do
+  | (x :: xt, y :: yt) -> (x, y) :: zip xt yt
+  | _ -> []
+
+let rec zip_with f xs ys =
+  case (xs, ys) do
+  | (x :: xt, y :: yt) -> f x y :: zip_with f xt yt
+  | _ -> []
+
+// Each element with its index, from 0.
+let enumerate xs =
+  let rec go i l = case l do | [] -> [] | x :: t -> (i, x) :: go (i + 1) t in
+  go 0 xs
+
+let rec replicate n x = if n <= 0 then [] else x :: replicate (n - 1) x
+
+let rec any f xs = case xs do | [] -> false | x :: t -> f x || any f t
+let rec all f xs = case xs do | [] -> true | x :: t -> f x && all f t
+
+let rec find f xs =
+  case xs do
+  | [] -> None
+  | x :: t -> if f x then Some x else find f t
+
+let rec contains x xs = case xs do | [] -> false | y :: t -> x == y || contains x t
+
+// The elements that satisfy f, and those that do not.
+let partition f xs = (filter f xs, filter (fn x -> not (f x)) xs)
+
+// Sort with a comparison function like compare. Equal elements keep their order.
+let sort_by cmp xs =
+  let rec merge a b acc =
+    case (a, b) do
+    | ([], _) -> reduce_left (fn l -> fn x -> x :: l) b acc
+    | (_, []) -> reduce_left (fn l -> fn x -> x :: l) a acc
+    | (x :: at, y :: bt) ->
+        (case cmp x y do
+        | GT -> merge a bt (y :: acc)
+        | _ -> merge at b (x :: acc))
+  in
+  // The first n elements, sorted.
+  let rec go n l =
+    if n <= 1 then take n l
+    else
+      let half = n / 2 in
+      merge (go half l) (go (n - half) (drop half l)) []
+  in
+  go (list_length xs) xs
+
+let sort xs = sort_by compare xs
+
+let maximum xs = case xs do | [] -> None | x :: t -> Some (reduce_left max x t)
+let minimum xs = case xs do | [] -> None | x :: t -> Some (reduce_left min x t)
+
+// ---------------------------------------------------------------------------
+// Strings
+
+let starts_with prefix s = str_slice s 0 (str_length prefix) == prefix
+
+let ends_with suffix s =
+  let n = str_length s - str_length suffix in
+  n >= 0 && str_slice s n (str_length suffix) == suffix
+
+// The place of the first occurrence of part in s.
+let str_find part s =
+  let n = str_length part in
+  let last = str_length s - n in
+  let rec go i = if i > last then None else if str_slice s i n == part then Some i else go (i + 1) in
+  go 0
+
+let str_contains part s = case str_find part s do | Some _ -> true | None -> false
+
+// The parts of s between the occurrences of sep.
+let split sep s =
+  let n = str_length sep in
+  let last = str_length s - n in
+  let rec go start i acc =
+    if i > last then reverse (str_slice s start (str_length s - start) :: acc)
+    else if str_slice s i n == sep then go (i + n) (i + n) (str_slice s start (i - start) :: acc)
+    else go start (i + 1) acc
+  in
+  if n == 0 then map char_to_str (string_to_list s) else go 0 0 []
+
+let replace old new s = join new (split old s)
+
+// The lines of s; a final newline does not start another one.
+let lines s =
+  if s == "" then []
+  else split "\n" (if ends_with "\n" s then str_slice s 0 (str_length s - 1) else s)
+
+let is_digit c = c >= '0' && c <= '9'
+let is_letter c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+let is_space c = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+
+// The parts of s between spaces, tabs and line ends.
+let words s =
+  let add word acc = if word == [] then acc else string_of_list (reverse word) :: acc in
+  let rec go cs word acc =
+    case cs do
+    | [] -> reverse (add word acc)
+    | c :: t -> if is_space c then go t [] (add word acc) else go t (c :: word) acc
+  in
+  go (string_to_list s) [] []
+
+// s without the spaces, tabs and line ends around it.
+let trim s =
+  let strip cs = reverse (drop_while is_space cs) in
+  string_of_list (strip (strip (string_to_list s)))
+
+let to_upper s =
+  let up c = if c >= 'a' && c <= 'z' then int_to_char (char_to_int c - 32) else c in
+  string_of_list (map up (string_to_list s))
+
+let to_lower s =
+  let low c = if c >= 'A' && c <= 'Z' then int_to_char (char_to_int c + 32) else c in
+  string_of_list (map low (string_to_list s))
+
+// ---------------------------------------------------------------------------
+// Options
+
+let with_default d o = case o do | Some x -> x | None -> d
+
+// ---------------------------------------------------------------------------
+// Used by `deriving Show`.
+
+let __show_list f xs = "[" ^ join ", " (map f xs) ^ "]"
+let __show_option f o = case o do | None -> "None" | Some x -> "Some " ^ f x
+
+// The argument of a constructor, in parentheses if it needs them.
+let __show_argument s =
+  let c = str_slice s 0 1 in
+  if c == "(" || c == "[" || c == "{" || not (str_contains " " s) then s else "(" ^ s ^ ")"
+
+// ---------------------------------------------------------------------------
+// Maps from ordered keys, as balanced (AVL) trees: Map.insert k v m.
+
+type rec Map<k, v> =
+  | EmptyMap
+  | MapNode of (Map<k, v>, k, v, Map<k, v>, Int)
+
+mod Map where
+  let empty = EmptyMap
+
+  let height m = case m do | EmptyMap -> 0 | MapNode (_, _, _, _, h) -> h
+
+  let node l k v r = MapNode (l, k, v, r, 1 + max (height l) (height r))
+
+  // node, when the heights of l and r differ by at most 2.
+  let balance l k v r =
+    let hl = height l in
+    let hr = height r in
+    if hl > hr + 1 then
+      case l do
+      | MapNode (ll, lk, lv, lr, _) ->
+          if height ll >= height lr then node ll lk lv (node lr k v r)
+          else
+            (case lr do
+            | MapNode (a, mk, mv, b, _) -> node (node ll lk lv a) mk mv (node b k v r)
+            | EmptyMap -> node l k v r)
+      | EmptyMap -> node l k v r
+    else if hr > hl + 1 then
+      case r do
+      | MapNode (rl, rk, rv, rr, _) ->
+          if height rr >= height rl then node (node l k v rl) rk rv rr
+          else
+            (case rl do
+            | MapNode (a, mk, mv, b, _) -> node (node l k v a) mk mv (node b rk rv rr)
+            | EmptyMap -> node l k v r)
+      | EmptyMap -> node l k v r
+    else node l k v r
+
+  let rec get k m =
+    case m do
+    | EmptyMap -> None
+    | MapNode (l, k2, v, r, _) ->
+        (case compare k k2 do
+        | LT -> get k l
+        | GT -> get k r
+        | EQ -> Some v)
+
+  let has k m = case get k m do | Some _ -> true | None -> false
+
+  let rec insert k v m =
+    case m do
+    | EmptyMap -> node EmptyMap k v EmptyMap
+    | MapNode (l, k2, v2, r, h) ->
+        (case compare k k2 do
+        | LT -> balance (insert k v l) k2 v2 r
+        | GT -> balance l k2 v2 (insert k v r)
+        | EQ -> MapNode (l, k, v, r, h))
+
+  // The least entry of the tree l, k, v, r, and the rest.
+  let rec take_least l k v r =
+    case l do
+    | EmptyMap -> (k, v, r)
+    | MapNode (ll, lk, lv, lr, _) ->
+        (case take_least ll lk lv lr do
+        | (k0, v0, rest) -> (k0, v0, balance rest k v r))
+
+  let rec remove k m =
+    case m do
+    | EmptyMap -> EmptyMap
+    | MapNode (l, k2, v2, r, _) ->
+        (case compare k k2 do
+        | LT -> balance (remove k l) k2 v2 r
+        | GT -> balance l k2 v2 (remove k r)
+        | EQ ->
+            (case r do
+            | EmptyMap -> l
+            | MapNode (rl, rk, rv, rr, _) ->
+                (case take_least rl rk rv rr do
+                | (k0, v0, rest) -> balance l k0 v0 rest)))
+
+  // Change the value of k: f gets the old one, or None.
+  let update k f m = insert k (f (get k m)) m
+
+  // fold f z m is f (... (f z k1 v1) ...) kn vn, in the order of the keys.
+  let rec fold f acc m =
+    case m do
+    | EmptyMap -> acc
+    | MapNode (l, k, v, r, _) -> fold f (f (fold f acc l) k v) r
+
+  let size m = fold (fn n -> fn _ -> fn _ -> n + 1) 0 m
+
+  let to_list m = reverse (fold (fn acc -> fn k -> fn v -> (k, v) :: acc) [] m)
+  let keys m = reverse (fold (fn acc -> fn k -> fn _ -> k :: acc) [] m)
+  let values m = reverse (fold (fn acc -> fn _ -> fn v -> v :: acc) [] m)
+
+  // Of two entries with the same key, the later one stays.
+  let from_list entries =
+    reduce_left (fn m -> fn e -> case e do | (k, v) -> insert k v m) empty entries
+
+  let rec map_values f m =
+    case m do
+    | EmptyMap -> EmptyMap
+    | MapNode (l, k, v, r, h) -> MapNode (map_values f l, k, f v, map_values f r, h)
+end
+
+impl Show for Map<k, v> requires Show<k>, Show<v> where
+  show m = "{" ^ join ", " (map (fn e -> case e do | (k, v) -> show k ^ ": " ^ show v) (Map.to_list m)) ^ "}"
+end

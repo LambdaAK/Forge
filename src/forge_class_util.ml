@@ -26,7 +26,11 @@ let rec mono_type_slug (t : mono_type) : string =
   | CListType e -> "list__" ^ mono_type_slug e
   | VectorType ts -> "vec__" ^ String.concat "__" (List.map mono_type_slug ts)
   | FunctionType (_, _) -> "fn"
-  | RecordType _ -> "record"
+  | RecordType fs ->
+      List.filter (fun (f, _) -> not (String.equal f row_field)) fs
+      |> List.sort (fun (a, _) (b, _) -> String.compare a b)
+      |> List.map (fun (f, t) -> "__" ^ f ^ "_" ^ mono_type_slug t)
+      |> String.concat "" |> ( ^ ) "record"
   | FixedPoint (n, b) -> "mu_" ^ n ^ "__" ^ mono_type_slug b
 
 let dict_for_instance ~(class_name : string) (inst_ty : mono_type) : string =
