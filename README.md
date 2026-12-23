@@ -1002,7 +1002,7 @@ If you deploy from the Netlify control panel:
 ```
 Forge/                # repository root (language: Forge)
 ├── bin/              # interpreter, repl, compile_forge, dump_min_ir, forge_ide, forge_hover, …
-├── selfhost/         # the compiler written in Forge (so far: the lexer)
+├── selfhost/         # the compiler written in Forge (so far: the lexer and the parser)
 ├── src/              # lexer, parser, typecheck, interpreter, compiler pipeline
 │   ├── lex.ml, parser.ml, condense.ml   # front end (tokens, AST, core AST)
 │   ├── typecheck.ml                     # inference and type-class elaboration
