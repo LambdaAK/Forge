@@ -1,0 +1,149 @@
+// The tokens of Forge, as src/lex.ml makes them.
+
+type Kind =
+  | Integer of Int
+  | FloatLit of Float
+  | Boolean of Bool
+  | CharLit of Char
+  | StringLit of String
+  | UnitLit
+  | Id of String
+  // Custom and fixed operators, by their first character: = < > !, then + - ^,
+  // then * / %, then | &
+  | Relop of String
+  | Addop of String
+  | Mulop of String
+  | Logop of String
+  // Words
+  | If | Then | Else | In | Let | Rec | And | Fn | For | Case | When | Do | Of | Type | Val | With
+  | Trait | Impl | Where | End | Requires | Mod | Use | Import | MacroRules
+  | IntegerType | BooleanType | StringType | CharType | UnitType | FloatType
+  // Punctuation
+  | LParen | RParen | LBracket | RBracket | LBrace | RBrace
+  | Colon | Semicolon | Comma | Dot | Dollar | Pipe | Equals
+  | Arrow | BindArrow | SwitchArrow | Assign | Pipeline | Cons | Range | AndAnd | OrOr | Opposite
+  | Bang   // directly after a name: a macro call, name!(...)
+  | Deref  // any other !: the contents of a reference
+
+// start and stop: the bytes [start, stop) of the source.
+type Token = {kind : Kind, line : Int, start : Int, stop : Int}
+
+type Lexed =
+  | Tokens of List<Token>
+  | Failed of (String, Int)  // the message, and the line
+
+let word_kind w =
+  case w do
+  | "true" -> Boolean true
+  | "false" -> Boolean false
+  | "Int" -> IntegerType
+  | "Bool" -> BooleanType
+  | "String" -> StringType
+  | "Char" -> CharType
+  | "Unit" -> UnitType
+  | "Float" -> FloatType
+  | "if" -> If
+  | "then" -> Then
+  | "else" -> Else
+  | "in" -> In
+  | "let" -> Let
+  | "rec" -> Rec
+  | "and" -> And
+  | "fn" -> Fn
+  | "for" -> For
+  | "case" -> Case
+  | "when" -> When
+  | "do" -> Do
+  | "of" -> Of
+  | "type" -> Type
+  | "val" -> Val
+  | "with" -> With
+  | "trait" -> Trait
+  | "impl" -> Impl
+  | "where" -> Where
+  | "end" -> End
+  | "requires" -> Requires
+  | "mod" -> Mod
+  | "use" -> Use
+  | "import" -> Import
+  | "macro_rules" -> MacroRules
+  | _ -> Id w
+
+// One line of text for a token, the same as test/selfhost_tests.ml writes.
+let kind_text k =
+  // Printable, on one line, and different for different texts
+  let quoted s =
+    let char c =
+      let n = char_to_int c in
+      if n < 32 || n > 126 || c == '\\' then "\\" ^ int_to_str n ^ ";" else char_to_str c
+    in
+    "\"" ^ join "" (map char (string_to_list s)) ^ "\""
+  in
+  case k do
+  | Integer n -> "int " ^ int_to_str n
+  | FloatLit f -> "float " ^ float_to_str f
+  | Boolean b -> "bool " ^ show b
+  | CharLit c -> "char " ^ quoted (char_to_str c)
+  | StringLit s -> "string " ^ quoted s
+  | UnitLit -> "()"
+  | Id s -> "id " ^ s
+  | Relop s -> "relop " ^ s
+  | Addop s -> "addop " ^ s
+  | Mulop s -> "mulop " ^ s
+  | Logop s -> "logop " ^ s
+  | If -> "if"
+  | Then -> "then"
+  | Else -> "else"
+  | In -> "in"
+  | Let -> "let"
+  | Rec -> "rec"
+  | And -> "and"
+  | Fn -> "fn"
+  | For -> "for"
+  | Case -> "case"
+  | When -> "when"
+  | Do -> "do"
+  | Of -> "of"
+  | Type -> "type"
+  | Val -> "val"
+  | With -> "with"
+  | Trait -> "trait"
+  | Impl -> "impl"
+  | Where -> "where"
+  | End -> "end"
+  | Requires -> "requires"
+  | Mod -> "mod"
+  | Use -> "use"
+  | Import -> "import"
+  | MacroRules -> "macro_rules"
+  | IntegerType -> "Int"
+  | BooleanType -> "Bool"
+  | StringType -> "String"
+  | CharType -> "Char"
+  | UnitType -> "Unit"
+  | FloatType -> "Float"
+  | LParen -> "("
+  | RParen -> ")"
+  | LBracket -> "["
+  | RBracket -> "]"
+  | LBrace -> "{"
+  | RBrace -> "}"
+  | Colon -> ":"
+  | Semicolon -> ";"
+  | Comma -> ","
+  | Dot -> "."
+  | Dollar -> "$"
+  | Pipe -> "|"
+  | Equals -> "="
+  | Arrow -> "->"
+  | BindArrow -> "<-"
+  | SwitchArrow -> "=>"
+  | Assign -> ":="
+  | Pipeline -> "|>"
+  | Cons -> "::"
+  | Range -> "..."
+  | AndAnd -> "&&"
+  | OrOr -> "||"
+  | Opposite -> "~-"
+  | Bang -> "macro !"
+  | Deref -> "!"

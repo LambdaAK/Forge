@@ -931,6 +931,7 @@ This will generate a coverage report showing which parts of the codebase are tes
 - **`test/compiler_tests.ml`** + **`test/compiler_cases/`** — compile with `compile_forge`, run the binary, compare stdout.
 - **`test/compiler_interpreter_parity_tests.ml`**, **`test/fuzz_tests.ml`** — differential testing of the two back ends.
 - **`test/hover_ident_tests.ml`** — hover / identifier typing via `Hover_query`.
+- **`test/selfhost_tests.ml`** — the compiler written in Forge ([`selfhost/`](selfhost)) against the one in OCaml.
 - **`test/manual_tests.ml`** — every example of the reference manual (`documentation/examples/`), in both back ends.
 
 ## Language Semantics
@@ -1001,6 +1002,7 @@ If you deploy from the Netlify control panel:
 ```
 Forge/                # repository root (language: Forge)
 ├── bin/              # interpreter, repl, compile_forge, dump_min_ir, forge_ide, forge_hover, …
+├── selfhost/         # the compiler written in Forge (so far: the lexer)
 ├── src/              # lexer, parser, typecheck, interpreter, compiler pipeline
 │   ├── lex.ml, parser.ml, condense.ml   # front end (tokens, AST, core AST)
 │   ├── typecheck.ml                     # inference and type-class elaboration

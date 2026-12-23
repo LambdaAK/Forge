@@ -1,0 +1,239 @@
+// deriving Show: "type T = ... deriving Show" is the type followed by an
+// "impl Show for T", written here as source text.
+
+import "token.forge"
+
+type rec FieldType =
+  | Named of (String, List<FieldType>)  // T<a, b>, a type parameter, or "" for a basic type
+  | Tuple of List<FieldType>
+  | Record of List<(String, FieldType)>
+  | Function
+
+type Body =
+  | Sum of List<(String, Option<FieldType>)>
+  | Fields of List<(String, FieldType)>
+  | Other
+
+type Declared = {name : String, params : List<String>, body : Body}
+
+// ---------------------------------------------------------------------------
+// Reading a declaration: what was read and the tokens after it, or None
+
+let rec read_type (toks : List<Token>) : Option<(FieldType, List<Token>)> =
+  case read_simple_type toks do
+  | Some (_, {kind: Arrow} :: rest) ->
+      (case read_type rest do | Some (_, rest) -> Some (Function, rest) | None -> None)
+  | r -> r
+
+and read_simple_type (toks : List<Token>) : Option<(FieldType, List<Token>)> =
+  case toks do
+  | {kind: IntegerType | BooleanType | StringType | CharType | UnitType | FloatType} :: rest ->
+      Some (Named ("", []), rest)
+  | {kind: Id n} :: {kind: Relop "<"} :: rest ->
+      (case read_types (Relop ">") rest do
+      | Some (ts, rest) -> Some (Named (n, ts), rest)
+      | None -> None)
+  | {kind: Id _} :: {kind: Dot} :: {kind: Id _} :: _ -> read_simple_type (drop 2 toks)
+  | {kind: Id n} :: rest -> Some (Named (n, []), rest)
+  | {kind: LParen} :: rest ->
+      (case read_types RParen rest do
+      | Some ([t], rest) -> Some (t, rest)
+      | Some (ts, rest) -> Some (Tuple ts, rest)
+      | None -> None)
+  | {kind: LBracket} :: rest ->
+      (case read_types RBracket rest do
+      | Some ([t], rest) -> Some (Named ("List", [t]), rest)
+      | _ -> None)
+  | {kind: LBrace} :: rest -> read_fields [] rest
+  | _ -> None
+
+and read_fields (acc : List<(String, FieldType)>) (toks : List<Token>) : Option<(FieldType, List<Token>)> =
+  case toks do
+  | {kind: Id f} :: {kind: Colon} :: rest ->
+      (case read_type rest do
+      | Some (t, {kind: Comma} :: rest) -> read_fields ((f, t) :: acc) rest
+      | Some (t, {kind: RBrace} :: rest) -> Some (Record (reverse ((f, t) :: acc)), rest)
+      | _ -> None)
+  | _ -> None
+
+// Types separated by commas, up to close.
+and read_types (close : Kind) (toks : List<Token>) : Option<(List<FieldType>, List<Token>)> =
+  case read_type toks do
+  | Some (t, {kind: Comma} :: rest) ->
+      (case read_types close rest do
+      | Some (ts, rest) -> Some (t :: ts, rest)
+      | None -> None)
+  | Some (t, {kind: k} :: rest) when k == close -> Some ([t], rest)
+  | _ -> None
+
+let rec read_constructors acc (toks : List<Token>) =
+  case toks do
+  | {kind: Pipe} :: {kind: Id c} :: {kind: Of} :: rest ->
+      (case read_type rest do
+      | Some (t, rest) -> read_constructors ((c, Some t) :: acc) rest
+      | None -> None)
+  | {kind: Pipe} :: {kind: Id c} :: rest -> read_constructors ((c, None) :: acc) rest
+  | rest -> Some (Sum (reverse acc), rest)
+
+let read_body (toks : List<Token>) : Option<(Body, List<Token>)> =
+  case toks do
+  | {kind: Pipe} :: _ -> read_constructors [] toks
+  | _ ->
+      (case read_type toks do
+      | Some (Record fs, rest) -> Some (Fields fs, rest)
+      | Some (_, rest) -> Some (Other, rest)
+      | None -> None)
+
+// The declarations after "type" or "type rec".
+let rec read_declared (toks : List<Token>) : Option<(List<Declared>, List<Token>)> =
+  let after_head name params rest =
+    case read_body rest do
+    | Some (body, {kind: And} :: rest) ->
+        (case read_declared rest do
+        | Some (ds, rest) -> Some ({name: name, params: params, body: body} :: ds, rest)
+        | None -> None)
+    | Some (body, rest) -> Some ([{name: name, params: params, body: body}], rest)
+    | None -> None
+  in
+  case toks do
+  | {kind: Id name} :: {kind: Equals} :: rest -> after_head name [] rest
+  | {kind: Id name} :: {kind: Relop "<"} :: rest ->
+      (case read_types (Relop ">") rest do
+      | Some (ts, {kind: Equals} :: rest) ->
+          after_head name (map (fn t -> case t do | Named (n, _) -> n | _ -> "") ts) rest
+      | _ -> None)
+  | _ -> None
+
+// ---------------------------------------------------------------------------
+// The text of the instances
+
+let rec mentions names t =
+  case t do
+  | Named (n, ts) -> contains n names || any (mentions names) ts
+  | Tuple ts -> any (mentions names) ts
+  | Record fs -> any (fn (_, t) -> mentions names t) fs
+  | Function -> false
+
+type Derived =
+  | Text of String
+  | Cannot of String
+
+let derived_show (group : List<Declared>) : Derived = {
+  // Instances are defined one after the other. The types of a group need each
+  // other, so these are printed by functions, and the instances call them.
+  let mutual = case group do | [_] -> [] | _ -> map (fn (d : Declared) -> d.name) group;
+  let counter = ref 0;
+  let fresh _ = { counter := !counter + 1; "__v" ^ int_to_str !counter };
+  // The first reason why there is no instance
+  let problem = ref None;
+  let cannot message = { (case !problem do | None -> problem := Some message | Some _ -> ()); "" };
+  let sequence l = join " ^ \", \" ^ " l;
+
+  // An expression for the text of e, of type t
+  let rec print_type t e =
+    if not (mentions mutual t) then "show " ^ e
+    else
+      case t do
+      | Named (n, _) when contains n mutual -> "__show_" ^ n ^ " " ^ e
+      | Named ("List", [t]) -> print_items "list" t e
+      | Named ("Option", [t]) -> print_items "option" t e
+      | Tuple ts ->
+          let xs = map fresh ts in
+          "(case " ^ e ^ " do | (" ^ join ", " xs ^ ") -> " ^ print_tuple ts xs ^ ")"
+      | Record fs ->
+          let x = fresh () in
+          "(let " ^ x ^ " = " ^ e ^ " in " ^ print_record fs x ^ ")"
+      | Named (n, _) ->
+          cannot ("cannot derive Show: `" ^ n
+            ^ "` holds a type of the same `type rec ... and ...` (only lists, options, tuples and records can)")
+      | Function -> "show " ^ e
+  and print_items kind t e =
+    let x = fresh () in
+    "__show_" ^ kind ^ " (fn " ^ x ^ " -> " ^ print_type t x ^ ") " ^ e
+  and print_tuple ts xs = "\"(\" ^ " ^ sequence (zip_with print_type ts xs) ^ " ^ \")\""
+  and print_record fs x =
+    let field (f, t) = "\"" ^ f ^ ": \" ^ " ^ print_type t (x ^ "." ^ f) in
+    "\"{ \" ^ " ^ sequence (map field fs) ^ " ^ \" }\"";
+
+  let print_payload params c payload =
+    case payload do
+    | None -> "| " ^ c ^ " -> \"" ^ c ^ "\""
+    | Some (Tuple ts) ->
+        let xs = map fresh ts in
+        "| " ^ c ^ " (" ^ join ", " xs ^ ") -> \"" ^ c ^ " \" ^ " ^ print_tuple ts xs
+    | Some t ->
+        let x = fresh () in
+        let s = print_type t x in
+        let shown =
+          case t do
+          | Named (n, _) when contains n params -> "__show_some (" ^ s ^ ")"
+          | Named (n, _) when n != "" && n != "List" -> "__show_argument (" ^ s ^ ")"
+          | _ -> s
+        in
+        "| " ^ c ^ " " ^ x ^ " -> \"" ^ c ^ " \" ^ " ^ shown;
+
+  let shown (d : Declared) =
+    case d.body do
+    | Fields fs -> print_record fs "__x"
+    | Sum cs -> "case __x do " ^ join " " (map (fn (c, payload) -> print_payload d.params c payload) cs)
+    | Other -> cannot "`deriving Show` is for types with constructors and for records";
+
+  let used (d : Declared) p =
+    case d.body do
+    | Sum cs -> any (fn (_, payload) -> case payload do | Some t -> mentions [p] t | None -> false) cs
+    | Fields fs -> any (fn (_, t) -> mentions [p] t) fs
+    | Other -> false;
+
+  let instance (d : Declared) =
+    let head = if d.params == [] then d.name else d.name ^ "<" ^ join ", " d.params ^ ">" in
+    let needed =
+      case filter (used d) d.params do
+      | [] -> ""
+      | ps -> " requires " ^ join ", " (map (fn p -> "Show<" ^ p ^ ">") ps)
+    in
+    "impl Show for " ^ head ^ needed ^ " where show __x = "
+      ^ (if mutual == [] then shown d else "__show_" ^ d.name ^ " __x") ^ " end\n";
+
+  let functions =
+    if mutual == [] then ""
+    else "let rec " ^ join " and " (map (fn (d : Declared) -> "__show_" ^ d.name ^ " __x = " ^ shown d) group) ^ "\n";
+  let text = functions ^ join "" (map instance group);
+  case !problem do | None -> Text text | Some message -> Cannot message
+}
+
+// Replace each "deriving Show" by the definitions it stands for, whose tokens
+// are at its place in the source. lex: from a source text to its tokens.
+let expand_deriving (lex : String -> Lexed) (tokens : List<Token>) : Lexed =
+  // The tokens of toks before rest, a tail of it of length left, onto acc
+  let rec before acc (toks : List<Token>) count =
+    if count == 0 then acc else before (list_head toks :: acc) (list_tail toks) (count - 1)
+  in
+  let rec go acc (toks : List<Token>) =
+    case toks do
+    | [] -> Tokens (reverse acc)
+    | {kind: Type} :: rest ->
+        let type_token = list_head toks in
+        let (start, body) =
+          case rest do
+          | {kind: Rec} :: body -> ([list_head rest, type_token], body)
+          | _ -> ([type_token], rest)
+        in
+        (case read_declared body do
+        | Some (group, {kind: Id "deriving", line: line} :: rest) ->
+            let typ = before (start ++ acc) body (list_length body - list_length rest - 1) in
+            (case rest do
+            | {kind: Id "Show"} :: {kind: Comma} :: _ -> Failed ("only `Show` can be derived", line)
+            | {kind: Id "Show", stop: place} :: rest ->
+                (case derived_show group do
+                | Cannot message -> Failed (message, line)
+                | Text text ->
+                    (case lex text do
+                    | Failed (message, _) -> Failed (message, line)
+                    | Tokens made ->
+                        let put acc (t : Token) = {kind: t.kind, line: line, start: place, stop: place} :: acc in
+                        go (reduce_left put typ made) rest))
+            | _ -> Failed ("only `Show` can be derived", line))
+        | _ -> go (type_token :: acc) rest)
+    | t :: rest -> go (t :: acc) rest
+  in
+  if any (fn (t : Token) -> t.kind == Id "deriving") tokens then go [] tokens else Tokens tokens
