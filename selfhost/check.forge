@@ -6,19 +6,36 @@ import "core.forge"
 import "source.forge"
 import "traits.forge"
 import "types.forge"
+import "typed.forge"
 import "infer.forge"
 import "builtins.forge"
 import "exhaustive.forge"
 
-// What a definition adds: its names, and the warnings about it
-type Checked = {env : Env, names : List<(String, Scheme)>, warnings : List<String>}
+// What a definition adds: its names, the warnings about it, and itself with
+// its types
+type Checked = {env : Env, names : List<(String, Scheme)>, warnings : List<String>, typed : Option<TypedDefn>}
+
+// The number of each constructor, by its type and name. Two types with one name
+// are the same here, so what both have has one number: that of the last.
+let (constructor_numbers : Ref<Map<String, Int>>) = ref Map.empty
+let (constructors_of : Ref<Map<String, List<String>>>) = ref Map.empty
+
+let number_constructors (n, _, cs) = {
+  let names = map (fn (c, _) -> c) cs;
+  let before = with_default [] (Map.get n !constructors_of);
+  let every = names ++ filter (fn c -> not (contains c names)) before;
+  constructors_of := Map.insert n every !constructors_of;
+  for_each (fn (i, c) -> constructor_numbers := Map.insert (n ^ "." ^ c) i !constructor_numbers)
+    (zip [0 ... list_length every - 1] every)
+}
 
 let start_env (program : CoreProgram) : Env =
+  let _ = { constructor_numbers := Map.empty; constructors_of := Map.empty } in
   let nothing = {values: Map.empty, types: Map.empty, trait_names: [], instances: program.instances, makers: []} in
   // The builtins mention Ordering, which the prelude declares.
   let env = {nothing with types = Map.insert "Ordering" ([], Constructors []) Map.empty} in
   {nothing with values =
-    Map.from_list (map (fn (n, t) -> (n, {scheme: scheme_of env [] [] t, making: MakesNone})) builtins)}
+    Map.from_list (map (fn (n, t) -> (n, entry (Named n) (scheme_of env [] [] t))) builtins)}
 
 // ---------------------------------------------------------------------------
 // Declared types
@@ -48,14 +65,16 @@ let declare_sums (env : Env) sums : Checked =
   let sum (n, params, cs) = {
     distinct_parameters n params;
     let whole = TCon (n, map TVar params);
+    number_constructors (n, params, cs);
     let constructor (c, payload) =
       case payload do
-      | None -> (c, scheme_of env params [] whole)
-      | Some t -> { let s = scheme_of env params [] (TFun (t, whole)); own_variables n params t; (c, s) };
+      | None -> (c, n ^ "." ^ c, scheme_of env params [] whole)
+      | Some t -> { let s = scheme_of env params [] (TFun (t, whole)); own_variables n params t; (c, n ^ "." ^ c, s) };
     map constructor cs
   } in
   let names = flat_map sum sums in
-  {env: bind_all (map (fn (n, s) -> (n, {scheme: s, making: MakesNone})) names) env, names: names, warnings: []}
+  let env = bind_all (map (fn (c, which, s) -> (c, entry (ConstructorOf which) s)) names) env in
+  {env: env, names: map (fn (n, _, s) -> (n, s)) names, warnings: [], typed: None}
 
 // ---------------------------------------------------------------------------
 // Definitions
@@ -78,20 +97,23 @@ let define (env : Env) recursive bindings : Checked = {
   // An instance can be used in its own methods.
   let own_record (p, _, t, _, _, _) =
     case (p, t) do
-    | (PName n, Some t) when is_instance n -> [(n, {scheme: scheme_of env [] [] t, making: MakesNone})]
+    | (PName n, Some t) when is_instance n -> [(n, entry (Named n) (scheme_of env [] [] t))]
     | _ -> [];
   let around = bind_all (flat_map own_record bindings) env;
   let patterns = map (fn (p, _, _, _, _, _) -> pattern env p) bindings;
   let binds = flat_map (fn (_, binds) -> binds) patterns;
   let inside = if recursive then bind_mono binds around else around;
-  let binding ((from, _), (_, _, t, e, result, n)) = {
-    let made = infer inside e;
+  let binding ((p, _), (_, _, t, e, result, n)) = {
+    let from = type_of_pattern p;
+    let value = infer inside e;
+    let made = type_of_typed value;
     annotate env from t;
     (case result do | Some r -> unify (result_after n made) (annotation env r) | None -> ());
     unify from made;
-    made
+    value
   };
-  let types = map binding (zip patterns bindings);
+  let values = map binding (zip patterns bindings);
+  let types = map type_of_typed values;
   let needs = reverse !needed ++ map (fn (c, t) -> (c, annotation env t)) constraints;
   level := 0;
   let es = map (fn (_, _, _, e, _, _) -> e) bindings;
@@ -105,9 +127,52 @@ let define (env : Env) recursive bindings : Checked = {
     if instance_possible around 0 c t then ()
     else fail ("No instance `" ^ c ^ "` for type " ^ shown t) ();
   for_each instance_for needs;
-  let names = map (fn (n, t) -> (n, generalize needs t)) binds;
-  let made = entries env es names;
+  let own = ref [];
+  // What a need is for can stay unknown, as in show []: then there is no value
+  // of that type, and any instance will do.
+  let rec settle (c, t) =
+    let has u = instance_possible around 0 c u in
+    case known t do
+    | MVar v ->
+        (case !v do
+        | Unknown (n, _) when not (contains n !own) && not (contains n !inner_variables) ->
+            if has unit_m then v := Known unit_m else if has int_m then v := Known int_m else ()
+        | _ -> ())
+    | MApp _ -> ()
+    | t ->
+        let of_instance (i : Instance) =
+          if i.trait_name != c then []
+          else
+            case fit [] i.head t do
+            | Some found ->
+                flat_map (fn (d, u) -> case u do
+                  | TVar w -> (case find (fn (x, _) -> x == w) found do | Some (_, t) -> [(d, t)] | None -> [])
+                  | _ -> []) i.needs
+            | None -> []
+        in
+        for_each settle (flat_map of_instance env.instances);
+  let schemes = map (fn (n, u, t) -> (n, u, generalize needs t)) binds;
+  let made = entries env es schemes;
+  own := flat_map (fn (_, _, (s : Scheme)) -> s.own) schemes;
   let title = case (bindings, binds) do | ([(PName n, _, _, _, _, _)], _) -> "in `" ^ n ^ "`: " | _ -> "";
+  // The variables in the type of an instance, as they are in its record
+  let head_variables n =
+    case find (fn (i : Instance) -> i.record_name == n) env.instances do
+    | Some i -> map (fn v -> (v, annotation env (TVar v))) (distinct (variables_in i.head))
+    | None -> [];
+  let typed =
+    case (patterns, bindings, values, schemes) do
+    | (_, [(PName n, _, _, _, _, _)], [value], [(_, _, s)]) when is_instance n ->
+        TypedImpl (n, head_variables n, s.own, value)
+    | ([(p, _)], _, [value], _) when not (recursive && is_function value) ->
+        TypedLet (p, map own_of schemes, value)
+    | _ ->
+        let one ((p, _), value) =
+          case names_of p do
+          | [(u, _)] -> (u, concat (map (fn (_, v, (s : Scheme)) -> if u == v then s.own else []) schemes), value)
+          | _ -> ("", [], value)
+        in
+        TypedGroup (map one (zip patterns values));
   let env = bind_all made env;
   let warnings =
     if !problem != None then []
@@ -120,7 +185,9 @@ let define (env : Env) recursive bindings : Checked = {
       case find (fn (i : Instance) -> i.record_name == n) env.instances do
       | Some i -> [(i.trait_name, e.making)]
       | None -> [];
-  {env: {env with makers = flat_map maker made ++ env.makers}, names: names, warnings: warnings}
+  for_each settle needs;
+  let names = map (fn (n, _, s) -> (n, s)) schemes;
+  {env: {env with makers = flat_map maker made ++ env.makers}, names: names, warnings: warnings, typed: Some typed}
 }
 
 let check_definition (env : Env) d : Checked = {
@@ -134,12 +201,12 @@ let check_definition (env : Env) d : Checked = {
       distinct_parameters n params;
       scheme_of env params [] t;
       own_variables n params t;
-      {env: {env with types = Map.insert n (params, Alias t) env.types}, names: [], warnings: []}
+      {env: {env with types = Map.insert n (params, Alias t) env.types}, names: [], warnings: [], typed: None}
     }
   | DTrait (c, p, methods, _) ->
       let names = map (fn (m, t) -> (m, scheme_of env [p] [(c, TVar p)] t)) methods in
-      let env = bind_all (map (fn (m, s) -> (m, {scheme: s, making: MakesNone})) names) env in
-      {env: {env with trait_names = c :: env.trait_names}, names: names, warnings: []}
+      let env = bind_all (map (fn (m, s) -> (m, entry (MethodOf c) s)) names) env in
+      {env: {env with trait_names = c :: env.trait_names}, names: names, warnings: [], typed: None}
 }
 
 // What a definition is called in an error

@@ -62,3 +62,34 @@ let builtins : List<(String, Type_)> =
     same [TTuple [a, b], b] ["tuple_snd"],
     map (fn n -> (n, TCon (n, []))) ["Bool", "Int", "String", "Char", "Float", "Unit"]
   ]
+
+// Those written in Forge, as the first definitions of a compiled program
+let library = join "\n" [
+  "let not a = if a then false else true",
+  "let (::) a b = a :: b",
+  "let rec map f l = case l do | [] -> [] | h :: t -> f h :: map f t",
+  "let rec filter f l = case l do | [] -> [] | h :: t -> if f h then h :: filter f t else filter f t",
+  "let rec reduce_left f acc l = case l do | [] -> acc | h :: t -> reduce_left f (f acc h) t",
+  "let rec reduce_right f l acc = case l do | [] -> acc | h :: t -> f h (reduce_right f t acc)",
+  "let (+) a b = a + b",
+  "let (-) a b = a - b",
+  "let (*) a b = a * b",
+  "let (/) a b = a / b",
+  "let (%) a b = a % b",
+  "let (<) a b = a < b",
+  "let (>) a b = a > b",
+  "let (<=) a b = a <= b",
+  "let (>=) a b = a >= b",
+  "let (==) a b = a == b",
+  "let (!=) a b = if a == b then false else true",
+  "let (^) a b = a ^ b",
+  "let (&&) a b = a && b",
+  "let (||) a b = a || b",
+  "let rec list_length l = case l do | [] -> 0 | _ :: t -> 1 + list_length t",
+  "let list_head l = case l do | h :: _ -> h",
+  "let list_tail l = case l do | _ :: t -> t",
+  "let rec list_nth l n = case l do | h :: t -> if n == 0 then h else list_nth t (n - 1)",
+  "let tuple_fst p = case p do | (a, b) -> a",
+  "let tuple_snd p = case p do | (a, b) -> b",
+  ""
+]

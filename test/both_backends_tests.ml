@@ -953,6 +953,20 @@ let names =
            "impl T for Int where"; "  one x = [two + 1 | two <- [x, 10], two > 5]"; "  two x = x";
            "  three x = { let two = 3; two + x }"; "end"; "let () = println (show (one 5, three 5))" ])
       (Prints "([11], 8)\n");
+    case "underscores with types"
+      (lines [ "let h ((_ : Int), (_ : String)) = 1"; "let () = println (h (1, \"a\"))" ])
+      (Prints "1\n");
+    case "a constructor of two types"
+      (lines
+         [ "type A = | Named of (String, Int) | Other"; "let f x = case x do | Named (n, _) -> n | Other -> \"other\"";
+           "let a = Named (\"a\", 1)"; "type B = | Zero | Other | Named of String";
+           "let g x = case x do | Named n -> n | Zero -> \"zero\" | Other -> \"OTHER\"";
+           "let () = println (f a ^ g (Named \"b\") ^ g Other)" ])
+      (Prints "abOTHER\n");
+    case "a type with the name of one of the prelude's"
+      (lines
+         [ "type Option<a> = | Some of a | None"; "let () = println (Some 3, find (fn x -> x > 1) [1, 2], Some 1 < None)" ])
+      (Prints "(Some 3, Some 2, true)\n");
   ]
 
 (* What the checker once let through, or refused, wrongly. *)

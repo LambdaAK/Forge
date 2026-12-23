@@ -1,0 +1,529 @@
+// The program with a copy of each function for each of the types it is used
+// at, starting from what the program computes. A method of a trait becomes the
+// function of the impl for its type.
+
+import "core.forge"
+import "source.forge"
+import "traits.forge"
+import "types.forge"
+import "typed.forge"
+import "infer.forge"
+import "builtins.forge"
+
+// Types for variables, by their numbers. What a variable without one stands for
+// is never there, so its type can be Unit.
+type Types = List<(Int, Mono)>
+
+// Where a value is computed: before or in which definition of the program
+type Computing = {turn : Int, pattern : TypedPattern, value : Typed}
+
+type Value = {
+  binds : TypedPattern,
+  names : List<(String, List<Int>, Bool)>,
+  computes : Typed,
+  turn_of : Option<Int>,       // its place in the program; None: before its first use
+  used : Ref<Bool>,            // whether it is computed with Unit for its variables
+  times : Ref<List<(String, Int)>>  // its copies, by the types
+}
+
+type Global =
+  // Functions that use each other
+  | Functions of List<(String, List<Int>, Typed)>
+  | ValueOf of Value
+
+// outer: the variables of the impl it is in. seen: the instances there were.
+type Place = {global : Global, outer : List<Int>, seen : List<Instance>}
+
+type Impl = {variables : List<(String, Mono)>, record : Typed}
+
+type Local =
+  | Renamed of Form
+  | Copied of (List<(String, List<Int>, Typed)>, Ref<List<(String, Int, Types)>>)
+  | LocalValue of (Value, Ref<List<(String, Int, Types)>>)
+
+type Around = {types_here : Types, locals : Map<String, Local>, seen_here : List<Instance>}
+
+type Copies = {functions : List<(String, Typed)>, steps : List<Computing>}
+
+let (places : Ref<Map<String, Place>>) = ref Map.empty
+let (impls : Ref<Map<String, Impl>>) = ref Map.empty
+let (all_instances : Ref<List<Instance>>) = ref []
+let (last_env : Ref<Option<Env>>) = ref None
+
+let (copied : Ref<Map<String, Int>>) = ref Map.empty     // the number of each copy
+let (copy_count : Ref<Int>) = ref 0
+let (made_functions : Ref<List<(String, Typed)>>) = ref []
+let (made_steps : Ref<List<Computing>>) = ref []
+let (turn : Ref<Int>) = ref 0
+
+let next_copy () = { copy_count := !copy_count + 1; !copy_count }
+let numbered n k = n ^ "@" ^ int_to_str k
+
+let builtin_names = Map.from_list builtins
+
+// ---------------------------------------------------------------------------
+// Types without variables
+
+// t with types for its variables. The fields of records are in the order of
+// their names.
+let rec ground (types : Types) t =
+  let go = ground types in
+  case known t do
+  | MCon (_, []) -> known t
+  | MCon (n, ts) -> MCon (n, map go ts)
+  | MFun (a, b) -> let a = go a in MFun (a, go b)
+  | MTuple ts -> MTuple (map go ts)
+  | MApp (f, ts) -> known (MApp (go f, map go ts))
+  | MRecord (fields, row) ->
+      let fields = map (fn (n, t) -> (n, go t)) fields in
+      let others = case row do | Some r -> (case go r do | MRecord (more, _) -> more | _ -> []) | None -> [] in
+      MRecord (sort_by (fn (a, _) -> fn (b, _) -> compare a b) (fields ++ others), None)
+  | MVar v ->
+      (case !v do
+      | Unknown (n, _) -> (case find (fn (m, _) -> m == n) types do | Some (_, t) -> t | None -> unit_m)
+      | Known t -> go t)
+  | MBound _ -> unit_m
+
+// Different types have different keys.
+let rec type_key t =
+  let keys ts = "(" ^ join "," (map type_key ts) ^ ")" in
+  case t do
+  | MCon (n, []) -> n
+  | MCon (n, ts) -> n ^ keys ts
+  | MFun (a, b) -> "fn" ^ keys [a, b]
+  | MTuple ts -> keys ts
+  | MRecord (fs, _) -> "{" ^ join "," (map (fn (n, t) -> n ^ ":" ^ type_key t) fs) ^ "}"
+  | _ -> "?"
+
+// What the variables in t stand for, when t is the type u
+let rec matched t u (types : Types) =
+  let each ts us = reduce_left (fn acc -> fn (t, u) -> matched t u acc) types (zip ts us) in
+  case (known t, u) do
+  | (MVar v, _) -> (case !v do | Unknown (n, _) -> (n, u) :: types | Known _ -> types)
+  | (MCon (_, ts), MCon (_, us)) | (MTuple ts, MTuple us) -> each ts us
+  | (MFun (a, b), MFun (c, d)) -> each [a, b] [c, d]
+  | (MApp (f, ts), MCon (n, us)) ->
+      let first = list_length us - list_length ts in
+      matched f (MCon (n, take first us)) (each ts (drop first us))
+  | (MRecord (fs, row), MRecord (gs, _)) ->
+      let same (n, t) = case field n gs do | Some u -> [(t, u)] | None -> [] in
+      let types = reduce_left (fn acc -> fn (t, u) -> matched t u acc) types (flat_map same fs) in
+      (case row do
+      | Some r -> matched r (MRecord (filter (fn (n, _) -> field n fs == None) gs, None)) types
+      | None -> types)
+  | _ -> types
+
+let numbers_of t = map (fn (n, _, _) -> n) (variables_of t)
+
+// The types of what the constructors of n<ts> hold
+let payloads n ts : List<(String, Option<Mono>)> =
+  case !last_env do
+  | None -> []
+  | Some env ->
+      case Map.get n env.types do
+      | Some (params, Constructors cs) ->
+          let given = zip params ts in
+          let variable v = case find (fn (p, _) -> p == v) given do | Some (_, t) -> t | None -> unit_m in
+          map (fn (c, t) -> (n ^ "." ^ c, some (type_of env variable) t)) cs
+      | _ -> []
+
+// Whether a value of type t has a part with the type of one of the variables:
+// if that is any type at all, there is no such value.
+let rec absent own t =
+  case known t do
+  | MVar _ -> any (fn n -> contains n own) (numbers_of t)
+  | MTuple ts -> any (absent own) ts
+  | MRecord (fs, _) -> any (fn (_, t) -> absent own t) fs
+  | _ -> false
+
+// Whether a value of type t can hold functions whose types have one of the
+// variables, so that it is different for different types
+let holds_functions own t =
+  let mentions t = any (fn n -> contains n own) (numbers_of t) in
+  let rec go inside t =
+    if not (mentions t) then false
+    else
+      case known t do
+      | MFun _ | MApp _ -> true
+      | MCon ("List", ts) | MTuple ts -> any (go inside) ts
+      | MRecord (fs, row) -> row != None || any (fn (_, t) -> go inside t) fs
+      | MCon (n, ts) ->
+          if contains n inside then false
+          else any (fn (_, t) -> case t do | Some t -> go (n :: inside) t | None -> false) (payloads n ts)
+      | _ -> false
+  in
+  go [] t
+
+// ---------------------------------------------------------------------------
+// Values computed more than once
+
+let effects = [
+  "print", "eprint", "exit", "prim_read_line", "prim_read_file", "write_file", "append_file", "run_command",
+  "prim_assign"
+]
+
+// The names of definitions, and traits, that may print or do more than that
+let (printing : Ref<Map<String, Bool>>) = ref Map.empty
+
+// The names that patterns in e bind
+let rec bound_in (Typed_ (_, s)) (found : Map<String, Bool>) =
+  let add p found = reduce_left (fn m -> fn (n, _) -> Map.insert n true m) found (names_of p) in
+  let found =
+    case s do
+    | YFunction (p, _) | YLet (p, _, _, _) -> add p found
+    | YCase (_, arms, _) -> reduce_left (fn m -> fn (p, _) -> add p m) found arms
+    | YComprehension (_, gs) -> reduce_left (fn m -> fn (p, _) -> add p m) found gs
+    | YLetRec (group, _) -> reduce_left (fn m -> fn (n, _, _) -> Map.insert n true m) found group
+    | _ -> found
+  in
+  reduce_left (fn found -> fn e -> bound_in e found) found (inner_parts s)
+
+// Whether computing e may print: it can when it uses what does, or a function
+// from around it that is not known here.
+let may_print e =
+  let own = bound_in e Map.empty in
+  let unknown n = not (Map.has n own) && not (Map.has n !places) && not (Map.has n builtin_names) in
+  let rec go (Typed_ (t, s)) =
+    (case s do
+    | YName (n, _) ->
+        contains n effects || Map.has n !printing
+          || (unknown n && (case known t do | MFun _ -> true | _ -> false))
+    | YMethod (c, _, _) -> Map.has c !printing
+    | _ -> false)
+      || any go (inner_parts s)
+  in
+  go e
+
+// Whether e is written as a value: there is nothing to compute.
+let rec is_value (Typed_ (_, s)) =
+  case s do
+  | YInt _ | YFloat _ | YBool _ | YString _ | YUnit | YNil | YName _ | YFunction _ | YConstructor _ -> true
+  | YTuple es -> all is_value es
+  | YRecord fs -> all (fn (_, e) -> is_value e) fs
+  | YOp ("::", a, b, _) -> is_value a && is_value b
+  | YApply (Typed_ (_, YConstructor _), e) -> is_value e
+  | _ -> false
+
+let is_name (PatternOf (_, p)) = case p do | QName _ | QAny -> true | _ -> false
+
+let refuse (v : Value) count = {
+  if count > 1 && not (is_value v.computes) && may_print v.computes then
+    fail ("`" ^ join "`, `" (map (fn (n, _, _) -> list_head (split "." n)) v.names)
+      ^ "` holds polymorphic functions used at several types, and computing it may print, read or assign") ()
+  else ()
+}
+
+// ---------------------------------------------------------------------------
+// Copies
+
+let rec copied_pattern rename types (PatternOf (t, p)) =
+  let go = copied_pattern rename types in
+  let p =
+    case p do
+    | QName n -> QName (rename n)
+    | QCons (p, q) -> let p = go p in QCons (p, go q)
+    | QTuple ps -> QTuple (map go ps)
+    | QRecord fs -> QRecord (map (fn (n, p) -> (n, go p)) fs)
+    | QVariant (k, p) -> QVariant (k, some go p)
+    | QAt (w, p) -> QAt (w, go p)
+    | _ -> p
+  in
+  PatternOf (ground types t, p)
+
+let types_for own at (types : Types) = zip own at ++ types
+
+// The head of an impl fits t as it is, whatever its variables are.
+let fits_exactly head t =
+  case fit [] head t do
+  | None -> None
+  | Some found -> 
+      let rec exact head t =
+        case (head, known t) do
+        | (TVar _, _) -> true
+        | (_, MVar _) | (_, MApp _) -> false
+        | (TCon (_, heads), MCon (_, ts)) | (TTuple heads, MTuple ts) ->
+            all (fn (h, t) -> exact h t) (zip heads ts)
+        | (TFun (a, b), MFun (c, d)) -> exact a c && exact b d
+        | (TRecord heads, MRecord (fs, _)) ->
+            all (fn (n, h) -> case field n fs do | Some t -> exact h t | None -> false) heads
+        | _ -> false
+      in
+      if exact head t then Some found else None
+
+let instance_of trait_name instances t =
+  let rec look l =
+    case l do
+    | [] -> None
+    | (i : Instance) :: rest ->
+        if i.trait_name != trait_name then look rest
+        else (case fits_exactly i.head t do | Some found -> Some (i.record_name, found) | None -> look rest)
+  in
+  look instances
+
+// The record of an impl, inside the definitions of its functions
+let rec record_inside (Typed_ (t, s)) =
+  case s do
+  | YLet (_, _, _, body) | YLetRec (_, body) -> record_inside body
+  | _ -> Typed_ (t, s)
+
+let rec copy (c : Around) (Typed_ (raw, s)) =
+  let go = copy c in
+  let t = ground c.types_here raw in
+  let plain p = copied_pattern (fn n -> n) c.types_here p in
+  let same shape = Typed_ (t, shape) in
+  case s do
+  | YName (n, at) ->
+      let at = map (ground c.types_here) at in
+      (case Map.get n c.locals do
+      | Some l -> same (use_local c l n at)
+      | None ->
+          case Map.get n !places do
+          | Some place -> same (use_global c place n at)
+          | None -> same (if Map.has n builtin_names then YPrimitive n else YName (n, [])))
+  | YMethod (trait_name, m, at) -> method c trait_name m (list_head at) t
+  | YFunction (p, e) -> let p = plain p in same (YFunction (p, go e))
+  | YCase (e, arms, w) ->
+      let e = go e in
+      same (YCase (e, map (fn (p, e) -> (plain p, go e)) arms, w))
+  | YComprehension (e, gs) ->
+      let gs = map (fn (p, e) -> (plain p, go e)) gs in
+      same (YComprehension (go e, gs))
+  | YLet (p, names, e, body) ->
+      (case p do
+      | PatternOf (_, QName n) when is_function e ->
+          same (local_functions c [(n, concat (map (fn (_, own, _) -> own) names), e)] body)
+      | _ ->
+          if all (fn (_, own, _) -> own == []) names then
+            let e = go e in same (YLet (plain p, [], e, go body))
+          else local_value c t p names e body)
+  | YLetRec (group, body) -> same (local_functions c group body)
+  | _ -> same (map_parts go s)
+
+// The functions of a group that are not copied, or else those that are, for
+// each use in the body.
+and local_functions c group body =
+  if all (fn (_, own, _) -> own == []) group then
+    let group = map (fn (n, _, e) -> (n, [], copy c e)) group in
+    YLetRec (group, copy c body)
+  else
+    let uses = ref [] in
+    let bind l (locals : Map<String, Local>) = reduce_left (fn m -> fn (n, _, _) -> Map.insert n (l n) m) locals group in
+    let inside = {c with locals = bind (fn _ -> Copied (group, uses)) c.locals} in
+    let body = copy inside body in
+    let made body (_, k, types) =
+      let inside = {c with types_here = types, locals = bind (fn n -> Renamed (YName (numbered n k, []))) c.locals} in
+      let bs = map (fn (n, _, e) -> (numbered n k, [], copy inside e)) group in
+      Typed_ (type_of_typed body, YLetRec (bs, body))
+    in
+    shape_of_typed (reduce_left made body !uses)
+
+// A value that is not a function, used at different types
+and local_value c t p names e body = {
+  let uses = ref [];
+  let v = {binds: p, names: names, computes: e, turn_of: None, used: ref false, times: ref []};
+  let locals = reduce_left (fn m -> fn (n, _, _) -> Map.insert n (LocalValue (v, uses)) m) c.locals names;
+  let body = copy {c with locals = locals} body;
+  refuse v (list_length !uses + (if !(v.used) then 1 else 0));
+  let bind rename types body =
+    let e = copy {c with types_here = types} e in
+    Typed_ (t, YLet (copied_pattern rename types p, [], e, body));
+  let body = reduce_left (fn body -> fn (_, k, types) -> bind (fn n -> numbered n k) types body) body !uses;
+  if !(v.used) || !uses == [] then bind (fn n -> n) c.types_here body else body
+}
+
+and use_local c l n at =
+  // The number of the copy of these for the types: those of all variables
+  let copy_for (uses : Ref<List<(String, Int, Types)>>) own types =
+    let key = join ";" (map (fn v -> type_key (ground types (MVar (ref (Unknown (v, 0)))))) own) in
+    case find (fn (k, _, _) -> k == key) !uses do
+    | Some (_, k, _) -> k
+    | None -> { let k = next_copy (); uses := (key, k, types) :: !uses; k }
+  in
+  case l do
+  | Renamed form -> form
+  | Copied (group, uses) ->
+      let own = flat_map (fn (m, own, _) -> if m == n then own else []) group in
+      let types = types_for own at c.types_here in
+      YName (numbered n (copy_for uses (flat_map (fn (_, own, _) -> own) group) types), [])
+  | LocalValue (v, uses) ->
+      let (own, needs) = own_variables_of v n in
+      let raw = case find (fn (m, _) -> m == n) (names_of v.binds) do | Some (_, t) -> t | None -> unit_m in
+      if not needs && absent own raw then YNothing
+      else if not needs && not (holds_functions own raw) then { v.used := true; YName (n, []) }
+      else
+        let all_own = flat_map (fn (_, own, _) -> own) v.names in
+        YName (numbered n (copy_for uses all_own (types_for own at c.types_here)), [])
+
+and own_variables_of (v : Value) n =
+  case find (fn (m, _, _) -> m == n) v.names do | Some (_, own, needs) -> (own, needs) | None -> ([], false)
+
+and use_global (c : Around) (place : Place) n at =
+  // What the variables of the impl are here
+  let outer = map (fn v -> (v, ground c.types_here (MVar (ref (Unknown (v, 0)))))) place.outer in
+  let inside types renamed : Around = {
+    types_here: types, seen_here: place.seen,
+    locals: Map.from_list (map (fn (m, new) -> (m, Renamed (YGlobal new))) renamed)
+  } in
+  let key own types = join ";" (map (fn v -> type_key (ground types (MVar (ref (Unknown (v, 0)))))) own) in
+  case place.global do
+  | Functions group -> {
+      let own = flat_map (fn (_, own, _) -> own) group;
+      let mine = flat_map (fn (m, own, _) -> if m == n then own else []) group;
+      let types = types_for mine at outer;
+      let simple = own == [] && place.outer == [];
+      let (first, _, _) = list_head group;
+      let key = if simple then first else first ^ "|" ^ key (own ++ place.outer) types;
+      let name k m = if simple then m else numbered m k;
+      case Map.get key !copied do
+      | Some k -> YGlobal (name k n)
+      | None -> {
+          let k = next_copy ();
+          copied := Map.insert key k !copied;
+          let inside = inside types (map (fn (m, _, _) -> (m, name k m)) group);
+          for_each (fn (m, _, e) -> { let e = copy inside e; made_functions := (name k m, e) :: !made_functions }) group;
+          YGlobal (name k n)
+        }
+    }
+  | ValueOf v -> {
+      let (own, needs) = own_variables_of v n;
+      let raw = case find (fn (m, _) -> m == n) (names_of v.binds) do | Some (_, t) -> t | None -> unit_m;
+      let always = needs || v.turn_of == None;
+      let compute rename types = {
+        let before = !turn;
+        (case v.turn_of do | Some k when k < before && not needs -> turn := k | _ -> ());
+        let e = copy (inside types []) v.computes;
+        made_steps := {turn: !turn, pattern: copied_pattern rename types v.binds, value: e} :: !made_steps;
+        turn := before
+      };
+      if v.turn_of != None && all (fn (_, own, _) -> own == []) v.names then YGlobal n
+      else if not always && absent own raw then YNothing
+      else if not always && not (holds_functions own raw) then {
+        (if !(v.used) then () else { v.used := true; compute (fn m -> m) [] });
+        YGlobal n
+      }
+      else {
+        let types = types_for own at outer;
+        let key = key (flat_map (fn (_, own, _) -> own) v.names ++ place.outer) types;
+        case find (fn (k, _) -> k == key) !(v.times) do
+        | Some (_, k) -> YGlobal (numbered n k)
+        | None -> {
+            let k = next_copy ();
+            v.times := (key, k) :: !(v.times);
+            compute (fn m -> numbered m k) types;
+            YGlobal (numbered n k)
+          }
+      }
+    }
+
+and method c trait_name m raw t = {
+  let target = ground c.types_here raw;
+  // An instance is chosen where its type is known, among those there were.
+  let chosen =
+    case known raw do
+    | MVar _ -> None
+    | raw -> instance_of trait_name c.seen_here raw;
+  let chosen =
+    case chosen do
+    | Some (name, found) -> Some (name, map (fn (v, t) -> (v, ground c.types_here t)) found)
+    | None ->
+        case instance_of trait_name !all_instances target do
+        | Some i -> Some i
+        | None -> if target == unit_m then instance_of trait_name !all_instances int_m else None;
+  let found_impl = case chosen do | Some (name, _) -> Map.get name !impls | None -> None;
+  case (chosen, found_impl) do
+  | (Some (_, found), Some place) ->
+      let of_head types (v, u) =
+        case find (fn (w, _) -> w == v) found do | Some (_, t) -> matched u t types | None -> types
+      in
+      let types = reduce_left of_head [] place.variables in
+      let method_of =
+        case record_inside place.record do
+        | Typed_ (_, YRecord fs) -> (case find (fn (n, _) -> n == m) fs do | Some (_, e) -> Some e | None -> None)
+        | _ -> None
+      in
+      (case method_of do
+      | Some e ->
+          copy {types_here: matched (type_of_typed e) t types, locals: Map.empty, seen_here: c.seen_here} e
+      | None -> fail ("internal: no method " ^ m) (Typed_ (t, YNothing)))
+  | _ -> fail ("the type at which `" ^ trait_name ^ "` is used is ambiguous here (add a type annotation)") (Typed_ (t, YNothing))
+}
+
+// ---------------------------------------------------------------------------
+// Programs
+
+// Note the definition, which is the number-th.
+let add_place number instances d = {
+  let place outer names global =
+    for_each (fn n -> places := Map.insert n {global: global, outer: outer, seen: instances} !places) names;
+  let name (n, _, _) = n;
+  let prints names es =
+    if any may_print es then for_each (fn n -> printing := Map.insert n true !printing) names else ();
+  let value turn_of p names e = ValueOf {
+    binds: p, names: names, computes: e, turn_of: turn_of, used: ref false, times: ref []
+  };
+  case d do
+  | TypedLet (PatternOf (_, QName n), names, e) when is_function e -> {
+      place [] [n] (Functions [(n, concat (map (fn (_, own, _) -> own) names), e)]);
+      prints [n] [e]
+    }
+  | TypedLet (p, names, e) -> { prints (map name names) [e]; place [] (map name names) (value (Some number) p names e) }
+  | TypedGroup group -> {
+      // After this, a function that uses itself is known.
+      place [] (map name group) (Functions group);
+      prints (map name group) (map (fn (_, _, e) -> e) group)
+    }
+  | TypedImpl (record_name, variables, own, record) -> {
+      let trait_name = list_head (split "_" (str_slice record_name 13 (str_length record_name - 13)));
+      impls := Map.insert record_name {variables: variables, record: record} !impls;
+      let rec parts (Typed_ (_, s)) =
+        case s do
+        | YLet (PatternOf (_, QName n), names, e, body) when is_function e -> {
+            place own [n] (Functions [(n, concat (map (fn (_, own, _) -> own) names), e)]);
+            parts body
+          }
+        | YLet (p, names, e, body) -> { place own (map name names) (value None p names e); parts body }
+        | YLetRec (group, body) -> { place own (map name group) (Functions group); parts body }
+        | _ -> ();
+      parts record;
+      prints [trait_name] [record]
+    }
+}
+
+// The copies the program needs. defns: the definitions, with the instances at
+// each.
+let copies env (defns : List<(List<Instance>, TypedDefn)>) : Copies = {
+  let count = list_length defns;
+  let numbered_defns = zip [1 ... count] defns;
+  places := Map.empty; impls := Map.empty; printing := Map.empty; copied := Map.empty;
+  made_functions := []; made_steps := []; copy_count := 0;
+  last_env := Some env;
+  all_instances := env.instances;
+  for_each (fn (i, (instances, d)) -> add_place i instances d) numbered_defns;
+  let top instances : Around = {types_here: [], locals: Map.empty, seen_here: instances};
+  let compute (i, (instances, d)) =
+    case d do
+    | TypedLet (p, names, e) when all (fn (_, own, _) -> own == []) names && not (is_function e && names != []) -> {
+        turn := i;
+        let e = copy (top instances) e;
+        made_steps := {turn: i, pattern: copied_pattern (fn n -> n) [] p, value: e} :: !made_steps
+      }
+    | _ -> ();
+  for_each compute numbered_defns;
+  // What no one uses is computed too.
+  let compute_unused (i, (instances, d)) =
+    case d do
+    | TypedLet (_, (n, own, _) :: others, e) when not (is_function e) && any (fn (_, own, _) -> own != []) ((n, own, false) :: others) ->
+        (case Map.get n !places do
+        | Some {global: ValueOf v} ->
+            if !(v.used) || !(v.times) != [] || (is_value v.computes && is_name v.binds) then refuse v (list_length !(v.times) + (if !(v.used) then 1 else 0))
+            else {
+              turn := i;
+              let e = copy (top instances) e;
+              made_steps := {turn: i, pattern: copied_pattern (fn n -> n) [] v.binds, value: e} :: !made_steps
+            }
+        | _ -> ())
+    | _ -> ();
+  for_each compute_unused (reverse numbered_defns);
+  let in_turn = sort_by (fn (a : Computing) -> fn (b : Computing) -> compare a.turn b.turn) (reverse !made_steps);
+  {functions: !made_functions, steps: in_turn}
+}

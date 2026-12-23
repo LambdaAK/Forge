@@ -1,0 +1,115 @@
+// The typed tree: the core tree with the type of each part. Every name is
+// different from all others, and says at which types it is used, so that a
+// function can be copied for each.
+
+import "core.forge"
+import "types.forge"
+
+type rec TypedPattern = | PatternOf of (Mono, PatternForm)
+
+and PatternForm =
+  | QAny                              // ()
+  | QName of String
+  | QInt of Int                       // also characters
+  | QString of String
+  | QBool of Bool
+  | QNil
+  | QCons of (TypedPattern, TypedPattern)
+  | QTuple of List<TypedPattern>
+  | QRecord of List<(String, TypedPattern)>
+  | QVariant of (String, Option<TypedPattern>)  // the constructor, as in YConstructor
+  | QAt of (String, TypedPattern)
+
+type rec Typed = | Typed_ of (Mono, Form)
+
+// A let gives the variables of its own that each name has: those that a use of
+// the name gives types for, and whether these need instances of traits.
+and Form =
+  | YInt of Int                       // also characters
+  | YFloat of Float
+  | YBool of Bool
+  | YString of String
+  | YUnit
+  | YNil
+  | YName of (String, List<Mono>)     // and the types for its variables
+  | YMethod of (String, String, List<Mono>)     // the trait, and the method
+  | YConstructor of String            // its type and name, as in Option.Some
+  | YNextArm
+  | YApply of (Typed, Typed)
+  | YOp of (String, Typed, Typed, String)
+  | YTuple of List<Typed>
+  | YRange of (Typed, Typed)
+  | YComprehension of (Typed, List<(TypedPattern, Typed)>)
+  | YRecord of List<(String, Typed)>
+  | YUpdate of (Typed, List<(String, Typed)>)
+  | YField of (Typed, String)
+  | YFunction of (TypedPattern, Typed)
+  | YIf of (Typed, Typed, Typed)
+  | YCase of (Typed, List<(TypedPattern, Typed)>, String)
+  | YLet of (TypedPattern, List<(String, List<Int>, Bool)>, Typed, Typed)
+  | YLetRec of (List<(String, List<Int>, Typed)>, Typed)
+  // Only after the functions are copied:
+  | YGlobal of String                 // a function or value of the top level
+  | YPrimitive of String
+  | YNothing                          // a value that is never computed
+
+type TypedDefn =
+  // The same parts as in YLet
+  | TypedLet of (TypedPattern, List<(String, List<Int>, Bool)>, Typed)
+  // Functions that use each other
+  | TypedGroup of List<(String, List<Int>, Typed)>
+  // An impl: its record's name, the variables in its head, those of its record,
+  // and the record
+  | TypedImpl of (String, List<(String, Mono)>, List<Int>, Typed)
+
+let type_of_typed (Typed_ (t, _)) = t
+let shape_of_typed (Typed_ (_, s)) = s
+let type_of_pattern (PatternOf (t, _)) = t
+
+let is_function (Typed_ (_, s)) = case s do | YFunction _ -> true | _ -> false
+
+let rec names_of (PatternOf (t, p)) =
+  case p do
+  | QName n -> [(n, t)]
+  | QCons (p, q) -> names_of p ++ names_of q
+  | QTuple ps -> flat_map names_of ps
+  | QRecord fs -> flat_map (fn (_, p) -> names_of p) fs
+  | QVariant (_, Some p) | QAt (_, p) -> names_of p
+  | _ -> []
+
+// The same change on each part of an expression that is an expression
+let map_parts f shape =
+  let fields fs = map (fn (n, e) -> (n, f e)) fs in
+  let second l = map (fn (p, e) -> (p, f e)) l in
+  case shape do
+  | YApply (a, b) -> let a = f a in YApply (a, f b)
+  | YOp (op, a, b, w) -> let a = f a in YOp (op, a, f b, w)
+  | YTuple es -> YTuple (map f es)
+  | YRange (a, b) -> let a = f a in YRange (a, f b)
+  | YComprehension (e, gs) -> let gs = second gs in YComprehension (f e, gs)
+  | YRecord fs -> YRecord (fields fs)
+  | YUpdate (e, fs) -> let e = f e in YUpdate (e, fields fs)
+  | YField (e, n) -> YField (f e, n)
+  | YFunction (p, e) -> YFunction (p, f e)
+  | YIf (a, b, c) -> let a = f a in let b = f b in YIf (a, b, f c)
+  | YCase (e, arms, w) -> let e = f e in YCase (e, second arms, w)
+  | YLet (p, own, e, body) -> let e = f e in YLet (p, own, e, f body)
+  | YLetRec (bs, body) -> let bs = map (fn (n, own, e) -> (n, own, f e)) bs in YLetRec (bs, f body)
+  | _ -> shape
+
+// The parts themselves
+let inner_parts shape =
+  let second l = map (fn (_, e) -> e) l in
+  case shape do
+  | YApply (a, b) | YOp (_, a, b, _) | YRange (a, b) -> [a, b]
+  | YTuple es -> es
+  | YComprehension (e, gs) -> second gs ++ [e]
+  | YRecord fs -> second fs
+  | YUpdate (e, fs) -> e :: second fs
+  | YField (e, _) -> [e]
+  | YFunction (_, e) -> [e]
+  | YIf (a, b, c) -> [a, b, c]
+  | YCase (e, arms, _) -> e :: second arms
+  | YLet (_, _, e, body) -> [e, body]
+  | YLetRec (bs, body) -> map (fn (_, _, e) -> e) bs ++ [body]
+  | _ -> []

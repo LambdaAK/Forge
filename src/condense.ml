@@ -371,11 +371,11 @@ and condense_sub_pat : sub_pat -> c_pat = function
         | p -> p
       in
       match strip p with
-      | SubPat (IdPat x) ->
+      | SubPat (IdPat x) when not (String.equal x "_") ->
           let cp = condense_sub_pat (IdPat x) in
           pat_annots := (x, ct) :: !pat_annots;
           cp
-      | SubPat WildcardPat ->
+      | SubPat (WildcardPat | IdPat _) ->
           incr annot_counter;
           let x = "__annot_" ^ string_of_int !annot_counter in
           pat_annots := (x, ct) :: !pat_annots;

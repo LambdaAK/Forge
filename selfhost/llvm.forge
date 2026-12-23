@@ -1,0 +1,813 @@
+// The program as LLVM's language, in text.
+//
+// An Int or Char is an i64, a Bool an i1, a Float a double, a Unit an i8 that
+// is always 0, and a tuple or record a struct. The others are pointers: to a
+// string's length and bytes, to a list's first element and rest (null for []),
+// to the number of a constructor and a pointer to what it holds, or to a
+// function's code and what the code uses.
+
+import "core.forge"
+import "source.forge"
+import "types.forge"
+import "typed.forge"
+import "check.forge"
+import "copies.forge"
+
+// A function whose code is known: what it uses from around it comes before its
+// arguments.
+type KnownFunction = {
+  symbol : String,
+  captures : List<(String, Mono)>,
+  takes : List<Mono>,
+  gives : Mono
+}
+
+type Meant =
+  | Computed of (String, Mono)
+  | Code of KnownFunction
+
+let (chunks : Ref<List<String>>) = ref []        // the parts of the text, the last first
+let (counter : Ref<Int>) = ref 0
+let (lines : Ref<List<String>>) = ref []         // of the current function, the last first
+let (here : Ref<String>) = ref ""                // the current block
+let (failures : Ref<List<(String, String)>>) = ref []  // blocks that report an error
+let (made_once : Ref<Map<String, String>>) = ref Map.empty
+let (top_functions : Ref<Map<String, KnownFunction>>) = ref Map.empty
+
+let number () = { counter := !counter + 1; int_to_str !counter }
+
+// ---------------------------------------------------------------------------
+// Text
+
+let llvm_quoted s =
+  let hex n = str_slice "0123456789ABCDEF" n 1 in
+  let char c =
+    let n = char_to_int c in
+    if n < 32 || n > 126 || c == '"' || c == '\\' then "\\" ^ hex (n / 16) ^ hex (n % 16) else char_to_str c
+  in
+  join "" (map char (string_to_list s))
+
+let symbol_of prefix name = "@\"" ^ llvm_quoted (prefix ^ name) ^ "\""
+
+let rec llvm t =
+  case t do
+  | MCon (("Int" | "Char"), []) -> "i64"
+  | MCon ("Bool", []) -> "i1"
+  | MCon ("Float", []) -> "double"
+  | MCon ("Unit", []) -> "i8"
+  | MTuple ts -> struct ts
+  | MRecord (fs, _) -> struct (map (fn (_, t) -> t) fs)
+  | _ -> "i8*"
+
+and struct ts = "{ " ^ join ", " (map llvm ts) ^ " }"
+
+let is_unit t = t == unit_m
+let returned t = if is_unit t then "void" else llvm t
+
+let emit line = lines := ("  " ^ line) :: !lines
+let set text = let t = "%t" ^ number () in { emit (t ^ " = " ^ text); t }
+let new_label () = "L" ^ number ()
+let start label = { lines := (label ^ ":") :: !lines; here := label }
+let jump label = emit ("br label %" ^ label)
+let branch condition yes no = emit ("br i1 " ^ condition ^ ", label %" ^ yes ^ ", label %" ^ no)
+let phi t from = set ("phi " ^ t ^ " " ^ join ", " (map (fn (label, v) -> "[ " ^ v ^ ", %" ^ label ^ " ]") from))
+let with_type t v = llvm t ^ " " ^ v
+
+// Go on in a new block if the condition holds, and else in the block no.
+let continue_if condition no = { let yes = new_label (); branch condition yes no; start yes }
+
+// The text that make gives for the key is made once.
+let once key make =
+  case Map.get key !made_once do
+  | Some s -> s
+  | None -> make (fn s -> { made_once := Map.insert key s !made_once; s })
+
+let string_constant s =
+  once ("string " ^ s) (fn note -> {
+    let n = int_to_str (str_length s + 1);
+    let t = "{ i64, [" ^ n ^ " x i8] }";
+    let name = "@str." ^ number ();
+    chunks := (name ^ " = private unnamed_addr constant " ^ t ^ " { i64 " ^ int_to_str (str_length s) ^ ", ["
+      ^ n ^ " x i8] c\"" ^ llvm_quoted s ^ "\\00\" }, align 8\n") :: !chunks;
+    note ("bitcast (" ^ t ^ "* " ^ name ^ " to i8*)")
+  })
+
+// The bits of a double, which LLVM reads for any number
+let double_bits f =
+  let hex n = str_slice "0123456789ABCDEF" n 1 in
+  let rec digits count n = if count == 0 then "" else digits (count - 1) (n / 16) ^ hex (n % 16) in
+  let negative = f < 0.0 || (f == 0.0 && 1.0 /. f < 0.0) in
+  let f = if f < 0.0 then 0.0 -. f else f in
+  // f as m * 2^e, with m from 1 to 2 if e can be as small as that needs
+  let rec scale m e =
+    if m >= 2.0 then (if e >= 1023 then (1.0, 1024) else scale (m /. 2.0) (e + 1))
+    else if m < 1.0 && e > -1022 then scale (m *. 2.0) (e - 1)
+    else (m, e)
+  in
+  let (m, e) = if f == 0.0 then (0.0, -1022) else scale f 0 in
+  let (exponent, rest) = if m < 1.0 then (0, m) else (e + 1023, m -. 1.0) in
+  let sign = if negative then 2048 else 0 in
+  "0x" ^ digits 3 (sign + exponent) ^ digits 13 (float_to_int (rest *. 4503599627370496.0))
+
+// Put the function in the text. body writes it, and a function inside it can
+// be written meanwhile.
+let define_function first body = {
+  let outer = (!lines, !here, !failures);
+  lines := []; here := "entry"; failures := [];
+  body ();
+  for_each (fn (label, message) -> {
+    start label;
+    emit ("call void @ls_abort(i8* " ^ string_constant message ^ ")");
+    emit "unreachable"
+  }) (reverse !failures);
+  chunks := (first ^ " {\nentry:\n" ^ join "\n" (reverse !lines) ^ "\n}\n") :: !chunks;
+  let (l, h, f) = outer;
+  lines := l; here := h; failures := f
+}
+
+let error_text at message =
+  if at == "" then "runtime error: " ^ message
+  else if starts_with "in " at then "runtime error: " ^ message ^ " " ^ at
+  else at ^ ": runtime error: " ^ message
+
+// The block that reports that nothing matched
+let failure at = {
+  let label = new_label ();
+  failures := (label, error_text at "no pattern matched") :: !failures;
+  label
+}
+
+// ---------------------------------------------------------------------------
+// Memory
+
+let size_of t = "ptrtoint (" ^ t ^ "* getelementptr (" ^ t ^ ", " ^ t ^ "* null, i64 1) to i64)"
+
+// A new place with v, a value of the LLVM type t
+let boxed t v = {
+  let p = set ("call i8* @ls_malloc(i64 " ^ size_of t ^ ")");
+  let q = set ("bitcast i8* " ^ p ^ " to " ^ t ^ "*");
+  emit ("store " ^ t ^ " " ^ v ^ ", " ^ t ^ "* " ^ q);
+  p
+}
+
+let loaded t p =
+  let q = set ("bitcast i8* " ^ p ^ " to " ^ t ^ "*") in
+  set ("load " ^ t ^ ", " ^ t ^ "* " ^ q)
+
+let part t v i = set ("extractvalue " ^ t ^ " " ^ v ^ ", " ^ int_to_str i)
+
+// The struct with the values, each with its LLVM type
+let packed parts =
+  let t = "{ " ^ join ", " (map (fn (t, _) -> t) parts) ^ " }" in
+  let add (v, i) (u, x) = (set ("insertvalue " ^ t ^ " " ^ v ^ ", " ^ u ^ " " ^ x ^ ", " ^ int_to_str i), i + 1) in
+  let (v, _) = reduce_left add ("undef", 0) parts in
+  (t, v)
+
+let packed_in_box parts = if parts == [] then "null" else let (t, v) = packed parts in boxed t v
+
+let cell t = "{ " ^ llvm t ^ ", i8* }"
+let new_cell t head tail = packed_in_box [(llvm t, head), ("i8*", tail)]
+
+// The number of a constructor, given its type and name
+let number_of which = int_to_str (with_default 0 (Map.get which !constructor_numbers))
+
+let variant which payload =
+  let k = number_of which in
+  case payload do
+  | None ->
+      // One for all: what holds nothing never changes.
+      once ("variant " ^ k) (fn note -> {
+        let name = "@variant." ^ k;
+        chunks := (name ^ " = private constant { i64, i8* } { i64 " ^ k ^ ", i8* null }\n") :: !chunks;
+        note ("bitcast ({ i64, i8* }* " ^ name ^ " to i8*)")
+      })
+  | Some (t, v) -> let p = boxed (llvm t) v in packed_in_box [("i64", k), ("i8*", p)]
+
+let variant_number v = loaded "i64" v
+let variant_payload v = part "{ i64, i8* }" (loaded "{ i64, i8* }" v) 1
+
+// ---------------------------------------------------------------------------
+// Comparing: negative, 0 or positive
+
+let rec comparison t a b =
+  let ordered u =
+    let more = set ("icmp ugt " ^ u ^ " " ^ a ^ ", " ^ b) in
+    let less = set ("icmp ult " ^ u ^ " " ^ a ^ ", " ^ b) in
+    (more, less)
+  in
+  let difference (more, less) =
+    let more = set ("zext i1 " ^ more ^ " to i64") in
+    let less = set ("zext i1 " ^ less ^ " to i64") in
+    set ("sub i64 " ^ more ^ ", " ^ less)
+  in
+  case t do
+  | MCon (("Int" | "Char"), []) ->
+      let more = set ("icmp sgt i64 " ^ a ^ ", " ^ b) in
+      difference (more, set ("icmp slt i64 " ^ a ^ ", " ^ b))
+  | MCon ("Bool", []) -> difference (ordered "i1")
+  | MCon ("Unit", []) -> "0"
+  | MCon ("Float", []) -> set ("call i64 @ls_cmp_float(double " ^ a ^ ", double " ^ b ^ ")")
+  | MCon ("String", []) ->
+      let c = set ("call i32 @ls_str_cmp(i8* " ^ a ^ ", i8* " ^ b ^ ")") in
+      set ("sext i32 " ^ c ^ " to i64")
+  | MFun _ -> { emit "call void @ls_compare_functions()"; "0" }
+  | _ -> set ("call i64 " ^ comparer t ^ "(" ^ with_type t a ^ ", " ^ with_type t b ^ ")")
+
+// The function that compares values of the type t
+and comparer t =
+  once ("compare " ^ type_key t) (fn note -> {
+    let name = note ("@compare." ^ number ());
+    let u = llvm t;
+    // Return c unless it is 0.
+    let unless_same c = {
+      let different = new_label ();
+      let same = new_label ();
+      branch (set ("icmp eq i64 " ^ c ^ ", 0")) same different;
+      start different;
+      emit ("ret i64 " ^ c);
+      start same
+    };
+    let fields ts = {
+      for_each (fn (t, i) -> { let a = part u "%a" i; unless_same (comparison t a (part u "%b" i)) })
+        (zip ts [0 ... list_length ts - 1]);
+      emit "ret i64 0"
+    };
+    define_function ("define internal i64 " ^ name ^ "(" ^ u ^ " %a, " ^ u ^ " %b)") (fn () ->
+      case t do
+      | MTuple ts -> fields ts
+      | MRecord (fs, _) -> fields (map (fn (_, t) -> t) fs)
+      | MCon ("List", [t]) -> {
+          let loop = new_label ();
+          let more = new_label ();
+          let last = new_label ();
+          jump loop;
+          start loop;
+          let rest = number ();
+          let a = set ("phi i8* [ %a, %entry ], [ %rest.a." ^ rest ^ ", %again." ^ rest ^ " ]");
+          let b = set ("phi i8* [ %b, %entry ], [ %rest.b." ^ rest ^ ", %again." ^ rest ^ " ]");
+          let has_a = set ("icmp ne i8* " ^ a ^ ", null");
+          let has_b = set ("icmp ne i8* " ^ b ^ ", null");
+          branch (set ("and i1 " ^ has_a ^ ", " ^ has_b)) more last;
+          start last;
+          let x = set ("zext i1 " ^ has_a ^ " to i64");
+          let y = set ("zext i1 " ^ has_b ^ " to i64");
+          emit ("ret i64 " ^ set ("sub i64 " ^ x ^ ", " ^ y));
+          start more;
+          let c = cell t;
+          let a = loaded c a;
+          let b = loaded c b;
+          let first = part c a 0;
+          unless_same (comparison t first (part c b 0));
+          emit ("%rest.a." ^ rest ^ " = extractvalue " ^ c ^ " " ^ a ^ ", 1");
+          emit ("%rest.b." ^ rest ^ " = extractvalue " ^ c ^ " " ^ b ^ ", 1");
+          jump ("again." ^ rest);
+          start ("again." ^ rest);
+          jump loop
+        }
+      | MCon (n, ts) -> {
+          let k = variant_number "%a";
+          unless_same (comparison int_m k (variant_number "%b"));
+          let one (which, payload) =
+            case payload do
+            | None -> ()
+            | Some raw -> {
+                let t = ground [] raw;
+                let next = new_label ();
+                continue_if (set ("icmp eq i64 " ^ k ^ ", " ^ number_of which)) next;
+                let a = loaded (llvm t) (variant_payload "%a");
+                let b = loaded (llvm t) (variant_payload "%b");
+                emit ("ret i64 " ^ comparison t a b);
+                start next
+              };
+          for_each one (payloads n ts);
+          emit "ret i64 0"
+        }
+      | _ -> emit "ret i64 0");
+    name
+  })
+
+let compared op t a b =
+  let tests = [("==", "eq"), ("!=", "ne"), ("<", "slt"), (">", "sgt"), ("<=", "sle"), (">=", "sge")] in
+  let test = case find (fn (o, _) -> o == op) tests do | Some (_, test) -> test | None -> "eq" in
+  case t do
+  | MCon (("Int" | "Char"), []) -> set ("icmp " ^ test ^ " i64 " ^ a ^ ", " ^ b)
+  | MCon ("Bool", []) when op == "==" || op == "!=" -> set ("icmp " ^ test ^ " i1 " ^ a ^ ", " ^ b)
+  | _ ->
+      // A NaN is not less than, equal to or greater than anything.
+      if op == ">" || op == ">=" then
+        set ("icmp " ^ (if op == ">" then "slt" else "sle") ^ " i64 " ^ comparison t b a ^ ", 0")
+      else set ("icmp " ^ test ^ " i64 " ^ comparison t a b ^ ", 0")
+
+// ---------------------------------------------------------------------------
+// Primitives
+
+let primitive_arity n =
+  if n == "str_slice" then 3
+  else if contains n ["write_file", "append_file", "run_command", "prim_assign", "+.", "-.", "*.", "/."]
+      || ends_with "_eq" n || ends_with "_compare" n then 2
+  else 1
+
+// types: of the arguments; t: of the result
+let primitive n types args t =
+  let given = join ", " (zip_with with_type types args) in
+  let call name = set ("call " ^ llvm t ^ " @ls_" ^ name ^ "(" ^ given ^ ")") in
+  let ordering c = set ("call i8* @ls_ordering_of_cmp(i64 " ^ c ^ ")") in
+  let type_of_first = list_head types in
+  case (n, args) do
+  | ("print", _) -> { emit ("call void @ls_print(" ^ given ^ ")"); "0" }
+  | (("eprint" | "exit"), _) -> { set ("call i64 @ls_" ^ n ^ "(" ^ given ^ ")"); "0" }
+  | ("args", _) -> set "call i8* @ls_args()"
+  | ("prim_read_line", _) -> set "call i8* @ls_read_line()"
+  | ("prim_read_file", _) -> call "read_file"
+  | ("prim_str_to_float", _) -> call "str_to_float"
+  | (("write_file" | "append_file"), _) ->
+      let ok = set ("call i64 @ls_" ^ n ^ "(" ^ given ^ ")") in
+      set ("icmp ne i64 " ^ ok ^ ", 0")
+  | ("prim_assign", [r, x]) -> {
+      let u = llvm (list_nth types 1);
+      let p = set ("bitcast i8* " ^ variant_payload r ^ " to " ^ u ^ "*");
+      emit ("store " ^ u ^ " " ^ x ^ ", " ^ u ^ "* " ^ p);
+      "0"
+    }
+  | ("char_to_int", [x]) -> x
+  | ("string_of_list", _) -> call "list_to_string"
+  | ("+.", [a, b]) -> set ("fadd double " ^ a ^ ", " ^ b)
+  | ("-.", [a, b]) -> set ("fsub double " ^ a ^ ", " ^ b)
+  | ("*.", [a, b]) -> set ("fmul double " ^ a ^ ", " ^ b)
+  | ("/.", [a, b]) -> set ("fdiv double " ^ a ^ ", " ^ b)
+  | ("float_compare", _) -> ordering (set ("call i64 @ls_compare_float(" ^ given ^ ")"))
+  | (_, [a, b]) when ends_with "_eq" n -> compared "==" type_of_first a b
+  | (_, [a, b]) when ends_with "_compare" n -> ordering (comparison type_of_first a b)
+  | _ -> call n
+
+// ---------------------------------------------------------------------------
+// Functions as values
+
+// Call the code, the value of a function pointer or a name. In the place of the
+// result, the call replaces the function that makes it.
+let call_code last code args t =
+  let text = (if last then "tail call " else "call ") ^ returned t ^ " " ^ code ^ "(" ^ args ^ ")" in
+  if is_unit t then { emit text; "0" } else set text
+
+let returns last t v =
+  if last then { emit (if is_unit t then "ret void" else "ret " ^ with_type t v); "" } else v
+
+let rec drop_types n t = if n == 0 then t else case t do | MFun (_, b) -> drop_types (n - 1) b | _ -> t
+
+let rec function_type takes gives = case takes do | [] -> gives | t :: rest -> MFun (t, function_type rest gives)
+
+// Call the function value f of type t.
+let call_value last f t x =
+  case t do
+  | MFun (from, to) ->
+      let c = loaded "{ i8*, i8* }" f in
+      let code = part "{ i8*, i8* }" c 0 in
+      let inside = part "{ i8*, i8* }" c 1 in
+      let code = set ("bitcast i8* " ^ code ^ " to " ^ returned to ^ " (i8*, " ^ llvm from ^ ")*") in
+      call_code last code ("i8* " ^ inside ^ ", " ^ with_type from x) to
+  | _ -> "zeroinitializer"
+
+// The code of f when it has some of its arguments and gets the next: what it
+// has so far is in its first argument.
+let rec step (f : KnownFunction) have =
+  once ("step " ^ int_to_str have ^ " " ^ f.symbol) (fn note -> {
+    let name = note ("@step." ^ number ());
+    let so_far = map (fn (_, t) -> t) f.captures ++ take have f.takes;
+    let next = list_nth f.takes have;
+    let whole = have + 1 == list_length f.takes;
+    let result = if whole then f.gives else function_type (drop (have + 1) f.takes) f.gives;
+    define_function ("define internal " ^ returned result ^ " " ^ name ^ "(i8* %inside, " ^ llvm next ^ " %x)") (fn () -> {
+      let u = struct so_far;
+      let kept = if so_far == [] then "" else loaded u "%inside";
+      let values = map (fn (t, i) -> (llvm t, part u kept i)) (zip so_far [0 ... list_length so_far - 1]);
+      let values = values ++ [(llvm next, "%x")];
+      if whole then
+        returns true result (call_code true f.symbol (join ", " (map (fn (t, v) -> t ^ " " ^ v) values)) result)
+      else returns true result (function_value f (have + 1) values)
+    });
+    name
+  })
+
+// The value of f with some of its arguments, after what it uses from around it
+and function_value f have values =
+  let whole = have + 1 == list_length f.takes in
+  let result = if whole then f.gives else function_type (drop (have + 1) f.takes) f.gives in
+  let code_type = returned result ^ " (i8*, " ^ llvm (list_nth f.takes have) ^ ")*" in
+  let code = "bitcast (" ^ code_type ^ " " ^ step f have ^ " to i8*)" in
+  if values == [] then
+    once ("value " ^ f.symbol) (fn note -> {
+      let name = "@function." ^ number ();
+      chunks := (name ^ " = private constant { i8*, i8* } { i8* " ^ code ^ ", i8* null }\n") :: !chunks;
+      note ("bitcast ({ i8*, i8* }* " ^ name ^ " to i8*)")
+    })
+  else packed_in_box [("i8*", code), ("i8*", packed_in_box values)]
+
+// ---------------------------------------------------------------------------
+// Patterns
+
+let field_types t = case t do | MRecord (fs, _) -> fs | _ -> []
+
+let field_number name t =
+  let rec go i fs = case fs do | (n, _) :: rest -> if n == name then i else go (i + 1) rest | [] -> 0 in
+  go 0 (field_types t)
+
+// Where the pattern is in the program, if it can fail
+let place_of (PatternOf (_, p)) = case p do | QAt (w, _) -> w | _ -> ""
+
+// Match v with the pattern: go to the block no () if it does not. The names are
+// added to around.
+let rec match_with around (PatternOf (t, p)) v no =
+  case p do
+  | QAny -> around
+  | QName n -> Map.insert n (Computed (v, t)) around
+  | QAt (_, p) -> match_with around p v no
+  | QInt n -> { continue_if (set ("icmp eq i64 " ^ v ^ ", " ^ int_to_str n)) (no ()); around }
+  | QBool b -> { continue_if (set ("icmp eq i1 " ^ v ^ ", " ^ (if b then "true" else "false"))) (no ()); around }
+  | QString s -> { continue_if (compared "==" string_m v (string_constant s)) (no ()); around }
+  | QNil -> { continue_if (set ("icmp eq i8* " ^ v ^ ", null")) (no ()); around }
+  | QCons (p, q) -> {
+      continue_if (set ("icmp ne i8* " ^ v ^ ", null")) (no ());
+      let c = cell (type_of_pattern p);
+      let v = loaded c v;
+      let around = match_with around p (part c v 0) no;
+      match_with around q (part c v 1) no
+    }
+  | QTuple ps ->
+      let one (around, i) p = (match_with around p (part (llvm t) v i) no, i + 1) in
+      let (around, _) = reduce_left one (around, 0) ps in
+      around
+  | QRecord fs ->
+      reduce_left (fn around -> fn (n, p) -> match_with around p (part (llvm t) v (field_number n t)) no) around fs
+  | QVariant (which, payload) -> {
+      continue_if (set ("icmp eq i64 " ^ variant_number v ^ ", " ^ number_of which)) (no ());
+      case payload do
+      | None -> around
+      | Some p -> match_with around p (loaded (llvm (type_of_pattern p)) (variant_payload v)) no
+    }
+
+// Match with a pattern that has to match.
+let match_all around p v = {
+  let label = ref "";
+  let no () = { (if !label == "" then label := failure (place_of p) else ()); !label };
+  match_with around p v no
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+
+// What e uses of the names around it
+let rec used_in around (Typed_ (_, s)) (found : Map<String, Mono>) =
+  case s do
+  | YName (n, _) ->
+      (case Map.get n around do
+      | Some (Computed (_, t)) -> Map.insert n t found
+      | Some (Code f) -> reduce_left (fn m -> fn (n, t) -> Map.insert n t m) found f.captures
+      | None -> found)
+  | _ -> reduce_left (fn found -> fn e -> used_in around e found) found (inner_parts s)
+
+let rec with_parameters (Typed_ (t, s)) =
+  case s do
+  | YFunction (p, e) -> let (ps, body) = with_parameters e in (p :: ps, body)
+  | _ -> ([], Typed_ (t, s))
+
+let known_function symbol captures e : KnownFunction =
+  let (ps, body) = with_parameters e in
+  {symbol: symbol, captures: captures, takes: map type_of_pattern ps, gives: type_of_typed body}
+
+// The function and its arguments, each with its type
+let applied e =
+  let rec go e args = case e do | Typed_ (_, YApply (f, x)) -> go f (x :: args) | _ -> (e, args) in
+  go e []
+
+// The value of e. next: the block for when no arm of the case can be this one.
+// last: whether it is the result of the function, to be returned here.
+let rec value around next last (Typed_ (t, s)) =
+  let go = value around next false in
+  let done v = returns last t v in
+  let place_text at = string_constant (error_text at "division by zero") in
+  case s do
+  | YInt n -> done (int_to_str n)
+  | YFloat f -> done (double_bits f)
+  | YBool b -> done (if b then "true" else "false")
+  | YString s -> done (string_constant s)
+  | YUnit -> done "0"
+  | YNil -> done "null"
+  | YNothing | YMethod _ -> done "zeroinitializer"
+  | YNextArm -> { jump next; start (new_label ()); done "zeroinitializer" }
+  | YName _ | YGlobal _ | YPrimitive _ | YConstructor _ | YApply _ -> call_or_name around next last (Typed_ (t, s))
+  | YOp ("&&", a, b, _) -> value around next last (Typed_ (t, YIf (a, b, Typed_ (t, YBool false))))
+  | YOp ("||", a, b, _) -> value around next last (Typed_ (t, YIf (a, Typed_ (t, YBool true), b)))
+  | YOp (op, a, b, at) ->
+      let operands = type_of_typed a in
+      let a = go a in
+      let b = go b in
+      let arithmetic name = set (name ^ " i64 " ^ a ^ ", " ^ b) in
+      let checked name = set ("call i64 @ls_" ^ name ^ "(i64 " ^ a ^ ", i64 " ^ b ^ ", i8* " ^ place_text at ^ ")") in
+      done (case op do
+        | "+" -> arithmetic "add"
+        | "-" -> arithmetic "sub"
+        | "*" -> arithmetic "mul"
+        | "/" -> checked "idiv"
+        | "%" -> checked "imod"
+        | "^" -> set ("call i8* @ls_str_concat(i8* " ^ a ^ ", i8* " ^ b ^ ")")
+        | "::" -> new_cell operands a b
+        | _ -> compared op operands a b)
+  | YTuple es -> let (_, v) = packed (map (fn e -> let v = go e in (llvm (type_of_typed e), v)) es) in done v
+  | YRecord fs ->
+      let values = map (fn (n, e) -> let v = go e in (n, (llvm (type_of_typed e), v))) fs in
+      let part_of (n, _) = case find (fn (m, _) -> m == n) values do | Some (_, v) -> v | None -> ("i8", "0") in
+      let (_, v) = packed (map part_of (field_types t)) in
+      done v
+  | YUpdate (e, fs) ->
+      let whole = go e in
+      let change v (n, e) =
+        let x = go e in
+        set ("insertvalue " ^ llvm t ^ " " ^ v ^ ", " ^ with_type (type_of_typed e) x ^ ", " ^ int_to_str (field_number n t))
+      in
+      done (reduce_left change whole fs)
+  | YField (e, n) -> let v = go e in done (part (llvm (type_of_typed e)) v (field_number n (type_of_typed e)))
+  | YFunction _ -> done (lambda around (Typed_ (t, s)))
+  | YIf (a, b, Typed_ (_, YNextArm)) -> { continue_if (go a) next; value around next last b }
+  | YIf (a, b, c) -> {
+      let yes = new_label ();
+      let no = new_label ();
+      branch (go a) yes no;
+      start yes;
+      let x = value around next last b;
+      let from_x = !here;
+      if last then { start no; value around next last c }
+      else {
+        let after = new_label ();
+        jump after;
+        start no;
+        let y = value around next last c;
+        let from_y = !here;
+        jump after;
+        start after;
+        if is_unit t then "0" else phi (llvm t) [(from_x, x), (from_y, y)]
+      }
+    }
+  | YCase (e, arms, at) -> {
+      let v = go e;
+      let after = new_label ();
+      let arm (p, e) = {
+        let next = new_label ();
+        let inside = match_with around p v (fn () -> next);
+        let x = value inside next last e;
+        let from = !here;
+        (if last then () else jump after);
+        start next;
+        (from, x)
+      };
+      let results = map arm arms;
+      jump (failure at);
+      if last then ""
+      else { start after; if is_unit t then "0" else phi (llvm t) results }
+    }
+  | YLet (p, _, e, body) -> { let v = go e; value (match_all around p v) next last body }
+  | YLetRec (group, body) -> value (local_group around group) next last body
+  | YRange (a, b) -> {
+      let a = go a;
+      let b = go b;
+      let before = !here;
+      let k = number ();
+      let more = new_label ();
+      let after = new_label ();
+      jump ("range." ^ k);
+      start ("range." ^ k);
+      let i = set ("phi i64 [ " ^ b ^ ", %" ^ before ^ " ], [ %i." ^ k ^ ", %" ^ more ^ " ]");
+      let l = set ("phi i8* [ null, %" ^ before ^ " ], [ %l." ^ k ^ ", %" ^ more ^ " ]");
+      branch (set ("icmp slt i64 " ^ i ^ ", " ^ a)) after more;
+      start more;
+      let longer = new_cell int_m i l;
+      emit ("%l." ^ k ^ " = bitcast i8* " ^ longer ^ " to i8*");
+      emit ("%i." ^ k ^ " = sub i64 " ^ i ^ ", 1");
+      jump ("range." ^ k);
+      start after;
+      done l
+    }
+  | YComprehension (e, gs) -> {
+      let u = type_of_typed e;
+      // The results so far, the last first, are in found.
+      let rec loops around gs found =
+        case gs do
+        | [] -> new_cell u (value around next false e) found
+        | (p, source) :: rest ->
+            let l = value around next false source in
+            each_element (type_of_pattern p) l found (fn x -> fn found -> {
+              let skip = new_label ();
+              let after = new_label ();
+              let inside = match_with around p x (fn () -> skip);
+              let more = loops inside rest found;
+              let from = !here;
+              jump after;
+              start skip;
+              jump after;
+              start after;
+              phi "i8*" [(from, more), (skip, found)]
+            });
+      let backwards = loops around gs "null";
+      done (each_element u backwards "null" (new_cell u))
+    }
+
+// A loop over the list l. each: what an element x makes of the list so far.
+and each_element t l first each = {
+  let before = !here;
+  let k = number ();
+  let more = new_label ();
+  let after = new_label ();
+  jump ("loop." ^ k);
+  start ("loop." ^ k);
+  let left = set ("phi i8* [ " ^ l ^ ", %" ^ before ^ " ], [ %left." ^ k ^ ", %again." ^ k ^ " ]");
+  let found = set ("phi i8* [ " ^ first ^ ", %" ^ before ^ " ], [ %found." ^ k ^ ", %again." ^ k ^ " ]");
+  branch (set ("icmp eq i8* " ^ left ^ ", null")) after more;
+  start more;
+  let c = loaded (cell t) left;
+  let made = each (part (cell t) c 0) found;
+  jump ("again." ^ k);
+  start ("again." ^ k);
+  emit ("%left." ^ k ^ " = extractvalue " ^ cell t ^ " " ^ c ^ ", 1");
+  emit ("%found." ^ k ^ " = bitcast i8* " ^ made ^ " to i8*");
+  jump ("loop." ^ k);
+  start after;
+  found
+}
+
+// A name or a call
+and call_or_name around next last whole = {
+  let t = type_of_typed whole;
+  let (head, args) = applied whole;
+  let Typed_ (head_type, shape) = head;
+  let go = value around next false;
+  // The function value f of type u with the arguments: each is computed after
+  // the call with those before it.
+  let rec apply f u args =
+    case args do
+    | [] -> returns last t f
+    | e :: rest ->
+        let x = go e in
+        let v = call_value (last && rest == []) f u x in
+        apply v (drop_types 1 u) rest;
+  // The first arguments complete a call; make does it, given if it is the last.
+  let complete count make = {
+    let values = map go (take count args);
+    let rest = drop count args;
+    let v = make (last && rest == []) values;
+    apply v (drop_types count head_type) rest
+  };
+  let known (f : KnownFunction) =
+    let captured = map (fn (n, u) -> (llvm u, captured_value around n)) f.captures in
+    let count = list_length f.takes in
+    if list_length args >= count then
+      complete count (fn is_last -> fn values ->
+        let all_of_it = captured ++ zip_with (fn u -> fn v -> (llvm u, v)) f.takes values in
+        call_code is_last f.symbol (join ", " (map (fn (u, v) -> u ^ " " ^ v) all_of_it)) f.gives)
+    else
+      let values = zip_with (fn u -> fn e -> let v = go e in (llvm u, v)) (take (list_length args) f.takes) args in
+      returns last t (function_value f (list_length args) (captured ++ values))
+  in
+  case shape do
+  | YName (n, _) ->
+      (case Map.get n around do
+      | Some (Code f) -> known f
+      | Some (Computed (v, _)) -> apply v head_type args
+      | None -> fail ("internal: no value for " ^ n) "")
+  | YGlobal n ->
+      (case Map.get n !top_functions do
+      | Some f -> known f
+      | None ->
+          let v = set ("load " ^ llvm head_type ^ ", " ^ llvm head_type ^ "* " ^ symbol_of "value." n) in
+          apply v head_type args)
+  | YConstructor which ->
+      (case (head_type, args) do
+      | (MFun (from, _), [x]) -> let v = go x in returns last t (variant which (Some (from, v)))
+      | (MFun (from, to), _) -> known (small_function ("constructor " ^ which) [from] to (fn vs -> variant which (Some (from, list_head vs))))
+      | _ -> returns last t (variant which None))
+  | YPrimitive n ->
+      let count = primitive_arity n in
+      let rec types k u = if k == 0 then [] else case u do | MFun (a, b) -> a :: types (k - 1) b | _ -> [] in
+      let takes = types count head_type in
+      let gives = drop_types count head_type in
+      if list_length args >= count then complete count (fn _ -> fn values -> primitive n takes values gives)
+      else known (small_function ("primitive " ^ n) takes gives (fn vs -> primitive n takes vs gives))
+  | YFunction (p, body) when (case args do | [_] -> true | _ -> false) -> {
+      let x = go (list_head args);
+      value (match_all around p x) next last body
+    }
+  | _ -> let f = go head in apply f head_type args
+}
+
+// The function whose result make writes, given its arguments
+and small_function name takes gives make : KnownFunction =
+  let symbol =
+    once (name ^ " " ^ type_key (function_type takes gives)) (fn note -> {
+      let symbol = note ("@small." ^ number ());
+      let names = map (fn i -> "%x" ^ int_to_str i) [1 ... list_length takes];
+      define_function ("define internal " ^ returned gives ^ " " ^ symbol ^ "(" ^ join ", " (zip_with with_type takes names) ^ ")")
+        (fn () -> { returns true gives (make names); () });
+      symbol
+    })
+  in
+  {symbol: symbol, captures: [], takes: takes, gives: gives}
+
+and captured_value around n =
+  case Map.get n around do
+  | Some (Computed (v, _)) -> v
+  | _ -> fail ("internal: no value for " ^ n) ""
+
+and lambda around e = {
+  let f = known_function ("@lambda." ^ number ()) (Map.to_list (used_in around e Map.empty)) e;
+  write_function around f e;
+  function_value f 0 (map (fn (n, u) -> (llvm u, captured_value around n)) f.captures)
+}
+
+and local_group around group = {
+  let used = reduce_left (fn found -> fn (_, _, e) -> used_in around e found) Map.empty group;
+  let captures = Map.to_list used;
+  let known (n, _, e) = {
+    (if is_function e then () else fail ("`let rec " ^ list_head (split "." n) ^ "` must define a function") ());
+    (n, known_function (symbol_of "local." (n ^ "." ^ number ())) captures e)
+  };
+  let functions = map known group;
+  let inside = reduce_left (fn m -> fn (n, f) -> Map.insert n (Code f) m) around functions;
+  for_each (fn ((_, f), (_, _, e)) -> write_function inside f e) (zip functions group);
+  inside
+}
+
+and write_function around (f : KnownFunction) e = {
+  let (ps, body) = with_parameters e;
+  let captured = zip_with (fn i -> fn (n, t) -> (n, t, "%c" ^ int_to_str i)) [1 ... list_length f.captures] f.captures;
+  let given = zip_with (fn i -> fn p -> (p, "%x" ^ int_to_str i)) [1 ... list_length ps] ps;
+  let inside = reduce_left (fn m -> fn (n, t, v) -> Map.insert n (Computed (v, t)) m) around captured;
+  let parameters =
+    map (fn (_, t, v) -> with_type t v) captured ++ map (fn (p, v) -> with_type (type_of_pattern p) v) given;
+  define_function ("define internal " ^ returned f.gives ^ " " ^ f.symbol ^ "(" ^ join ", " parameters ^ ")") (fn () -> {
+    let inside = reduce_left (fn m -> fn (p, v) -> match_all m p v) inside given;
+    value inside "" true body;
+    ()
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Programs
+
+let declarations = join "\n" [
+  "declare void @ls_print(i8*)",
+  "declare i64 @ls_eprint(i8*)",
+  "declare i64 @ls_exit(i64)",
+  "declare i8* @ls_args()",
+  "declare i8* @ls_read_line()",
+  "declare i8* @ls_read_file(i8*)",
+  "declare i8* @ls_str_to_float(i8*)",
+  "declare i64 @ls_write_file(i8*, i8*)",
+  "declare i64 @ls_append_file(i8*, i8*)",
+  "declare i64 @ls_run_command(i8*, i8*)",
+  "declare void @ls_abort(i8*)",
+  "declare i8* @ls_int_to_str(i64)",
+  "declare i64 @ls_idiv(i64, i64, i8*)",
+  "declare i64 @ls_imod(i64, i64, i8*)",
+  "declare i64 @ls_cmp_float(double, double)",
+  "declare i64 @ls_compare_float(double, double)",
+  "declare i64 @ls_str_length(i8*)",
+  "declare i8* @ls_str_slice(i8*, i64, i64)",
+  "declare i8* @ls_string_to_list(i8*)",
+  "declare double @ls_int_to_float(i64)",
+  "declare i64 @ls_int_to_char(i64)",
+  "declare i8* @ls_list_to_string(i8*)",
+  "declare double @ls_sqrt(double)",
+  "declare double @ls_exp(double)",
+  "declare double @ls_log(double)",
+  "declare i64 @ls_float_to_int(double)",
+  "declare i8* @ls_float_to_str(double)",
+  "declare i8* @ls_char_to_str(i64)",
+  "declare i8* @ls_ordering_of_cmp(i64)",
+  "declare void @ls_compare_functions()",
+  "declare i8* @ls_str_concat(i8*, i8*)",
+  "declare i32 @ls_str_cmp(i8*, i8*)",
+  "declare i8* @ls_malloc(i64)",
+  ""
+]
+
+let program_text (p : Copies) = {
+  chunks := []; counter := 0; made_once := Map.empty;
+  let known = map (fn (n, e) -> (n, known_function (symbol_of "function." n) [] e, e)) p.functions;
+  top_functions := Map.from_list (map (fn (n, f, _) -> (n, f)) known);
+  for_each (fn (_, f, e) -> write_function Map.empty f e) known;
+  define_function "define i32 @ls_program_main()" (fn () -> {
+    let compute (s : Computing) = {
+      let v = value Map.empty "" false s.value;
+      let names = match_all Map.empty s.pattern v;
+      let keep (n, t) = {
+        let place = symbol_of "value." n;
+        chunks := (place ^ " = internal global " ^ llvm t ^ " zeroinitializer\n") :: !chunks;
+        case Map.get n names do
+        | Some (Computed (v, _)) -> emit ("store " ^ with_type t v ^ ", " ^ llvm t ^ "* " ^ place)
+        | _ -> ()
+      };
+      for_each keep (names_of s.pattern)
+    };
+    for_each compute p.steps;
+    emit "ret i32 0"
+  });
+  declarations ^ join "\n" (reverse !chunks)
+}

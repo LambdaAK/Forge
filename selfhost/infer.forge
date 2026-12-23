@@ -5,6 +5,7 @@ import "core.forge"
 import "source.forge"
 import "traits.forge"
 import "types.forge"
+import "typed.forge"
 import "builtins.forge"
 
 // Whether computing a name's value, or calling it, can make a reference: a
@@ -15,7 +16,13 @@ type Making =
   | MakesReferences
   | UsesTraits of List<String>
 
-type Entry = {scheme : Scheme, making : Making}
+// What a name stands for in the typed tree
+type Identity =
+  | Named of String            // the name that no other has
+  | ConstructorOf of String    // its type and name
+  | MethodOf of String         // its trait
+
+type Entry = {scheme : Scheme, making : Making, identity : Identity}
 
 // What a declared type is
 type Meaning =
@@ -41,13 +48,21 @@ let (written : Ref<List<(String, Mono)>>) = ref []
 let (cases : Ref<List<(Int, Mono, List<(Pattern, Core)>)>>) = ref []
 let (case_count : Ref<Int>) = ref 0
 
-let start_definition () = { needed := []; written := []; cases := []; case_count := 0; level := 0 }
+// The variables of the lets inside the current definition
+let (inner_variables : Ref<List<Int>>) = ref []
+
+let start_definition () = { needed := []; inner_variables := []; written := []; cases := []; case_count := 0; level := 0 }
 
 let bind_all binds (env : Env) : Env =
   {env with values = reduce_left (fn m -> fn (n, e) -> Map.insert n e m) env.values binds}
 
-let mono_entry t : Entry = {scheme: one_type t, making: MakesNone}
-let bind_mono binds env = bind_all (map (fn (n, t) -> (n, mono_entry t)) binds) env
+let (name_count : Ref<Int>) = ref 0
+
+// A name that no other has. binds below are names, with that and a type.
+let unique n = { name_count := !name_count + 1; n ^ "." ^ int_to_str !name_count }
+
+let entry identity scheme : Entry = {scheme: scheme, making: MakesNone, identity: identity}
+let bind_mono binds env = bind_all (map (fn (n, u, t) -> (n, entry (Named u) (one_type t))) binds) env
 
 // ---------------------------------------------------------------------------
 // Written types
@@ -98,7 +113,7 @@ let scheme_of env params needs t : Scheme =
   in
   let body = type_of env variable t in
   let needs = map (fn (c, u) -> (c, type_of env variable u)) needs in
-  {size: list_length !names, needs: needs, body: body}
+  {size: list_length !names, needs: needs, body: body, own: []}
 
 // ---------------------------------------------------------------------------
 // Instances
@@ -206,8 +221,8 @@ let rec may_hold_function t =
 let is_instance n = starts_with "__forge_dict_" n
 
 // The entries of names defined by the expressions es
-let entries (env : Env) es (schemes : List<(String, Scheme)>) : List<(String, Entry)> =
-  let holding = filter (fn (_, (s : Scheme)) -> may_hold_function s.body) schemes in
+let entries (env : Env) es (schemes : List<(String, String, Scheme)>) : List<(String, Entry)> =
+  let holding = filter (fn (_, _, (s : Scheme)) -> may_hold_function s.body) schemes in
   let makes = holding != [] && any (uses_free (makes_references env) []) es in
   let used = ref [] in
   let note n = {
@@ -216,13 +231,13 @@ let entries (env : Env) es (schemes : List<(String, Scheme)>) : List<(String, En
     | None -> ());
     false
   } in
-  let entry (n, (s : Scheme)) =
+  let entry (n, u, (s : Scheme)) =
     let making =
       if makes && may_hold_function s.body then MakesReferences
       else if is_instance n then { any (uses_free note []) es; UsesTraits !used }
       else MakesNone
     in
-    (n, {scheme: s, making: making})
+    (n, {scheme: s, making: making, identity: Named u})
   in
   map entry schemes
 
@@ -237,46 +252,52 @@ let repeated_field names =
   in
   twice (sort names)
 
-// The type of p, and the names it binds with their types
+// p with its types, and the names it binds
 let rec pattern_type (env : Env) p =
   let each ps =
     let made = map (pattern_type env) ps in
-    (map (fn (t, _) -> t) made, flat_map (fn (_, binds) -> binds) made)
+    (map (fn (p, _) -> p) made, flat_map (fn (_, binds) -> binds) made)
   in
   case p do
-  | PName n -> let t = fresh () in (t, [(n, t)])
-  | PUnit -> (unit_m, [])
-  | PInt _ -> (int_m, [])
-  | PChar _ -> (MCon ("Char", []), [])
-  | PString _ -> (string_m, [])
-  | PBool _ -> (bool_m, [])
-  | PNil -> (list_m (fresh ()), [])
+  | PName n -> let t = fresh () in let u = unique n in (PatternOf (t, QName u), [(n, u, t)])
+  | PUnit -> (PatternOf (unit_m, QAny), [])
+  | PInt n -> (PatternOf (int_m, QInt n), [])
+  | PChar c -> (PatternOf (MCon ("Char", []), QInt (char_to_int c)), [])
+  | PString s -> (PatternOf (string_m, QString s), [])
+  | PBool b -> (PatternOf (bool_m, QBool b), [])
+  | PNil -> (PatternOf (list_m (fresh ()), QNil), [])
   | PCons (p, q) ->
-      let (t, binds) = pattern_type env p in
-      let (l, more) = pattern_type env q in
-      { unify (list_m t) l; (list_m t, binds ++ more) }
-  | PTuple ps -> let (ts, binds) = each ps in (MTuple ts, binds)
+      let (p, binds) = pattern_type env p in
+      let (q, more) = pattern_type env q in
+      let t = list_m (type_of_pattern p) in
+      { unify t (type_of_pattern q); (PatternOf (t, QCons (p, q)), binds ++ more) }
+  | PTuple ps -> let (ps, binds) = each ps in (PatternOf (MTuple (map type_of_pattern ps), QTuple ps), binds)
   | PRecord fs -> {
       let names = map (fn (n, _) -> n) fs;
       repeated_field names;
-      let (ts, binds) = each (map (fn (_, p) -> p) fs);
-      (MRecord (zip names ts, Some (fresh ())), binds)
+      let (ps, binds) = each (map (fn (_, p) -> p) fs);
+      let t = MRecord (zip names (map type_of_pattern ps), Some (fresh ()));
+      (PatternOf (t, QRecord (zip names ps)), binds)
     }
-  | PAt (_, p) -> pattern_type env p
+  | PAt (w, p) -> let (p, binds) = pattern_type env p in (PatternOf (type_of_pattern p, QAt (w, p)), binds)
   | PVariant (n, payload) ->
+      let nothing = PatternOf (fresh (), QAny) in
       case Map.get n env.values do
-      | None -> (fail ("Unknown constructor in pattern: " ^ n) unit_m, [])
+      | None -> (fail ("Unknown constructor in pattern: " ^ n) nothing, [])
       | Some e ->
-          let (t, _) = instantiate e.scheme in
+          let (t, _, _) = instantiate e.scheme in
+          let which = case e.identity do | ConstructorOf c -> c | _ -> n in
           case (t, payload) do
-          | (MFun (from, sum), Some p) -> let (t, binds) = pattern_type env p in { unify t from; (sum, binds) }
-          | (MFun (_, sum), None) ->
-              (fail ("Constructor " ^ n ^ " expects an argument in this pattern (write `" ^ n ^ " _` to ignore it)") sum, [])
-          | (_, Some _) -> (fail ("Constructor " ^ n ^ " takes no argument, but the pattern gives it one") t, [])
-          | (_, None) -> (t, [])
+          | (MFun (from, sum), Some p) ->
+              let (p, binds) = pattern_type env p in
+              { unify (type_of_pattern p) from; (PatternOf (sum, QVariant (which, Some p)), binds) }
+          | (MFun _, None) ->
+              (fail ("Constructor " ^ n ^ " expects an argument in this pattern (write `" ^ n ^ " _` to ignore it)") nothing, [])
+          | (_, Some _) -> (fail ("Constructor " ^ n ^ " takes no argument, but the pattern gives it one") nothing, [])
+          | (_, None) -> (PatternOf (t, QVariant (which, None)), [])
 
 let pattern env p =
-  let (t, binds) = pattern_type env p in
+  let (p, binds) = pattern_type env p in
   let rec twice names =
     case names do
     | [] -> ()
@@ -284,104 +305,140 @@ let pattern env p =
         if n != "_" && contains n rest then fail ("the variable `" ^ n ^ "` is bound twice in the same pattern") ()
         else twice rest
   in
-  { twice (map (fn (n, _) -> n) binds); (t, binds) }
+  { twice (map (fn (n, _, _) -> n) binds); (p, binds) }
 
 // ---------------------------------------------------------------------------
 // Expressions
 
-let rec infer (env : Env) e =
+let rec infer (env : Env) e : Typed =
   let go = infer env in
-  let expect t e = unify (go e) t in
+  let made t shape = Typed_ (t, shape) in
+  let expect t e = let e = go e in { unify (type_of_typed e) t; e } in
   case e do
-  | XInt _ -> int_m
-  | XFloat _ -> MCon ("Float", [])
-  | XBool _ -> bool_m
-  | XChar _ -> MCon ("Char", [])
-  | XString _ -> string_m
-  | XUnit -> unit_m
-  | XNil -> list_m (fresh ())
+  | XInt n -> made int_m (YInt n)
+  | XFloat f -> made (MCon ("Float", [])) (YFloat f)
+  | XBool b -> made bool_m (YBool b)
+  | XChar c -> made (MCon ("Char", [])) (YInt (char_to_int c))
+  | XString s -> made string_m (YString s)
+  | XUnit -> made unit_m YUnit
+  | XNil -> made (list_m (fresh ())) YNil
+  | XName "__next_arm" -> made (fresh ()) YNextArm
   | XName n ->
       (case Map.get n env.values do
-      | None -> fail ("Unbound variable: " ^ n) (fresh ())
+      | None -> fail ("Unbound variable: " ^ n) (made (fresh ()) YUnit)
       | Some e -> {
-          let (t, needs) = instantiate e.scheme;
+          let (t, needs, at) = instantiate e.scheme;
           needed := needs ++ !needed;
-          t
+          made t (case e.identity do
+            | Named u -> YName (u, at)
+            | ConstructorOf k -> YConstructor k
+            | MethodOf c -> YMethod (c, n, at))
         })
   | XApply (f, x) -> {
       let f = go f;
       let x = go x;
       let result = fresh ();
-      unify f (MFun (x, result));
-      result
+      unify (type_of_typed f) (MFun (type_of_typed x, result));
+      made result (YApply (f, x))
     }
-  | XOp (op, a, b, _) ->
-      let both t result = { expect t a; expect t b; result } in
-      if op == "::" then { let t = go a; let l = go b; unify (list_m t) l; l }
+  | XOp (op, a, b, w) ->
+      let both t result = let a = expect t a in made result (YOp (op, a, expect t b, w)) in
+      if op == "::" then {
+        let a = go a;
+        let b = go b;
+        unify (list_m (type_of_typed a)) (type_of_typed b);
+        made (type_of_typed b) (YOp (op, a, b, w))
+      }
       else if contains op ["&&", "||"] then both bool_m bool_m
       else if op == "^" then both string_m string_m
-      else if contains op ["==", "!=", "<", ">", "<=", ">="] then { let t = go a; unify t (go b); bool_m }
+      else if contains op ["==", "!=", "<", ">", "<=", ">="] then {
+        let a = go a;
+        let b = go b;
+        unify (type_of_typed a) (type_of_typed b);
+        made bool_m (YOp (op, a, b, w))
+      }
       else both int_m int_m
-  | XTuple es -> MTuple (map go es)
-  | XRange (a, b) -> { expect int_m a; expect int_m b; list_m int_m }
+  | XTuple es -> let es = map go es in made (MTuple (map type_of_typed es)) (YTuple es)
+  | XRange (a, b) -> let a = expect int_m a in made (list_m int_m) (YRange (a, expect int_m b))
   | XComprehension (e, gs) ->
-      let generator env (p, source) = {
+      let generator (env, acc) (p, source) = {
         let l = infer env source;
-        let (t, binds) = pattern env p;
-        unify l (list_m t);
-        bind_mono binds env
+        let (p, binds) = pattern env p;
+        unify (type_of_typed l) (list_m (type_of_pattern p));
+        (bind_mono binds env, (p, l) :: acc)
       } in
-      list_m (infer (reduce_left generator env gs) e)
+      let (inside, gs) = reduce_left generator (env, []) gs in
+      let e = infer inside e in
+      made (list_m (type_of_typed e)) (YComprehension (e, reverse gs))
   | XRecord fs -> {
       repeated_field (map (fn (n, _) -> n) fs);
-      MRecord (map (fn (n, e) -> (n, go e)) fs, None)
+      let fs = map (fn (n, e) -> (n, go e)) fs;
+      made (MRecord (map (fn (n, e) -> (n, type_of_typed e)) fs, None)) (YRecord fs)
     }
   | XUpdate (e, fs) -> {
-      let t = go e;
-      for_each (fn (n, e) -> let u = go e in unify t (MRecord ([(n, u)], Some (fresh ())))) fs;
-      t
+      let e = go e;
+      let t = type_of_typed e;
+      let change (n, e) = { let e = go e; unify t (MRecord ([(n, type_of_typed e)], Some (fresh ()))); (n, e) };
+      made t (YUpdate (e, map change fs))
     }
   | XField (e, n) ->
-      let t = go e in
+      let e = go e in
+      let t = type_of_typed e in
       let found = case known t do | MRecord (fs, _) -> field n fs | _ -> None in
-      (case found do
-      | Some u -> u
-      | None -> { let u = fresh (); unify t (MRecord ([(n, u)], Some (fresh ()))); u })
+      let of_field =
+        case found do
+        | Some u -> u
+        | None -> { let u = fresh (); unify t (MRecord ([(n, u)], Some (fresh ()))); u }
+      in
+      made of_field (YField (e, n))
   | XFunction (p, t, e) -> {
-      let (from, binds) = pattern env p;
-      annotate env from t;
-      MFun (from, infer (bind_mono binds env) e)
+      let (p, binds) = pattern env p;
+      annotate env (type_of_pattern p) t;
+      let e = infer (bind_mono binds env) e;
+      made (MFun (type_of_pattern p, type_of_typed e)) (YFunction (p, e))
     }
-  | XIf (a, b, c) -> { expect bool_m a; let t = go b; let u = go c; unify u t; t }
-  | XCase (e, arms, _) -> {
+  | XIf (a, b, c) -> {
+      let a = expect bool_m a;
+      let b = go b;
+      let c = go c;
+      unify (type_of_typed c) (type_of_typed b);
+      made (type_of_typed b) (YIf (a, b, c))
+    }
+  | XCase (e, arms, w) -> {
       case_count := !case_count + 1;
       let number = !case_count;
-      let t = go e;
+      let whole = go e;
+      let t = type_of_typed whole;
       let result = fresh ();
       // Nothing is known of what a constant on its own says.
       let shape = case e do | XNil | XUnit -> fresh () | _ -> t;
       cases := (number, shape, arms) :: !cases;
       let arm (p, e) = {
-        let (from, binds) = pattern env p;
-        unify from t;
-        unify (infer (bind_mono binds env) e) result
+        let (p, binds) = pattern env p;
+        unify (type_of_pattern p) t;
+        let e = infer (bind_mono binds env) e;
+        unify (type_of_typed e) result;
+        (p, e)
       };
-      for_each arm arms;
-      result
+      made result (YCase (whole, map arm arms, w))
     }
   | XLet (p, t, e, body, whole) -> {
       let outside = !needed;
       needed := [];
       level := !level + 1;
-      let u = go e;
-      let (from, binds) = pattern env p;
+      let value = go e;
+      let u = type_of_typed value;
+      let (p, binds) = pattern env p;
+      let from = type_of_pattern p;
       annotate env from t;
       annotate env u whole;
       unify from u;
       level := !level - 1;
-      let made = entries env [e] (local_schemes env [e] binds);
+      let schemes = local_schemes env [e] binds;
+      let around = bind_all (entries env [e] schemes) env;
       needed := !needed ++ outside;
-      infer (bind_all made env) body
+      let body = infer around body;
+      made (type_of_typed body) (YLet (p, map own_of schemes, value, body))
     }
   | XLetRec (bs, body) -> {
       let outside = !needed;
@@ -389,29 +446,41 @@ let rec infer (env : Env) e =
       level := !level + 1;
       let name (p, _, _, _, _) =
         case p do
-        | PName n -> (n, fresh ())
-        | _ -> fail "Invalid pattern in recursive let binding: expected an identifier" ("_", fresh ());
+        | PName n -> (n, unique n, fresh ())
+        | _ -> fail "Invalid pattern in recursive let binding: expected an identifier" ("_", "_", fresh ());
       let binds = map name bs;
       let inside = bind_mono binds env;
-      let binding ((_, u), (_, t, e, whole, _)) = {
-        let made = infer inside e;
-        annotate env made t;
-        annotate env made whole;
-        unify u made
+      let binding ((_, _, u), (_, t, e, whole, _)) = {
+        let e = infer inside e;
+        annotate env (type_of_typed e) t;
+        annotate env (type_of_typed e) whole;
+        unify u (type_of_typed e);
+        e
       };
-      for_each binding (zip binds bs);
+      let values = map binding (zip binds bs);
       level := !level - 1;
       let es = map (fn (_, _, e, _, _) -> e) bs;
-      let made = entries env es (local_schemes env es binds);
+      let schemes = local_schemes env es binds;
+      let around = bind_all (entries env es schemes) env;
       needed := !needed ++ outside;
-      infer (bind_all made env) body
+      let body = infer around body;
+      let group = zip_with (fn s -> fn e -> let (u, own, _) = own_of s in (u, own, e)) schemes values;
+      made (type_of_typed body) (YLetRec (group, body))
     }
+
+and own_of (_, u, (s : Scheme)) = (u, s.own, s.needs != [])
 
 and annotate env t written = case written do | Some w -> unify t (annotation env w) | None -> ()
 
 // The schemes of the names bound by a let to the values of es. A value that
 // may hold a reference made there has one type.
-and local_schemes env es binds : List<(String, Scheme)> =
+and local_schemes env es binds : List<(String, String, Scheme)> =
   if any (may_make_reference env) es then
-    map (fn (n, t) -> { lift 0 !level t; (n, one_type t) }) binds
-  else map (fn (n, t) -> (n, generalize !needed t)) binds
+    map (fn (n, u, t) -> { lift 0 !level t; (n, u, one_type t) }) binds
+  else
+    let scheme (n, u, t) = {
+      let s = generalize !needed t;
+      inner_variables := s.own ++ !inner_variables;
+      (n, u, s)
+    } in
+    map scheme binds
