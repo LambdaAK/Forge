@@ -6,7 +6,7 @@ Every program starts with two sets of names in scope: the \emph{built-in
 functions}, implemented by the language runtime, and the \emph{prelude},
 \texttt{prelude/prelude.forge}, a Forge source file that the tools load
 before the program. A program may redefine any of these names; the new
-definition applies from that point on.
+definition applies from that point on, and the prelude keeps using its own.
 
 \newcommand{\sig}[2]{\item[{\tc{#1}\enspace{\color{ForgeAsh}:}\enspace\tc{#2}}]}
 \newenvironment{siglist}{\begin{description}[style=nextline,leftmargin=1.5em,font=\normalfont,itemsep=3pt]}{\end{description}}
@@ -20,6 +20,7 @@ definition applies from that point on.
 \tc{type rec List<a> = | [] | (::) of (a, List<a>)} & lists, written \tc{[1, 2]} and \tc{1 :: []} \\
 \tc{type Option<a> = | None | Some of a} & an optional value \\
 \tc{type Ordering = | LT | EQ | GT} & the result of \tc{compare} \\
+\tc{Map<k, v>} & a map from ordered keys to values (\S\ref{sec:map}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -111,8 +112,22 @@ elements from the right.
 \subsection{Input and output}
 \begin{siglist}
 \sig{print}{String -> Unit} Print a string, without a newline.
+\sig{eprint}{String -> Unit} The same on the standard error; \tc{eprintln} is
+the counterpart of \tc{println}.
+\sig{read_line}{Unit -> Option<String>} The next line of the standard input,
+or \tc{None} at its end.
+\sig{read_lines}{Unit -> List<String>} All remaining lines.
+\sig{read_file}{String -> Option<String>} The contents of a file, or
+\tc{None} if it cannot be read.
+\sig{write_file, append_file}{String -> String -> Bool} \tc{write_file path text}
+replaces the contents of a file, \tc{append_file} adds to them; \tc{false} if
+the file cannot be written.
+\sig{args}{Unit -> List<String>} The arguments given to the program.
+\sig{exit}{Int -> Unit} Stop the program with an exit status, from 0 to 255.
 \end{siglist}
 \forgeexample{builtins-io}
+
+\forgeexample{builtins-files}
 
 \subsection{Numbers and conversions}
 \begin{siglist}
@@ -124,6 +139,9 @@ elements from the right.
 \sig{char_to_int}{Char -> Int} The code of a character (0 to 255).
 \sig{int_to_char}{Int -> Char} The character with a code; a run-time error outside 0 to 255.
 \sig{str_to_int}{String -> Option<Int>} The integer written in a string (an optional \tc{-}, then digits), or \tc{None}, also if it does not fit in an \tc{Int}.
+\sig{str_to_float}{String -> Option<Float>} The number written in a string: digits, then an optional fraction and exponent.
+\sig{abs}{Int -> Int} The absolute value.
+\sig{min, max}{Ord a => a -> a -> a} The smaller and the larger of two values.
 \sig{char_to_str}{Char -> String} A one-character string.
 \end{siglist}
 \forgeexample{builtins-numbers}
@@ -158,6 +176,75 @@ error when out of range).
 \sig{not}{Bool -> Bool} Negation.
 \end{siglist}
 \forgeexample{builtins-lists}
+
+\section{Functions of the prelude}
+\label{sec:prelude-functions}
+
+\subsection{Working with lists}
+\begin{siglist}
+\sig{reverse}{List<a> -> List<a>} The elements in the opposite order.
+\sig{sum, product}{List<Int> -> Int} Of all the elements.
+\sig{sort}{Ord a => List<a> -> List<a>} In increasing order.
+\sig{sort_by}{(a -> a -> Ordering) -> List<a> -> List<a>} In the order of a
+comparison function; equal elements keep their order.
+\sig{concat}{List<List<a>> -> List<a>} The lists one after another.
+\sig{flat_map}{(a -> List<b>) -> List<a> -> List<b>} \tc{map}, then \tc{concat}.
+\sig{for_each}{(a -> b) -> List<a> -> Unit} Apply a function to each element in turn, for its effects.
+\sig{take, drop}{Int -> List<a> -> List<a>} The first $n$ elements, and the others.
+\sig{take_while, drop_while}{(a -> Bool) -> List<a> -> List<a>} The longest
+start of the list whose elements satisfy a predicate, and the rest.
+\sig{zip}{List<a> -> List<b> -> List<(a, b)>} The pairs of elements at the same
+place, up to the end of the shorter list.
+\sig{zip_with}{(a -> b -> c) -> List<a> -> List<b> -> List<c>} \tc{zip}, with a function instead of pairs.
+\sig{enumerate}{List<a> -> List<(Int, a)>} Each element with its index, from 0.
+\sig{replicate}{Int -> a -> List<a>} A value $n$ times.
+\sig{any, all}{(a -> Bool) -> List<a> -> Bool} Whether some or every element satisfies a predicate.
+\sig{find}{(a -> Bool) -> List<a> -> Option<a>} The first element that satisfies a predicate.
+\sig{contains}{a -> List<a> -> Bool} Whether a value is in the list.
+\sig{partition}{(a -> Bool) -> List<a> -> (List<a>, List<a>)} The elements that satisfy a predicate, and those that do not.
+\sig{maximum, minimum}{Ord a => List<a> -> Option<a>} \tc{None} for \tc{[]}.
+\sig{with_default}{a -> Option<a> -> a} The value of an option, or the first argument for \tc{None}.
+\end{siglist}
+\forgeexample{library-lists}
+
+\subsection{Working with strings}
+\begin{siglist}
+\sig{split}{String -> String -> List<String>} \tc{split sep s}: the parts of
+\tc{s} between the occurrences of \tc{sep}.
+\sig{join}{String -> List<String> -> String} The strings with a separator between them.
+\sig{words, lines}{String -> List<String>} The parts between white space, and the lines.
+\sig{trim}{String -> String} Without the white space around it.
+\sig{replace}{String -> String -> String -> String} \tc{replace old new s}.
+\sig{starts_with, ends_with, str_contains}{String -> String -> Bool} Whether
+the second string has the first at its start, at its end, or anywhere.
+\sig{str_find}{String -> String -> Option<Int>} The position of the first string in the second.
+\sig{to_upper, to_lower}{String -> String} For the letters a to z.
+\sig{is_digit, is_letter, is_space}{Char -> Bool} The kind of a character.
+\end{siglist}
+\forgeexample{library-strings}
+
+\subsection{Map}
+\label{sec:map}
+\index{Map@\texttt{Map}}
+A \tc{Map<k, v>} holds a value of type \tc{v} for some keys of type \tc{k},
+which must have an \tc{Ord} instance. It is a balanced tree: looking up,
+adding and removing a key take a number of steps logarithmic in the size of the
+map. A map never changes; the functions give a new one.
+\begin{siglist}
+\sig{Map.empty}{Map<k, v>} The map without keys.
+\sig{Map.from_list}{Ord k => List<(k, v)> -> Map<k, v>} Of two entries with the same key, the later one stays.
+\sig{Map.get}{Ord k => k -> Map<k, v> -> Option<v>} The value of a key.
+\sig{Map.has}{Ord k => k -> Map<k, v> -> Bool} Whether the map has a key.
+\sig{Map.insert}{Ord k => k -> v -> Map<k, v> -> Map<k, v>} Add an entry, or replace that of the key.
+\sig{Map.remove}{Ord k => k -> Map<k, v> -> Map<k, v>} The map without a key.
+\sig{Map.update}{Ord k => k -> (Option<v> -> v) -> Map<k, v> -> Map<k, v>} Set
+the value of a key to what a function makes of the old one, or of \tc{None}.
+\sig{Map.size}{Map<k, v> -> Int} The number of keys.
+\sig{Map.keys, Map.values, Map.to_list}{} The keys, the values, or the pairs of both, in the order of the keys.
+\sig{Map.map_values}{(a -> b) -> Map<k, a> -> Map<k, b>} Apply a function to every value.
+\sig{Map.fold}{(a -> k -> v -> a) -> a -> Map<k, v> -> a} Combine the entries, in the order of the keys.
+\end{siglist}
+\forgeexample{library-map}
 
 \subsection{Primitive comparisons}
 The functions \tc{int_eq}, \tc{float_eq}, \tc{char_eq}, \tc{str_eq},

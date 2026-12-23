@@ -31,8 +31,7 @@ let case ?(others = []) name (src : string) (expected : expected) =
   let dir = Unix.realpath dir in
   let file f = Filename.concat dir f in
   List.iter (fun (f, s) -> write_file (file f) s) (("main.forge", src) :: others);
-  let env = Array.append [| "FORGE_ROOT=" ^ repo () |] (Unix.environment ()) in
-  let run prog args = run_process ~timeout:60.0 ~cwd:dir ~env prog args in
+  let run prog args = run_process ~timeout:60.0 ~cwd:dir prog args in
   let str = Printf.sprintf "%S" in
   let check what status out err (r : result) =
     let msg = what ^ ": " ^ describe r in
@@ -355,6 +354,306 @@ let error_lines =
       (Rejected "main.forge:1: unknown escape \\q (write \\\\ for a backslash)");
   ]
 
+let groups =
+  [
+    case "a group of functions that needs an instance"
+{|let rec f n x = if n == 0 then show x else g (n - 1) x and g n x = "g" ^ f n x
+let () = println (f 2 1)
+let () = println (f 2 "s")
+|}
+      (Prints {|gg1
+ggs
+|});
+    case "annotations in a group"
+{|let rec f (n : Int) : String = if n == 0 then "f" else show (g (n - 1)) and g (n : Int) : Int = if n == 0 then 7 else g (n - 1)
+let () = println (f 3)
+|}
+      (Prints {|7
+|});
+  ]
+
+let patterns =
+  [
+    case "lists, alternatives and guards"
+{|type T = | A of Int | B of Int | C of (Int, T)
+let f xs = case xs do
+  | [] -> "none"
+  | [x] when x > 9 -> "one big"
+  | [x] -> "one " ^ show x
+  | [1, y] | [y, 1] -> "with 1: " ^ show y
+  | [_, _] | [_, _, _] -> "2-3"
+  | _ -> "many"
+let () = println (map f [[], [10], [3], [1, 5], [6, 1], [2, 2], [1, 2, 3], [1, 2, 3, 4]])
+let g t = case t do
+  | A n | B n when n < 0 -> { println "neg"; 0 - n }
+  | A (1 | 2) -> 12
+  | C ((3 | 4), (A z | B z)) -> z
+  | A n | B n -> n
+  | C (n, t) when (case t do | C _ -> true | _ -> false) -> n
+  | C _ -> -1
+let () = println (map g [A (-5), B (-6), A 1, A 2, A 7, C (3, B 8), C (5, A 1), C (9, C (1, A 2))])
+let h (x, y) = case (x, y) do | (true, _) | (_, true) -> "or" | _ -> "nor"
+let () = println (h (true, false), h (false, true), h (false, false))
+let poly o = case o do | Some x when true -> [x] | _ -> []
+let () = println (poly (Some 1), poly (Some "a"))
+let rec count n acc = case n do | 0 -> acc | n when n % 2 == 0 -> count (n - 1) (acc + 1) | _ -> count (n - 1) acc
+let () = println (count 1000000 0)
+let k r = case r do | { a: 1 | 2, b } -> b | { a, b } when a > b -> a | { a, b } -> a + b
+let () = println (k { a: 1, b: 5 }, k { a: 9, b: 5 }, k { a: 3, b: 5 })
+let [p, q] = [1, 2]
+let () = println (p + q)
+|}
+      (Prints {|[none, one big, one 3, with 1: 5, with 1: 6, 2-3, 2-3, many]
+neg
+neg
+[5, 6, 12, 12, 7, 8, -1, 9]
+(or, or, nor)
+([1], [a])
+500000
+(5, 9, 8)
+3
+|});
+    case "a guard in a module, and in a macro"
+{|mod M where
+  type T = | P of Int | Q of Int
+  let lim = 3
+  let f t = case t do | P n | Q n when n > lim -> n | P _ | Q _ -> 0
+end
+let () = println (M.f (M.P 4), M.f (M.Q 1), (case M.P 1 do | M.P n | M.Q n -> n))
+macro_rules! m where ($x:expr) => case $x do | [a, b] when a == b -> 1 | _ -> 0 end
+let () = println (m!([1, 1]), m!([1, 2]))
+|}
+      (Prints {|(4, 0, 1)
+(1, 0)
+|});
+    case "no arm left after a guard"
+      "let f x = case x do | n when n > 0 -> n\nlet () = println (f 1)\nlet () = println (f 0)"
+      (Stops ("1\n", "main.forge:1: runtime error: no pattern matched"));
+    case "alternatives bind the same variables" "let f x = case x do | (Some n | None) -> 0"
+      (Rejected "main.forge:1: the alternatives of a pattern must bind the same variables");
+    case "alternatives outside case" "let f (1 | 2) = 0"
+      (Rejected "main.forge:1: `|` in a pattern is only allowed in the arms of a `case`");
+    case "a guard is a boolean" "let f x = case x do | n when 3 -> n"
+      (Rejected "main.forge:1: type error in `f`: cannot match Int with Bool");
+  ]
+
+let deriving =
+  [
+    case "sum types and records"
+{|type Shape = | Circle of Int | Rect of (Int, Int) | Empty deriving Show
+type rec Tree<a> =
+  | Leaf
+  | Node of (Tree<a>, a, Tree<a>)
+  deriving Show
+type P = { name: String, age: Int } deriving Show
+type Q<a> = { v: a, w: List<Int> } deriving Show
+type W = | W of Shape | O of Option<Shape> | S of String | F of Float | N of Int | T of Tree<Int> | R of P | L of List<Shape> deriving Show
+let () = println [Circle 1, Rect (1, -2), Empty]
+let () = println (Node (Leaf, "x", Node (Leaf, "y", Leaf)))
+let () = println { name: "ann", age: 3 }
+let () = println { v: Some 1, w: [1] }
+let () = println [W (Circle 1), W Empty, W (Rect (1, 2)), O (Some (Circle 2)), O None, S "a b", F 1.5]
+let () = println [N (-1), T Leaf, T (Node (Leaf, 1, Leaf)), R { name: "b", age: 1 }, L [Empty, Circle 3]]
+|}
+      (Prints {|[Circle 1, Rect (1, -2), Empty]
+Node (Leaf, x, Node (Leaf, y, Leaf))
+{ name: ann, age: 3 }
+{ v: Some 1, w: [1] }
+[W (Circle 1), W Empty, W (Rect (1, 2)), O (Some Circle 2), O None, S a b, F 1.5]
+[N -1, T Leaf, T (Node (Leaf, 1, Leaf)), R { name: b, age: 1 }, L [Empty, Circle 3]]
+|});
+    case "types that need each other"
+{|type rec Expr = | Num of Int | Bin of (Expr, String, Expr) | Block of List<Stmt> | Call of (String, Option<Expr>)
+and Stmt = | Let of (String, Expr) | Ret of Expr | If of { cond: Expr, thens: List<Stmt> } | Pair of ((Int, Expr), Bool) | Skip
+deriving Show
+let () = println (Block [Let ("x", Num 1), Ret (Bin (Num 1, "+", Num 2)), If { cond: Num 1, thens: [Skip] }, Pair ((1, Num 2), true)])
+let () = println [Call ("f", Some (Num 1)), Call ("g", None), Block []]
+let () = println (Ret (Num 3))
+|}
+      (Prints {|Block [Let (x, Num 1), Ret (Bin (Num 1, +, Num 2)), If { cond: Num 1, thens: [Skip] }, Pair ((1, Num 2), true)]
+[Call (f, Some Num 1), Call (g, None), Block []]
+Ret (Num 3)
+|});
+    case "a group with a record"
+{|type rec Value = | Int_ of Int | Clo of Lam and Lam = { env: List<Value>, name: String } deriving Show
+let () = println (Clo { env: [Int_ 1, Clo { env: [], name: "g" }], name: "f" })
+|}
+      (Prints {|Clo { env: [Int_ 1, Clo { env: [], name: g }], name: f }
+|});
+    case "a generic group"
+{|type rec A<x> = | A0 | A1 of (x, B<x>) and B<x> = | B0 of x | B1 of A<x> deriving Show
+let () = println (A1 (1, B1 (A1 (2, B0 3))))
+|}
+      (Prints {|A1 (1, B1 (A1 (2, B0 3)))
+|});
+    case "in a module"
+{|mod M where
+  type T = | X of Int | Y deriving Show
+  let show_all ts = map show ts
+end
+let () = println (M.show_all [M.X 1, M.Y], M.X 2)
+type U = | U of M.T deriving Show
+let () = println (U (M.X 1))
+|}
+      (Prints {|([X 1, Y], X 2)
+U (X 1)
+|});
+    case "only Show" "type T = | X deriving Eq" (Rejected "main.forge:1: only `Show` can be derived");
+    case "a function inside" "type T = | X of (Int -> Int)\n  deriving Show"
+      (Rejected "main.forge:2: type error in an impl of Show: No instance `Show` for type (Int -> Int)");
+    case "an alias" "type T = Int deriving Show"
+      (Rejected "main.forge:1: `deriving Show` is for types with constructors and for records");
+    case "the word is not reserved"
+{|let deriving = 1
+let () = println (deriving + 1)
+|}
+      (Prints {|2
+|});
+  ]
+
+let library =
+  [
+    case "trait methods named like functions of the prelude"
+{|trait T<a> where
+  val sort_by : a -> Int
+  val fold_left : a -> Int
+end
+impl T for Int where
+  sort_by x = x
+  fold_left x = x + 1
+end
+let () = println (sort_by 5, fold_left 1, sort [3, 1, 2])
+|}
+      (Prints "(5, 2, [1, 2, 3])\n");
+    case "trait methods named like built-in functions"
+{|trait T<a> where
+  val print : a -> Int
+  val list_length : a -> Int
+end
+impl T for Int where
+  print x = x
+  list_length x = x
+end
+let () = println (print 5, list_length 6, "x", join "," ["a", "b", "c"])
+|}
+      (Prints "(5, 6, x, a,b,c)\n");
+    case "lists, strings and maps"
+{|let () = println (map str_to_float ["1", "-2.5e3", "1.", ".5", "1e", "abc", "", "-", "1.5 "])
+let () = println (reverse [1,2,3], sum [1,2,3], concat [[1],[2,3]], take 2 [1,2,3], drop 2 [1,2,3])
+let () = println (zip [1,2] ["a","b","c"], enumerate ['x','y'], sort [3,1,2,1])
+let () = println (sort_by (fn a -> fn b -> compare b a) [3,1,2])
+let () = println (split "," "a,b,,c", join "-" ["a","b","c"], words "  the cat\n sat ")
+let () = println (trim "  x y ", to_upper "abC")
+let () = println (replace "a" "bb" "banana", lines "x\ny\n")
+let () = println (find (fn x -> x > 1) [1,2,3], contains 2 [1,2])
+let () = println (any (fn x -> x > 5) [1], all (fn x -> x > 0) [1], maximum [1,4,2])
+let () = println (abs (-3), min 2 1)
+let m = Map.from_list [(3, "c"), (1, "a"), (2, "b")]
+let () = println m
+let () = println (Map.get 2 m, Map.get 9 m, Map.size m, Map.keys m)
+let () = println (Map.remove 2 m, Map.has 1 m)
+let big = reduce_left (fn m -> fn i -> Map.insert (i * 7919 % 10007) i m) Map.empty [1...5000]
+let () = println (Map.size big, Map.height big, sum (Map.values big))
+let small = reduce_left (fn m -> fn i -> Map.remove (i * 7919 % 10007) m) big [1...4990]
+let () = println (Map.size small, Map.height small, Map.keys small)
+let () = println (list_length (sort [i * 7919 % 100003 | i <- [1...20000]]))
+|}
+      (Prints {|[Some 1.0, Some -2500.0, Some 1.0, None, None, None, None, None, None]
+([3, 2, 1], 6, [1, 2, 3], [1, 2], [3])
+([(1, a), (2, b)], [(0, x), (1, y)], [1, 1, 2, 3])
+[3, 2, 1]
+([a, b, , c], a-b-c, [the, cat, sat])
+(x y, ABC)
+(bbbnbbnbb, [x, y])
+(Some 2, true)
+(false, true, Some 4)
+(3, 1)
+{1: a, 2: b, 3: c}
+(Some b, None, 3, [1, 2, 3])
+({1: a, 3: c}, true)
+(5000, 16, 12502500)
+(10, 4, [1477, 1910, 3565, 3998, 5653, 6086, 7308, 7741, 9396, 9829])
+20000
+|});
+    case "a program's own Map type"
+{|type rec Map<k, v> = | Leaf | Node of (Map<k, v>, k, v, Map<k, v>)
+let rec size m = case m do | Leaf -> 0 | Node (l, _, _, r) -> size l + 1 + size r
+let () = println (size (Node (Leaf, 1, "a", Leaf)))
+impl Show for Map<k, v> requires Show<k> where
+  show m = case m do | Leaf -> "L" | Node (_, k, _, _) -> show k
+end
+let () = println (Node (Leaf, 1, "a", Leaf))
+|}
+      (Prints {|1
+1
+|});
+    case "a program's own module Map"
+{|mod Map where
+  let max a b = 7
+  let insert k m = k :: m
+end
+let () = println (Map.insert 1 [2], Map.max 1 2, max 1 2)
+|}
+      (Prints {|([1, 2], 7, 2)
+|});
+    case "use Map"
+{|use Map
+let () = println (get 1 (insert 1 "a" empty))
+let () = println (map (fn x -> x + 1) [1])
+|}
+      (Prints {|Some a
+[2]
+|});
+    case "opened names go before the prelude's"
+{|mod A where
+  let take a = a + 1
+  let reverse = "r"
+end
+use A
+let () = println (take 3, reverse)
+let sort x = x * 2
+let () = println (sort 4)
+let sum = 5
+let () = println (sum + 1)
+|}
+      (Prints {|(4, r)
+8
+6
+|});
+    case "names and record fields of the prelude"
+{|let abs x = if x < 0 then "neg" else "pos"
+let () = println (abs (-1), Map.to_list (Map.insert (-1) 2 Map.empty))
+let max = 3
+let max_ m = max + m
+let () = println (max_ 1, Map.size (Map.from_list [(1,1),(2,2),(3,3)]))
+let l = { map: 1, size: 2 }
+let () = println (l.size)
+|}
+      (Prints {|(neg, [(-1, 2)])
+(4, 3)
+2
+|});
+    case "files" "let () = println (write_file \"t.txt\" \"a\\nb\\n\", append_file \"t.txt\" \"c\", read_file \"t.txt\")\nlet () = println (read_file \"no/file\" == None, write_file \"no/file\" \"x\")"
+      (Prints "(true, true, Some a\nb\nc)\n(true, false)\n");
+  ]
+
+let missing_semicolons =
+  [
+    case "in a function" "let f () =\n  println \"a\"\n  println \"b\""
+      (Rejected
+         "main.forge:1: type error in `f`: cannot match Unit with (a -> Unit) -> String -> b\n\
+         \  hint: line 3 is read as more arguments for line 2: put `;` between them, inside `{ }`");
+    case "at the top level" "let main () = println \"a\"\nmain ()"
+      (Rejected
+         "main.forge:1: type error in `main`: Unbound variable: main\n\
+         \  hint: line 2 is read as part of this definition: at the top level, write `let () = ...` to run something");
+    case "before an if" "let f x =\n  println x\n  if x > 1 then println \"b\" else ()"
+      (Rejected
+         "main.forge:3: syntax error near `if` (to do one thing and then another, put `;` between them, inside `{ }`)");
+    case "other type errors have no hint" "let f x = x + \"a\"\nlet g =\n  println 1\n  println 2"
+      (Rejected "main.forge:1: type error in `f`: cannot match String with Int");
+  ]
+
 let () =
   run_test_tt_main
     ("both back ends"
@@ -366,4 +665,9 @@ let () =
            "modules" >::: modules;
            "impls" >::: impls;
            "error lines" >::: error_lines;
+           "groups" >::: groups;
+           "patterns" >::: patterns;
+           "deriving" >::: deriving;
+           "library" >::: library;
+           "missing semicolons" >::: missing_semicolons;
          ])

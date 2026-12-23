@@ -1,4 +1,12 @@
 (executable
+ (name forge)
+ (public_name forge)
+ (modules forge)
+ (libraries Language)
+ (instrumentation
+  (backend bisect_ppx)))
+
+(executable
  (name repl)
  (modules repl)
  (libraries Language)
@@ -56,6 +64,7 @@
 
 (executable
  (name forge_ide)
+ (public_name forge_ide)
  (modules forge_ide)
  (libraries Language)
  (instrumentation

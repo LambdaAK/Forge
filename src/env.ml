@@ -2,9 +2,24 @@ open Cexpr
 
 (* definitions of initial dynamic and static environments *)
 
+(** [| p when g -> e] is [| p -> if g then e else __next_arm]: a [case] whose
+    arm gives this name goes on to the next one. *)
+let next_arm = "__next_arm"
+
 let built_ins : (string * value * c_type) list =
   [
     ("print", BuiltInFunction Print, Mono (StringType => UnitType));
+    (next_arm, UnitValue, PolyType ("a", Mono (TypeVar "a")));
+    ("eprint", BuiltInFunction Eprint, Mono (StringType => UnitType));
+    ("args", BuiltInFunction Args, Mono (UnitType => CListType StringType));
+    ("exit", BuiltInFunction Exit, Mono (IntType => UnitType));
+    (* Wrapped by the prelude: a list of at most one string stands for an
+       [Option]. *)
+    ("prim_read_line", BuiltInFunction ReadLine, Mono (UnitType => CListType StringType));
+    ("prim_read_file", BuiltInFunction ReadFile, Mono (StringType => CListType StringType));
+    ("prim_str_to_float", BuiltInFunction StrToFloat, Mono (StringType => CListType FloatType));
+    ("write_file", BuiltInFunction (WriteFile false), Mono (StringType => (StringType => BoolType)));
+    ("append_file", BuiltInFunction (WriteFile true), Mono (StringType => (StringType => BoolType)));
     ("int_to_str", BuiltInFunction IntToString, Mono (IntType => StringType));
     ("int_to_float", BuiltInFunction IntToFloat, Mono (IntType => FloatType));
     ("float_to_int", BuiltInFunction FloatToInt, Mono (FloatType => IntType));

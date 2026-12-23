@@ -1,0 +1,2 @@
+Node (Leaf, 1, Node (Leaf, 2, Leaf))
+[Circle ({ x: 0, y: 1 }, 5), Square { x: 2, y: 2 }, Empty]

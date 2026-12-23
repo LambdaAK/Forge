@@ -30,10 +30,7 @@ RUN opam init -a --disable-sandboxing --bare \
 COPY . .
 
 RUN eval "$(opam env --switch="${OCAML_SWITCH}")" \
-    && dune build \
-        bin/interpreter.exe \
-        bin/repl.exe \
-        bin/compile_forge.exe
+    && dune build bin/forge.exe
 
 FROM ubuntu:24.04 AS runtime
 
@@ -50,24 +47,9 @@ RUN apt-get update \
 
 WORKDIR /work
 
-ENV FORGE_ROOT=/opt/forge
-ENV DUNE_SOURCEROOT=/opt/forge
-
-COPY --from=builder /opt/forge/prelude /opt/forge/prelude
-COPY --from=builder /opt/forge/runtime /opt/forge/runtime
 COPY --from=builder /opt/forge/programs /opt/forge/programs
 COPY --from=builder /opt/forge/examples /opt/forge/examples
-
-COPY --from=builder /opt/forge/_build/default/bin/interpreter.exe /usr/local/bin/forge-interpreter
-COPY --from=builder /opt/forge/_build/default/bin/repl.exe /usr/local/bin/forge-repl
-COPY --from=builder /opt/forge/_build/default/bin/compile_forge.exe /usr/local/bin/forge-compile
-COPY docker/entrypoint.sh /usr/local/bin/forge
-
-RUN chmod +x \
-      /usr/local/bin/forge \
-      /usr/local/bin/forge-interpreter \
-      /usr/local/bin/forge-repl \
-      /usr/local/bin/forge-compile
+COPY --from=builder /opt/forge/_build/default/bin/forge.exe /usr/local/bin/forge
 
 ENTRYPOINT ["/usr/local/bin/forge"]
 CMD ["help"]

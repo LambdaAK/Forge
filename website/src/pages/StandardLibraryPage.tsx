@@ -65,7 +65,14 @@ function StandardLibraryPage() {
               <td>I/O</td>
               <td>
                 <code className="inline-code">print</code>,{' '}
-                <code className="inline-code">println</code>
+                <code className="inline-code">println</code>,{' '}
+                <code className="inline-code">read_line</code>,{' '}
+                <code className="inline-code">read_lines</code>,{' '}
+                <code className="inline-code">read_file</code>,{' '}
+                <code className="inline-code">write_file</code>,{' '}
+                <code className="inline-code">append_file</code>,{' '}
+                <code className="inline-code">args</code>,{' '}
+                <code className="inline-code">exit</code>
               </td>
             </tr>
             <tr>
@@ -81,7 +88,15 @@ function StandardLibraryPage() {
               <td>Strings</td>
               <td>
                 <code className="inline-code">str_length</code>,{' '}
-                <code className="inline-code">str_slice</code>
+                <code className="inline-code">str_slice</code>,{' '}
+                <code className="inline-code">split</code>,{' '}
+                <code className="inline-code">join</code>,{' '}
+                <code className="inline-code">words</code>,{' '}
+                <code className="inline-code">lines</code>,{' '}
+                <code className="inline-code">trim</code>,{' '}
+                <code className="inline-code">replace</code>,{' '}
+                <code className="inline-code">str_contains</code>,{' '}
+                <code className="inline-code">str_find</code>
               </td>
             </tr>
             <tr>
@@ -90,7 +105,29 @@ function StandardLibraryPage() {
                 <code className="inline-code">list_length</code>,{' '}
                 <code className="inline-code">list_head</code>,{' '}
                 <code className="inline-code">list_tail</code>,{' '}
-                <code className="inline-code">list_nth</code>
+                <code className="inline-code">list_nth</code>,{' '}
+                <code className="inline-code">reverse</code>,{' '}
+                <code className="inline-code">sort</code>,{' '}
+                <code className="inline-code">sort_by</code>,{' '}
+                <code className="inline-code">sum</code>,{' '}
+                <code className="inline-code">zip</code>,{' '}
+                <code className="inline-code">take</code>,{' '}
+                <code className="inline-code">drop</code>,{' '}
+                <code className="inline-code">find</code>,{' '}
+                <code className="inline-code">contains</code>,{' '}
+                <code className="inline-code">for_each</code>
+              </td>
+            </tr>
+            <tr>
+              <td>Maps</td>
+              <td>
+                <code className="inline-code">Map.empty</code>,{' '}
+                <code className="inline-code">Map.from_list</code>,{' '}
+                <code className="inline-code">Map.get</code>,{' '}
+                <code className="inline-code">Map.insert</code>,{' '}
+                <code className="inline-code">Map.remove</code>,{' '}
+                <code className="inline-code">Map.update</code>,{' '}
+                <code className="inline-code">Map.to_list</code>
               </td>
             </tr>
             <tr>

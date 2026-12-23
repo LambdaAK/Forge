@@ -21,30 +21,7 @@ let read_file filename =
 
 let read_program_source ?(prelude = true) (src_path : string) : string =
   let raw = read_file src_path in
-  Prelude.prepend_to_source ~enabled:prelude ~src_path raw
-
-let runtime_c_path () =
-  let candidate_in dir = Filename.concat dir "runtime/ls_runtime.c" in
-  let rec search_up dir =
-    let c = candidate_in dir in
-    if Sys.file_exists c then Some c
-    else
-      let parent = Filename.dirname dir in
-      if String.equal parent dir then None else search_up parent
-  in
-  match Sys.getenv_opt "FORGE_ROOT" with
-  | Some root -> Filename.concat root "runtime/ls_runtime.c"
-  | None -> (
-      let cwd = Sys.getcwd () in
-      let here = candidate_in cwd in
-      if Sys.file_exists here then here
-      else
-        match search_up cwd with
-        | Some p -> p
-        | None ->
-            failwith
-              "Cannot find runtime/ls_runtime.c — run from the Forge repo root \
-               or set FORGE_ROOT")
+  Prelude.prepend_to_source ~enabled:prelude raw
 
 (** A program after the front end: its condensed definitions, and what is
     needed to say where each one is ([source] is the user's file with the
@@ -148,7 +125,17 @@ let defn_type_error (fr : front) (d : Cexpr.c_defn) (e : Typecheck.type_error) :
     | _ -> None
   in
   let what = match name with Some n -> "type error in " ^ n ^ ": " ^ msg | None -> "type error: " ^ msg in
-  match defn_line fr d with Some (f, l) -> Printf.sprintf "%s:%d: %s" f l what | None -> what
+  match defn_line fr d with
+  | Some (f, l) -> (
+      let hint =
+        if String.equal f fr.file then
+          let user = String.sub fr.source fr.delta (String.length fr.source - fr.delta) in
+          Diag.missing_semicolon ~source:user ~line:l
+        else None
+      in
+      let msg = Printf.sprintf "%s:%d: %s" f l what in
+      match hint with Some h -> msg ^ "\n  hint: " ^ h | None -> msg)
+  | None -> what
 
 let rec typecheck_and_elaborate_defns ?front static_env type_env ctor_env
     (acc : Cexpr.c_defn list) (defns : Cexpr.c_defn list) :
@@ -180,7 +167,7 @@ let front_end ?(prelude = true) (src_path : string) : front =
   let user_raw =
     try read_file src_path with Sys_error msg -> failwith ("cannot read " ^ msg)
   in
-  let file_contents = Prelude.prepend_to_source ~enabled:prelude ~src_path user_raw in
+  let file_contents = Prelude.prepend_to_source ~enabled:prelude user_raw in
   let delta = String.length file_contents - String.length user_raw in
   let prefix_lines = Diag.lines_in_prefix file_contents delta in
   Loc.reset ();
@@ -272,53 +259,84 @@ let gc_flags : string Lazy.t =
             | Some d -> Printf.sprintf "-I%s/include -L%s/lib -lgc" d d
             | None -> "-lgc")))
 
-(** Compile [src_path] to the executable [out_path]: writes [.mir], [.ll] and
-    [.s] next to the source, then links with the C runtime using clang. *)
-let compile ?(quiet = false) ?(prelude = true) (src_path : string) (out_path : string) :
+(** Run [f] with a new temporary directory, removed afterwards. *)
+let with_temp_dir (f : string -> 'a) : 'a =
+  let dir = Filename.temp_file "forge" "" in
+  Sys.remove dir;
+  Sys.mkdir dir 0o700;
+  Fun.protect
+    ~finally:(fun () ->
+      try
+        Array.iter (fun f -> Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
+        Sys.rmdir dir
+      with Sys_error _ -> ())
+    (fun () -> f dir)
+
+(** Compile [src_path] to the executable [out_path] with clang. [keep]: also
+    write the [.mir], [.ll] and [.s] files, next to the source. *)
+let compile ?(quiet = false) ?(prelude = true) ?(keep = true) (src_path : string) (out_path : string) :
     (unit, string) result =
   match min_ir_of_file ~prelude src_path with
   | Error _ as e -> e
   | Ok min_ir_prog -> (
+      let write path text = Out_channel.with_open_bin path (fun oc -> output_string oc text) in
       try
-        let base = Filename.remove_extension src_path in
-        let mir_path = base ^ ".mir" in
-        Out_channel.with_open_bin mir_path (fun oc ->
-            output_string oc (string_of_prog min_ir_prog));
-        let ll = emit_prog min_ir_prog in
-        let ll_path = base ^ ".ll" in
-        let asm_path = base ^ ".s" in
-        Out_channel.with_open_bin ll_path (fun oc -> output_string oc ll);
-        let cmd_asm =
-          Printf.sprintf "clang -S -O1 -g -Wno-override-module -o %s %s"
-            (Filename.quote asm_path) (Filename.quote ll_path)
+        with_temp_dir @@ fun tmp : (unit, string) result ->
+        let base =
+          if keep then Filename.remove_extension src_path else Filename.concat tmp "program"
         in
-        let code_asm = Sys.command cmd_asm in
-        if code_asm <> 0 then
+        let ll_path = base ^ ".ll" and mir_path = base ^ ".mir" and asm_path = base ^ ".s" in
+        let rt = Filename.concat tmp "ls_runtime.c" in
+        write rt Embedded.runtime_c;
+        write ll_path (emit_prog min_ir_prog);
+        if keep then write mir_path (string_of_prog min_ir_prog);
+        let asm =
+          if not keep then 0
+          else
+            Sys.command
+              (Printf.sprintf "clang -S -O1 -g -Wno-override-module -o %s %s" (Filename.quote asm_path)
+                 (Filename.quote ll_path))
+        in
+        if asm <> 0 then
           Error
             (Printf.sprintf
-               "internal compiler error: clang rejected the generated LLVM IR %s (exit %d)"
-               ll_path code_asm)
+               "internal compiler error: clang rejected the generated LLVM IR %s (exit %d)" ll_path asm)
         else
-          let rt = runtime_c_path () in
-          let cmd_exe =
-            Printf.sprintf "clang -O1 -g -Wno-override-module -pthread -o %s %s %s %s -lm"
-              (Filename.quote out_path) (Filename.quote ll_path) (Filename.quote rt)
-              (Lazy.force gc_flags)
+          let code =
+            Sys.command
+              (Printf.sprintf "clang -O1 %s -Wno-override-module -pthread -o %s %s %s %s -lm"
+                 (if keep then "-g" else "")
+                 (Filename.quote out_path) (Filename.quote ll_path) (Filename.quote rt)
+                 (Lazy.force gc_flags))
           in
-          let code_exe = Sys.command cmd_exe in
-          if code_exe <> 0 then
-            Error (Printf.sprintf "linking %s with clang failed (exit %d)" out_path code_exe)
+          if code = 127 then Error "`clang` was not found: install it to compile programs"
+          else if code <> 0 then
+            Error
+              (Printf.sprintf
+                 "linking %s with clang failed (exit %d); is the Boehm GC (bdw-gc, libgc-dev) installed?"
+                 out_path code)
           else (
-            if not quiet then
-              Printf.printf
-                "Wrote Min IR:     %s\n\
-                 Wrote LLVM IR:    %s\n\
-                 Wrote assembly:   %s\n\
-                 Wrote executable: %s\n"
-                mir_path ll_path asm_path out_path;
+            if not quiet then (
+              if keep then
+                Printf.printf "Wrote Min IR:     %s\nWrote LLVM IR:    %s\nWrote assembly:   %s\n" mir_path
+                  ll_path asm_path;
+              Printf.printf "Wrote executable: %s\n" out_path);
             Ok ())
       with
       | Sys_error msg -> Error msg
       | Failure msg when String.starts_with ~prefix:"llvm_emit" msg ->
           Error ("internal compiler error: " ^ msg)
       | Failure msg -> Error (Diag.clean msg))
+
+(** Report the errors and warnings of [src_path]. *)
+let check (src_path : string) : (unit, string) result =
+  match
+    let fr = front_end src_path in
+    typecheck_and_elaborate_defns ~front:fr (build_full_static_env ()) [] [] [] fr.condensed
+  with
+  | Ok _ -> Ok ()
+  | Error msg -> Error msg
+  | exception e -> (
+      match Diag.message_of_exn ~file:src_path e with
+      | Some msg -> Error msg
+      | None -> Error ("internal compiler error: " ^ Printexc.to_string e))

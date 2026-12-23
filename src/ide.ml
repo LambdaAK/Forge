@@ -122,6 +122,11 @@ let location_json (l : location) : string =
 let builtin_docs =
   [
     ("print", "Print a string, without a newline.");
+    ("eprint", "Print a string on the standard error, without a newline.");
+    ("args", "The arguments the program was started with.");
+    ("exit", "Stop the program with an exit status (0 to 255).");
+    ("write_file", "`write_file path text` replaces the contents of a file; false if it cannot.");
+    ("append_file", "`append_file path text` adds to the end of a file; false if it cannot.");
     ("int_to_str", "Decimal form of an integer.");
     ("int_to_float", "The integer as a float.");
     ("float_to_int", "Truncates toward zero.");
@@ -188,9 +193,9 @@ let analyze ~(src_path : string) ~(source : string) : string =
   let refs : reference list ref = ref [] in
   let next_id = ref 0 in
   (* Files: 0 is the prelude followed by the main buffer. *)
-  let full_source = Prelude.prepend_to_source ~enabled:true ~src_path source in
+  let full_source = Prelude.prepend_to_source ~enabled:true source in
   let delta = String.length full_source - String.length source in
-  let prelude_path = match Prelude.resolved_path () with Some p -> p | None -> "prelude.forge" in
+  let prelude_path = Prelude.file_to_show ~src_path in
   let files : file list ref = ref [] in
   let file_of_offset (off : int) : (string * string * int) option =
     (* path, text, local offset *)
@@ -692,7 +697,12 @@ let analyze ~(src_path : string) ~(source : string) : string =
                 String.sub msg (String.length prefix) (String.length msg - String.length prefix)
               else msg
             in
-            add_diag 1 ("type error: " ^ msg) (defn_loc ());
+            let loc = defn_loc () in
+            let hint =
+              if main then Diag.missing_semicolon ~source ~line:(loc.start_pos.line + 1) else None
+            in
+            let msg = match hint with Some h -> msg ^ "\nHint: " ^ h | None -> msg in
+            add_diag 1 ("type error: " ^ msg) loc;
             let tops, locals = walk_defn d None main in
             (match first_lo with Some lo when main -> locals_by_defn := (lo, locals) :: !locals_by_defn | _ -> ());
             (* Bind the failed names to a fresh type so that later definitions

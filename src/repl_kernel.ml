@@ -38,7 +38,7 @@ let condense_user_defns (user_defns : Expr.defn list) : c_defn list =
   let prelude =
     match !prelude_defns_for_condense with None -> [] | Some prel -> prel
   in
-  let all = condense_program (prelude @ !user_defns_for_condense @ user_defns) in
+  let all = condense_program ~prelude:(List.length prelude) (prelude @ !user_defns_for_condense @ user_defns) in
   let prefix_count =
     !prelude_condensed_defn_count + !user_condensed_defn_count
   in
@@ -179,8 +179,7 @@ let eval_user_input (static_env : static_env) (dynamic_env : env) (type_env : TC
               | None -> []
               | Some prel -> prel
             in
-            let context_defns = prelude @ !user_defns_for_condense in
-            let expr = expand_expr_in_context context_defns expr in
+            let expr = expand_expr_in_context ~prelude ~user:!user_defns_for_condense expr in
             let c_expr = condense_expr expr in
             match TC.type_of_c_expr static_env type_env c_expr with
             | TC.Error e -> fail (type_error_text e)
