@@ -19,8 +19,9 @@ and Variable =
   | Unknown of (Int, Int)
   | Known of Mono
 
-// For all types in place of the MBound, those that needs allows
-type Scheme = {size : Int, needs : List<(String, Mono)>, body : Mono}
+// For all types in place of the MBound, those that needs allows. own: the
+// numbers of the variables that they were in the definition.
+type Scheme = {size : Int, needs : List<(String, Mono)>, body : Mono, own : List<Int>}
 
 let (variable_count : Ref<Int>) = ref 0
 let (level : Ref<Int>) = ref 0
@@ -188,7 +189,7 @@ and all_equal xs ys =
 // ---------------------------------------------------------------------------
 // Schemes
 
-let one_type t = {size: 0, needs: [], body: t}
+let one_type t = {size: 0, needs: [], body: t, own: []}
 
 let rec map_type f t =
   let go = map_type f in
@@ -202,13 +203,13 @@ let rec map_type f t =
       MRecord (fields, case row do | Some r -> Some (go r) | None -> None)
   | t -> f t
 
-// The type and the needs of one use of the scheme
+// The type and the needs of one use of the scheme, and the types it is used at
 let instantiate (s : Scheme) =
-  if s.size == 0 then (s.body, s.needs)
+  if s.size == 0 then (s.body, s.needs, [])
   else
     let fresh_ones = map (fn _ -> fresh ()) [1 ... s.size] in
     let at_use = map_type (fn t -> case t do | MBound n -> list_nth fresh_ones n | _ -> t) in
-    (at_use s.body, map (fn (c, t) -> (c, at_use t)) s.needs)
+    (at_use s.body, map (fn (c, t) -> (c, at_use t)) s.needs, fresh_ones)
 
 // The scheme of t: its variables deeper than the level are its own. Of the
 // needs, those on such a variable go with it.
@@ -234,5 +235,5 @@ let generalize (needs : List<(String, Mono)>) t : Scheme = {
     | _ -> u;
   let body = map_type bind t;
   let needs = map (fn (c, u) -> (c, map_type bind u)) needs;
-  {size: list_length !bound, needs: needs, body: body}
+  {size: list_length !bound, needs: needs, body: body, own: reverse (map (fn (n, _) -> n) !bound)}
 }
