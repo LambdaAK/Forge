@@ -24,6 +24,7 @@ are checked against the inferred type.
 \tc{List<a>} (or \tc{[a]}) & lists whose elements have type \tc{a} \\
 \tc{(a, b, c)} & tuples \\
 \tc{{ x: Int, y: Int }} & records \\
+\tc{Ref<a>} & references to a value of type \tc{a} (\S\ref{sec:references}) \\
 \tc{Option<a>}, \tc{Ordering}, \dots & sum types, declared with \tc{type} \\
 \bottomrule
 \end{tabularx}
@@ -90,6 +91,15 @@ parameters) are not generalised: a parameter has one type inside its
 function.
 
 \forgeexample{types-poly}
+
+\paragraph{References have one type}\index{references!type of} If \fc|let r = ref []| were given the
+type \fc|Ref<List<a>>| for every \fc|a|, a program could store integers in \fc|r| and
+read strings from it. So a definition is not generalised when computing its
+value may make a reference: when it is more than a function or a piece of data, and uses
+\fc|ref|, or something defined with \fc|ref|. Inside a function, the later
+uses decide the type; at the top level it must be known from the definition,
+if need be from an annotation:
+\fc|let (r : Ref<List<Int>>) = ref []|.
 
 Section~\ref{sec:static-semantics} gives the typing rules, and
 Section~\ref{sec:impl-inference} describes the algorithm.

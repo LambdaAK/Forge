@@ -45,7 +45,7 @@ typewriter type.
 \alt{\kw{if} \nt{expr} \kw{then} \nt{expr} \kw{else} \nt{expr}}
 \alt{\kw{let} \nt{binding} \kw{in} \nt{expr} $|$ \kw{let rec} \nt{binding} $\{$\kw{and} \nt{binding}$\}$ \kw{in} \nt{expr}}
 \alt{\kw{case} \nt{expr} \kw{do} \tk{|} \nt{pattern} \tk{->} \nt{expr} $\{$ \tk{|} \nt{pattern} \tk{->} \nt{expr} $\}$}
-\alt{\nt{pipe}}
+\alt{\nt{pipe} $[$ \tk{:=} \nt{expr} $]$}
 \prodn{pipe}{\nt{cons} $\{$ \tk{|>} \nt{cons} $\}$}
 \prodn{cons}{\nt{or} $[$ \tk{::} \nt{cons} $]$}
 \prodn{or}{\nt{and} $[$ \tk{||} \nt{or} $]$}
@@ -54,7 +54,7 @@ typewriter type.
 \prodn{add}{\nt{add} \nt{addop} \nt{mul} $|$ \nt{mul}}
 \prodn{mul}{\nt{mul} \nt{mulop} \nt{app} $|$ \nt{app}}
 \prodn{app}{\nt{app} \nt{factor} $|$ \nt{factor}}
-\prodn{factor}{\nt{literal} $|$ \nt{name} $|$ \nt{path} $|$ \tk{-} \nt{factor} $|$ \nt{factor} \tk{.} \nt{name}}
+\prodn{factor}{\nt{literal} $|$ \nt{name} $|$ \nt{path} $|$ \tk{-} \nt{factor} $|$ \tk{!} \nt{factor} $|$ \nt{factor} \tk{.} \nt{name}}
 \alt{\tk{(} \nt{expr} \tk{)} $|$ \tk{(} \nt{expr} \tk{,} \nt{expr} $\{$\tk{,} \nt{expr}$\}$ \tk{)} $|$ \tk{(} \nt{operator} \tk{)}}
 \alt{\tk{[} $[$\nt{expr} $\{$\tk{,} \nt{expr}$\}]$ \tk{]} $|$ \tk{[} \nt{expr} \tk{...} \nt{expr} \tk{]}}
 \alt{\tk{[} \nt{expr} \tk{|} \nt{gen} $\{$\tk{,} \nt{gen}$\}$ \tk{]}}
@@ -102,7 +102,8 @@ each $C\,\tau$ that holds to the instance that proves it. $\Gamma \vdash e :
 $\Gamma \vdash p : \tau \Rightarrow \Gamma'$ ``pattern $p$ matches values of
 type $\tau$, binding $\Gamma'$''. $\mathrm{gen}_\Gamma(\tau)$ quantifies
 the type variables of $\tau$ (and of its predicates) that are not free in
-$\Gamma$; $\tau \preceq \sigma$ says that $\tau$ is an instance of $\sigma$
+$\Gamma$, or none if computing the value may make a reference
+(Section~\ref{sec:inference}); $\tau \preceq \sigma$ says that $\tau$ is an instance of $\sigma$
 whose predicates are all in $\mathcal{I}$ or among the predicates assumed
 for the current definition.
 

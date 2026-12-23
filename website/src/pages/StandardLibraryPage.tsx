@@ -71,6 +71,7 @@ function StandardLibraryPage() {
                 <code className="inline-code">read_file</code>,{' '}
                 <code className="inline-code">write_file</code>,{' '}
                 <code className="inline-code">append_file</code>,{' '}
+                <code className="inline-code">run_command</code>,{' '}
                 <code className="inline-code">args</code>,{' '}
                 <code className="inline-code">exit</code>
               </td>

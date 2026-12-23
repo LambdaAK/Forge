@@ -244,6 +244,8 @@ All operators can be used as first-class values by wrapping in parentheses: `(+)
 
 **List**: `::` (cons)
 
+**References**: `ref x` makes a mutable place, `!r` is what it holds, `r := x` replaces it
+
 ### Pattern Matching
 
 Supports comprehensive pattern matching including:
@@ -267,6 +269,7 @@ Supports comprehensive pattern matching including:
 - `eprint`, `eprintln` - the same on the standard error
 - `read_line : Unit -> Option<String>`, `read_lines : Unit -> List<String>` - the standard input
 - `read_file : String -> Option<String>`, `write_file`, `append_file : String -> String -> Bool`
+- `run_command : String -> List<String> -> Int` - run a program with arguments (no shell); its exit status
 - `args : Unit -> List<String>`, `exit : Int -> Unit`
 
 **Type Conversions**:

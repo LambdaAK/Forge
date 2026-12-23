@@ -108,7 +108,9 @@ let run_process ?(timeout = 20.0) ?(stdin = "") ?cwd ?(env = Unix.environment ()
   Unix.close in_r;
   Unix.close out_w;
   Unix.close err_w;
-  (* Feed stdin (small inputs only; tests never pipe megabytes). *)
+  (* Feed stdin (small inputs only; tests never pipe megabytes). A program that
+     has already stopped must not take this one with it. *)
+  let sigpipe = Sys.signal Sys.sigpipe Sys.Signal_ignore in
   (try
      let b = Bytes.of_string stdin in
      let rec write_all off =
@@ -118,6 +120,7 @@ let run_process ?(timeout = 20.0) ?(stdin = "") ?cwd ?(env = Unix.environment ()
      in
      write_all 0
    with Unix.Unix_error _ -> ());
+  Sys.set_signal Sys.sigpipe sigpipe;
   Unix.close in_w;
   let out_buf = Buffer.create 4096 and err_buf = Buffer.create 1024 in
   let chunk = Bytes.create 65536 in
