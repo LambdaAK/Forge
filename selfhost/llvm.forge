@@ -297,3 +297,107 @@ let compared op t a b =
       if op == ">" || op == ">=" then
         set ("icmp " ^ (if op == ">" then "slt" else "sle") ^ " i64 " ^ comparison t b a ^ ", 0")
       else set ("icmp " ^ test ^ " i64 " ^ comparison t a b ^ ", 0")
+
+// ---------------------------------------------------------------------------
+// Primitives
+
+let primitive_arity n =
+  if n == "str_slice" then 3
+  else if contains n ["write_file", "append_file", "run_command", "prim_assign", "+.", "-.", "*.", "/."]
+      || ends_with "_eq" n || ends_with "_compare" n then 2
+  else 1
+
+// types: of the arguments; t: of the result
+let primitive n types args t =
+  let given = join ", " (zip_with with_type types args) in
+  let call name = set ("call " ^ llvm t ^ " @ls_" ^ name ^ "(" ^ given ^ ")") in
+  let ordering c = set ("call i8* @ls_ordering_of_cmp(i64 " ^ c ^ ")") in
+  let type_of_first = list_head types in
+  case (n, args) do
+  | ("print", _) -> { emit ("call void @ls_print(" ^ given ^ ")"); "0" }
+  | (("eprint" | "exit"), _) -> { set ("call i64 @ls_" ^ n ^ "(" ^ given ^ ")"); "0" }
+  | ("args", _) -> set "call i8* @ls_args()"
+  | ("prim_read_line", _) -> set "call i8* @ls_read_line()"
+  | ("prim_read_file", _) -> call "read_file"
+  | ("prim_str_to_float", _) -> call "str_to_float"
+  | (("write_file" | "append_file"), _) ->
+      let ok = set ("call i64 @ls_" ^ n ^ "(" ^ given ^ ")") in
+      set ("icmp ne i64 " ^ ok ^ ", 0")
+  | ("prim_assign", [r, x]) -> {
+      let u = llvm (list_nth types 1);
+      let p = set ("bitcast i8* " ^ variant_payload r ^ " to " ^ u ^ "*");
+      emit ("store " ^ u ^ " " ^ x ^ ", " ^ u ^ "* " ^ p);
+      "0"
+    }
+  | ("char_to_int", [x]) -> x
+  | ("string_of_list", _) -> call "list_to_string"
+  | ("+.", [a, b]) -> set ("fadd double " ^ a ^ ", " ^ b)
+  | ("-.", [a, b]) -> set ("fsub double " ^ a ^ ", " ^ b)
+  | ("*.", [a, b]) -> set ("fmul double " ^ a ^ ", " ^ b)
+  | ("/.", [a, b]) -> set ("fdiv double " ^ a ^ ", " ^ b)
+  | ("float_compare", _) -> ordering (set ("call i64 @ls_compare_float(" ^ given ^ ")"))
+  | (_, [a, b]) when ends_with "_eq" n -> compared "==" type_of_first a b
+  | (_, [a, b]) when ends_with "_compare" n -> ordering (comparison type_of_first a b)
+  | _ -> call n
+
+// ---------------------------------------------------------------------------
+// Functions as values
+
+// Call the code, the value of a function pointer or a name. In the place of the
+// result, the call replaces the function that makes it.
+let call_code last code args t =
+  let text = (if last then "tail call " else "call ") ^ returned t ^ " " ^ code ^ "(" ^ args ^ ")" in
+  if is_unit t then { emit text; "0" } else set text
+
+let returns last t v =
+  if last then { emit (if is_unit t then "ret void" else "ret " ^ with_type t v); "" } else v
+
+let rec drop_types n t = if n == 0 then t else case t do | MFun (_, b) -> drop_types (n - 1) b | _ -> t
+
+let rec function_type takes gives = case takes do | [] -> gives | t :: rest -> MFun (t, function_type rest gives)
+
+// Call the function value f of type t.
+let call_value last f t x =
+  case t do
+  | MFun (from, to) ->
+      let c = loaded "{ i8*, i8* }" f in
+      let code = part "{ i8*, i8* }" c 0 in
+      let inside = part "{ i8*, i8* }" c 1 in
+      let code = set ("bitcast i8* " ^ code ^ " to " ^ returned to ^ " (i8*, " ^ llvm from ^ ")*") in
+      call_code last code ("i8* " ^ inside ^ ", " ^ with_type from x) to
+  | _ -> "zeroinitializer"
+
+// The code of f when it has some of its arguments and gets the next: what it
+// has so far is in its first argument.
+let rec step (f : KnownFunction) have =
+  once ("step " ^ int_to_str have ^ " " ^ f.symbol) (fn note -> {
+    let name = note ("@step." ^ number ());
+    let so_far = map (fn (_, t) -> t) f.captures ++ take have f.takes;
+    let next = list_nth f.takes have;
+    let whole = have + 1 == list_length f.takes;
+    let result = if whole then f.gives else function_type (drop (have + 1) f.takes) f.gives;
+    define_function ("define internal " ^ returned result ^ " " ^ name ^ "(i8* %inside, " ^ llvm next ^ " %x)") (fn () -> {
+      let u = struct so_far;
+      let kept = if so_far == [] then "" else loaded u "%inside";
+      let values = map (fn (t, i) -> (llvm t, part u kept i)) (zip so_far [0 ... list_length so_far - 1]);
+      let values = values ++ [(llvm next, "%x")];
+      if whole then
+        returns true result (call_code true f.symbol (join ", " (map (fn (t, v) -> t ^ " " ^ v) values)) result)
+      else returns true result (function_value f (have + 1) values)
+    });
+    name
+  })
+
+// The value of f with some of its arguments, after what it uses from around it
+and function_value f have values =
+  let whole = have + 1 == list_length f.takes in
+  let result = if whole then f.gives else function_type (drop (have + 1) f.takes) f.gives in
+  let code_type = returned result ^ " (i8*, " ^ llvm (list_nth f.takes have) ^ ")*" in
+  let code = "bitcast (" ^ code_type ^ " " ^ step f have ^ " to i8*)" in
+  if values == [] then
+    once ("value " ^ f.symbol) (fn note -> {
+      let name = "@function." ^ number ();
+      chunks := (name ^ " = private constant { i8*, i8* } { i8* " ^ code ^ ", i8* null }\n") :: !chunks;
+      note ("bitcast ({ i8*, i8* }* " ^ name ^ " to i8*)")
+    })
+  else packed_in_box [("i8*", code), ("i8*", packed_in_box values)]
