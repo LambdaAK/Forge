@@ -1,0 +1,210 @@
+// The syntax tree of Forge.
+
+import "token.forge"
+
+type rec Ty =
+  | BasicT of String                // Int, Bool, String, Char, Unit, Float
+  | VarT of String                  // a
+  | NameT of String                 // Shape, or M.Shape
+  | AppT of (String, List<Ty>)      // Map<k, v>
+  | FunT of (Ty, Ty)
+  | TupleT of List<Ty>
+  | ListT of Ty
+  | RecordT of List<(String, Ty)>
+  | ParenT of Ty
+
+type rec Pat =
+  | NameP of String                 // a variable, or _
+  | OperatorP of String             // the name of an operator: (++), or ++ without parentheses
+  | UnitP
+  | IntP of Int
+  | CharP of Char
+  | StringP of String
+  | BoolP of Bool
+  | NilP
+  | ConsP of (Pat, Pat)
+  | TupleP of List<Pat>
+  | RecordP of List<(String, Pat)>
+  | ConstructorP of (String, Option<Pat>)
+  | TypedP of (Pat, Ty)
+  | OrP of List<Pat>
+  | AtP of (Int, Pat)               // a pattern that can fail to match, and its line
+
+type Delimiter = | Parens | Brackets | Braces
+
+// The arguments and rules of macros are tokens, grouped by brackets.
+type rec Tree =
+  | Leaf of Kind
+  | Group of (Delimiter, List<Tree>)
+
+type rec Expr =
+  | IntE of Int
+  | FloatE of Float
+  | BoolE of Bool
+  | CharE of Char
+  | StringE of String
+  | UnitE
+  | NameE of String                 // a name, a constructor or (op)
+  | ParenE of Expr
+  | ApplyE of (Expr, Expr)
+  | BinaryE of (String, Expr, Expr, Int)  // the line: of the right side of / and %, or else 0
+  | NegateE of Expr
+  | TupleE of List<Expr>
+  | ListE of List<Expr>
+  | RangeE of (Expr, Expr)
+  | ComprehensionE of (Expr, List<(Pat, Expr)>)
+  | RecordE of List<(String, Expr)>
+  | UpdateE of (Expr, List<(String, Expr)>)
+  | FieldE of (Expr, String)
+  | MacroE of (String, List<Tree>)
+  | FunctionE of (Pat, Option<Ty>, Expr)
+  | IfE of (Expr, Expr, Expr)
+  | CaseE of (Expr, List<(Pat, Expr)>, Int)  // and its line
+  | LetE of (Pat, Option<Ty>, Expr, Expr, Option<Ty>)
+  // One binding, or several that use each other
+  | LetRecE of (List<(Pat, Option<Ty>, Expr, Option<Ty>, Int)>, Expr)
+  | BlockE of List<Item>
+
+and Item =
+  | Do_ of Expr
+  | Define of Defn
+
+and Defn =
+  | LetD of (Pat, List<(String, Ty)>, Option<Ty>, Expr, Option<Ty>, Int)
+  | LetRecD of List<(Pat, List<(String, Ty)>, Option<Ty>, Expr, Option<Ty>, Int)>
+  | MacroD of (String, List<(List<Tree>, List<Tree>)>)
+  | TraitD of (String, List<(String, Int)>, List<(String, Ty)>, List<Member>)
+  | ImplD of (String, Ty, List<(String, Ty)>, List<(String, Expr)>)
+  | AliasD of (String, List<String>, Ty)
+  | SumD of (String, List<String>, List<(String, Option<Ty>)>)
+  | SumRecD of List<(String, List<String>, List<(String, Option<Ty>)>)>
+  | ModD of (String, List<(Int, Defn)>)  // each definition with its line
+  | UseD of List<String>
+  | ImportD of String
+
+and Member =
+  | ValM of (String, Ty)
+  | LetM of (String, Expr)
+
+// The parts of a let. A binding in an expression has: the pattern, the type
+// written with it, the value (a function, if there are parameters), the type
+// of the result, and how many parameters there are. A definition also has its
+// constraints, second.
+
+// ---------------------------------------------------------------------------
+// The tree as text, the same as test/selfhost_tests.ml writes: (name part...)
+
+let node name parts = "(" ^ join " " (name :: parts) ^ ")"
+let listed f l = "[" ^ join " " (map f l) ^ "]"
+let maybe f o = case o do | None -> "-" | Some x -> f x
+
+let rec ty_text t =
+  case t do
+  | BasicT n -> n
+  | VarT n -> node "var" [n]
+  | NameT n -> node "name" [n]
+  | AppT (n, ts) -> node "app" [n, listed ty_text ts]
+  | FunT (a, b) -> node "->" [ty_text a, ty_text b]
+  | TupleT ts -> node "tuple" [listed ty_text ts]
+  | ListT t -> node "list" [ty_text t]
+  | RecordT fs -> node "record" [listed (fn (n, t) -> node n [ty_text t]) fs]
+  | ParenT t -> node "paren" [ty_text t]
+
+let rec pat_text p =
+  case p do
+  | NameP n -> n
+  | OperatorP n -> node "op" [n]
+  | UnitP -> "()"
+  | IntP n -> int_to_str n
+  | CharP c -> node "char" [quoted (char_to_str c)]
+  | StringP s -> quoted s
+  | BoolP b -> node "bool" [show b]
+  | NilP -> "nil"
+  | ConsP (p, q) -> node "::" [pat_text p, pat_text q]
+  | TupleP ps -> node "tuple" [listed pat_text ps]
+  | RecordP fs -> node "record" [listed (fn (n, p) -> node n [pat_text p]) fs]
+  | ConstructorP (n, p) -> node "constructor" [n, maybe pat_text p]
+  | TypedP (p, t) -> node "typed" [pat_text p, ty_text t]
+  | OrP ps -> node "or" [listed pat_text ps]
+  | AtP (line, p) -> node ("@" ^ int_to_str line) [pat_text p]
+
+let rec tree_text t =
+  case t do
+  | Leaf k -> kind_text k
+  | Group (d, ts) ->
+      node (case d do | Parens -> "parens" | Brackets -> "brackets" | Braces -> "braces") [listed tree_text ts]
+
+let constraint_text (n, t) = node n [ty_text t]
+
+let rec expr_text e =
+  let fields fs = listed (fn (n, e) -> node n [expr_text e]) fs in
+  let arms l = listed (fn (p, e) -> node "arm" [pat_text p, expr_text e]) l in
+  case e do
+  | IntE n -> int_to_str n
+  | FloatE f -> node "float" [float_to_str f]
+  | BoolE b -> node "bool" [show b]
+  | CharE c -> node "char" [quoted (char_to_str c)]
+  | StringE s -> quoted s
+  | UnitE -> "()"
+  | NameE n -> n
+  | ParenE e -> node "paren" [expr_text e]
+  | ApplyE (f, x) -> node "apply" [expr_text f, expr_text x]
+  | BinaryE (op, a, b, line) ->
+      node (if line == 0 then op else op ^ "@" ^ int_to_str line) [expr_text a, expr_text b]
+  | NegateE e -> node "negate" [expr_text e]
+  | TupleE es -> node "tuple" [listed expr_text es]
+  | ListE es -> node "list" [listed expr_text es]
+  | RangeE (a, b) -> node "range" [expr_text a, expr_text b]
+  | ComprehensionE (e, gs) -> node "comprehension" [expr_text e, arms gs]
+  | RecordE fs -> node "record" [fields fs]
+  | UpdateE (e, fs) -> node "update" [expr_text e, fields fs]
+  | FieldE (e, n) -> node "field" [expr_text e, n]
+  | MacroE (n, ts) -> node "macro" [n, listed tree_text ts]
+  | FunctionE (p, t, e) -> node "fn" [pat_text p, maybe ty_text t, expr_text e]
+  | IfE (a, b, c) -> node "if" [expr_text a, expr_text b, expr_text c]
+  | CaseE (e, l, line) -> node ("case@" ^ int_to_str line) [expr_text e, arms l]
+  | LetE (p, t, e, body, result) ->
+      node "let" [pat_text p, maybe ty_text t, expr_text e, expr_text body, maybe ty_text result]
+  | LetRecE ([(p, t, e, result, _)], body) ->
+      node "letrec" [pat_text p, maybe ty_text t, expr_text e, expr_text body, maybe ty_text result]
+  | LetRecE (bs, body) ->
+      let binding (p, t, e, result, n) =
+        node "bind" [pat_text p, maybe ty_text t, expr_text e, maybe ty_text result, int_to_str n]
+      in
+      node "letrecs" [listed binding bs, expr_text body]
+  | BlockE items -> node "block" [listed item_text items]
+
+and item_text i =
+  case i do
+  | Do_ e -> node "do" [expr_text e]
+  | Define d -> defn_text d
+
+and defn_text d =
+  let binding (p, cs, t, e, result, n) =
+    [pat_text p, listed constraint_text cs, maybe ty_text t, expr_text e, maybe ty_text result, int_to_str n]
+  in
+  let sum (n, ps, cs) =
+    [n, listed (fn p -> p) ps, listed (fn (c, t) -> node c [maybe ty_text t]) cs]
+  in
+  case d do
+  | LetD b -> node "def" (binding b)
+  | LetRecD bs -> node "defrec" [listed (fn b -> node "bind" (binding b)) bs]
+  | MacroD (n, rules) ->
+      node "macro_rules" [n, listed (fn (a, b) -> node "rule" [listed tree_text a, listed tree_text b]) rules]
+  | TraitD (n, ps, supers, ms) ->
+      let member m =
+        case m do
+        | ValM (n, t) -> node "val" [n, ty_text t]
+        | LetM (n, e) -> node "let" [n, expr_text e]
+      in
+      node "trait" [n, listed (fn (p, k) -> node p [int_to_str k]) ps, listed constraint_text supers, listed member ms]
+  | ImplD (n, t, supers, ms) ->
+      node "impl" [n, ty_text t, listed constraint_text supers, listed (fn (n, e) -> node n [expr_text e]) ms]
+  | AliasD (n, ps, t) -> node "type" [n, listed (fn p -> p) ps, ty_text t]
+  | SumD s -> node "sum" (sum s)
+  | SumRecD ss -> node "sumrec" [listed (fn s -> node "sum" (sum s)) ss]
+  | ModD (n, ds) -> node "mod" [n, listed line_text ds]
+  | UseD path -> node "use" [join "." path]
+  | ImportD path -> node "import" [quoted path]
+
+and line_text (line, d) = node (int_to_str line) [defn_text d]

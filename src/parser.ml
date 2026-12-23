@@ -189,6 +189,36 @@ module ParserUtils = struct
       Some (!Loc.file, !line_of_remaining (remaining tokens))
     else None
 
+  (** The alternatives of the grammar start alike ([(e)] and [(e, e)]), so the
+      parser reads the same tokens many times: twice as often with each level
+      of nesting, and more often still when a bracket is not closed. While
+      [remembering], expressions, patterns and types keep what they found at
+      each place, and are read once. *)
+  let remembering = ref false
+
+  (** Empty the tables of all the {!remember}ed parsers. *)
+  let forget : (unit -> unit) list ref = ref []
+
+  let remember () : 'a parser -> 'a parser =
+    let found : ('a * token_type list) option SuffixTbl.t = SuffixTbl.create 64 in
+    forget := (fun () -> SuffixTbl.reset found) :: !forget;
+    fun parser tokens ->
+      if not !remembering then parser tokens
+      else
+        match SuffixTbl.find_opt found tokens with
+        | Some result -> result
+        | None ->
+            let result = parser tokens in
+            SuffixTbl.replace found tokens result;
+            result
+
+  (** Run [f] (one parse of one list of tokens) with memory. *)
+  let with_memory (f : unit -> 'a) : 'a =
+    let clear () = List.iter (fun g -> g ()) !forget in
+    clear ();
+    remembering := true;
+    Fun.protect ~finally:(fun () -> remembering := false; clear ()) f
+
   let note_failure (tokens : token_type list) : unit =
     match !suffix_index with
     | None -> ()
@@ -681,6 +711,7 @@ end = struct
       | r -> r
 
     let alternatives_parser : pat parser =
+      remember () @@
       let* p = pat_parser in
       let* others =
         parse_several
@@ -1149,6 +1180,8 @@ and ExprParser : sig
   val expr_parser : expr parser
   val pat_and_type_annotation_parser : (pat * compound_type option) parser
 end = struct
+  let remembered : expr parser -> expr parser = remember ()
+
   let rec cons_expr_parser : expr parser =
     let* cons_expr = ConsExprParser.cons_expr_parser in
     return (ConsExpr cons_expr)
@@ -1327,6 +1360,9 @@ end = struct
     if branches = [] then fail else return (Switch (e, branches, position tokens))) tokens
 
   and expr_parser () : expr parser =
+   fun tokens -> remembered (any_expr_parser ()) tokens
+
+  and any_expr_parser () : expr parser =
     block_parser () <|> function_parser () <|> bind_rec_parser ()
     <|> bind_parser () <|> switch_parser () <|> ternary_parser ()
     <|> assignment_parser ()
@@ -1465,7 +1501,7 @@ end = struct
      return (FunctionType (ft, ct)))
     <|> return (BasicType ft)
 
-  let compound_type_parser : compound_type parser = compound_type_parser ()
+  let compound_type_parser : compound_type parser = remember () (compound_type_parser ())
 end
 
 and DefnParser : sig
@@ -1481,7 +1517,8 @@ end = struct
     (let* () = expect_token LBracket in
      let* cs = parse_sep_delim class_constraint_parser Comma in
      let* () = expect_token RBracket in
-     return cs)
+     (* [let f [] = e]: a parameter that is the empty list *)
+     if cs = [] then fail else return cs)
     <|> (let* () =
            expect_token_get_data (function
              | Relop "<" -> Some ()
@@ -2335,7 +2372,7 @@ and parse_one_program (tokens : Lex.token list) : program =
     furthest_index := -1;
     let outcome =
       try
-        match ProgramParser.program_parser tts with
+        match with_memory (fun () -> ProgramParser.program_parser tts) with
         | Some (_, rest) -> `Leftover (total - List.length rest)
         | None -> `Leftover 0
       with Failure msg -> `Failed msg
@@ -2361,6 +2398,6 @@ and parse_one_program (tokens : Lex.token list) : program =
         in
         raise (Parse_error (msg, line_of_index at))
   in
-  match (try `Parsed (ProgramParser.program_parser tts) with Failure _ -> `Failure) with
+  match (try `Parsed (with_memory (fun () -> ProgramParser.program_parser tts)) with Failure _ -> `Failure) with
   | `Parsed (Some (program, [])) -> program
   | `Parsed _ | `Failure -> error_from_tracked_parse ()

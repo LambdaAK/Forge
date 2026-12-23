@@ -132,7 +132,7 @@ let handle_command cmd static_env _dynamic_env type_env history =
       try
         let input = expr_str |> String.to_seq |> List.of_seq in
         let tokens = lex input |> List.map (fun t -> t.token_type) in
-        let expr_or_defn = expr_or_defn_parser tokens in
+        let expr_or_defn = Parser.ParserUtils.with_memory (fun () -> expr_or_defn_parser tokens) in
         match expr_or_defn with
         | None ->
             print_error "Failed to parse expression";

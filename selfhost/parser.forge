@@ -1,0 +1,781 @@
+// The parser of Forge: from tokens to the definitions of a program. It does the
+// same as src/parser.ml, which test/selfhost_tests.ml checks.
+//
+// A parser takes the tokens left and returns what it read and the tokens after
+// it, or None. When the program has an error, the message is about the furthest
+// token at which some parser failed.
+
+import "token.forge"
+import "ast.forge"
+
+// A token, with its place in the list of tokens.
+type At = {kind : Kind, line : Int, index : Int}
+
+type Parsed =
+  | Program of List<(Int, Defn)>  // each definition with its line
+  | SyntaxError of (String, Int)  // the message, and the line
+
+// ---------------------------------------------------------------------------
+// Errors
+
+let (count : Ref<Int>) = ref 0     // how many tokens there are
+let (furthest : Ref<Int>) = ref 0  // where some parser failed
+
+// An error that is certain. What is parsed after it does not matter.
+let (fatal : Ref<Option<String>>) = ref None
+
+let note (toks : List<At>) = {
+  let here = case toks do | [] -> !count | t :: _ -> t.index;
+  if here > !furthest && !fatal == None then furthest := here else ()
+}
+
+let failed toks = { note toks; None }
+
+let stop message = {
+  if !fatal == None then fatal := Some message else ();
+  None
+}
+
+// ---------------------------------------------------------------------------
+// Building parsers
+
+let only_first (x, _) = x
+
+let ok x (toks : List<At>) = Some (x, toks)
+
+// p, then what f makes of its result
+let bind p f (toks : List<At>) =
+  case p toks do
+  | Some (x, rest) -> f x rest
+  | None -> None
+
+let convert f p (toks : List<At>) =
+  case p toks do
+  | Some (x, rest) -> Some (f x, rest)
+  | None -> None
+
+let both p q (toks : List<At>) =
+  case p toks do
+  | None -> None
+  | Some (x, rest) -> (case q rest do | Some (y, rest) -> Some ((x, y), rest) | None -> None)
+
+let either p q (toks : List<At>) =
+  case p toks do
+  | None -> q toks
+  | r -> r
+
+let optional p (toks : List<At>) =
+  case p toks do
+  | Some (x, rest) -> Some (Some x, rest)
+  | None -> Some (None, toks)
+
+// The kind k, then p
+let after (k : Kind) p (toks : List<At>) =
+  case toks do
+  | t :: rest when t.kind == k -> p rest
+  | _ -> failed toks
+
+// p, then the kind k
+let ended p (k : Kind) (toks : List<At>) =
+  case p toks do
+  | Some (x, t :: rest) when t.kind == k -> Some (x, rest)
+  | Some (_, rest) -> failed rest
+  | None -> None
+
+// A token of which f makes something
+let token f (toks : List<At>) =
+  case toks do
+  | [] -> failed toks
+  | t :: rest -> (case f t.kind do | Some x -> Some (x, rest) | None -> failed toks)
+
+let many p (toks : List<At>) =
+  let rec go acc (toks : List<At>) =
+    case p toks do
+    | Some (x, rest) -> go (x :: acc) rest
+    | None -> Some (reverse acc, toks)
+  in
+  go [] toks
+
+// Any number of p with k between them. The last may have a k after it: whether
+// it has is the second result.
+let separated_by (k : Kind) p (toks : List<At>) =
+  let rec go acc trailing (toks : List<At>) =
+    case p toks do
+    | None -> Some ((reverse acc, trailing), toks)
+    | Some (x, t :: rest) when t.kind == k -> go (x :: acc) true rest
+    | Some (x, rest) -> Some ((reverse (x :: acc), false), rest)
+  in
+  go [] false toks
+
+let separated p (toks : List<At>) = convert only_first (separated_by Comma p) toks
+
+// p op p op p: the first, and each operator with what follows it. An operator
+// with nothing to its right is left to the caller. operator: from a kind to its
+// name.
+let operands p operator (toks : List<At>) =
+  let rec go acc (toks : List<At>) =
+    case toks do
+    | t :: rest ->
+        (case operator t.kind do
+        | None -> Some (reverse acc, toks)
+        | Some op ->
+            (case p rest do
+            | Some (x, after_x) -> go ((op, x) :: acc) after_x
+            | None -> Some (reverse acc, toks)))
+    | [] -> Some (reverse acc, toks)
+  in
+  both p (go []) toks
+
+// One or more, each with or without a comma after it
+let rows p (toks : List<At>) =
+  let row (toks : List<At>) =
+    case p toks do
+    | Some (x, {kind: Comma} :: rest) -> Some (x, rest)
+    | r -> r
+  in
+  case many row toks do
+  | Some ([], _) -> None
+  | r -> r
+
+let index_of (toks : List<At>) = case toks do | t :: _ -> t.index | [] -> !count
+let line_of (toks : List<At>) = case toks do | t :: _ -> t.line | [] -> 0
+
+// ---------------------------------------------------------------------------
+// Names
+
+let first_char s = list_head (string_to_list (str_slice s 0 1))
+let is_capital c = c >= 'A' && c <= 'Z'
+let starts_capital s = str_length s > 0 && is_capital (first_char s)
+
+// a, ab: a type variable, in a type
+let is_type_variable s = s != "" && all (fn c -> c >= 'a' && c <= 'z') (string_to_list s)
+
+let name toks = token (fn k -> case k do | Id s -> Some s | _ -> None) toks
+let type_variable toks = token (fn k -> case k do | Id s when is_type_variable s -> Some s | _ -> None) toks
+
+let path toks = convert (fn (first, rest) -> first :: rest) (both name (many (after Dot name))) toks
+let qualified toks = convert (join ".") path toks
+
+let operator_name k =
+  case k do
+  | Relop s | Addop s | Mulop s | Logop s -> Some s
+  | Deref -> Some "!"
+  | Assign -> Some ":="
+  | AndAnd -> Some "&&"
+  | OrOr -> Some "||"
+  | Cons -> Some "::"
+  | _ -> None
+
+// (op)
+let parenthesized_operator toks = after LParen (ended (token operator_name) RParen) toks
+
+let method_name toks = either name parenthesized_operator toks
+
+let less = Relop "<"
+let greater = Relop ">"
+
+// ---------------------------------------------------------------------------
+// Types
+
+let rec ty toks =
+  case simple_ty toks do
+  | None -> None
+  | Some (t, rest) ->
+      (case after Arrow ty rest do
+      | Some (result, rest) -> Some (FunT (t, result), rest)
+      | None -> Some (t, rest))
+
+and simple_ty toks =
+  case toks do
+  | {kind: IntegerType} :: rest -> Some (BasicT "Int", rest)
+  | {kind: BooleanType} :: rest -> Some (BasicT "Bool", rest)
+  | {kind: StringType} :: rest -> Some (BasicT "String", rest)
+  | {kind: CharType} :: rest -> Some (BasicT "Char", rest)
+  | {kind: UnitType} :: rest -> Some (BasicT "Unit", rest)
+  | {kind: FloatType} :: rest -> Some (BasicT "Float", rest)
+  | {kind: LParen} :: rest ->
+      let make (ts, trailing) = case ts do | [t] when not trailing -> ParenT t | _ -> TupleT ts in
+      convert make (ended (separated_by Comma ty) RParen) rest
+  | {kind: LBracket} :: rest -> convert ListT (ended ty RBracket) rest
+  | {kind: LBrace} :: rest ->
+      convert RecordT (ended (separated (both name (after Colon ty))) RBrace) rest
+  | {kind: Id first} :: rest ->
+      (case both qualified (after less (ended (separated ty) greater)) toks do
+      | Some (application, rest) -> Some (AppT application, rest)
+      | None -> if is_type_variable first then Some (VarT first, rest) else convert NameT qualified toks)
+  | _ -> failed toks
+
+let annotation toks = optional (after Colon ty) toks
+
+// ---------------------------------------------------------------------------
+// Patterns
+
+// Whether a value of its type may fail to match
+let rec refutable p =
+  case p do
+  | NameP _ | OperatorP _ | UnitP -> false
+  | TupleP ps -> any refutable ps
+  | RecordP fs -> any (fn (_, p) -> refutable p) fs
+  | TypedP (p, _) -> refutable p
+  | _ -> true
+
+let rec pat toks =
+  case cons_pat toks do
+  | Some (p, rest) when refutable p -> Some (AtP (line_of toks, p), rest)
+  | r -> r
+
+// p :: q
+and cons_pat toks =
+  case simple_pat toks do
+  | Some (p, {kind: Cons} :: rest) -> convert (fn q -> ConsP (p, q)) cons_pat rest
+  | r -> r
+
+// p | q
+and alternatives toks =
+  let make (p, others) = if others == [] then p else OrP (p :: others) in
+  convert make (both pat (many (after Pipe pat))) toks
+
+and simple_pat toks =
+  case toks do
+  | {kind: UnitLit} :: rest -> Some (UnitP, rest)
+  | {kind: Boolean b} :: rest -> Some (BoolP b, rest)
+  | {kind: Integer n} :: rest -> Some (IntP n, rest)
+  | {kind: Addop "-" | Opposite} :: {kind: Integer n} :: rest -> Some (IntP (0 - n), rest)
+  | {kind: StringLit s} :: rest -> Some (StringP s, rest)
+  | {kind: CharLit c} :: rest -> Some (CharP c, rest)
+  | {kind: Id n} :: rest ->
+      if starts_capital n then
+        // A constructor may be in a module: M.C
+        let capital toks = token (fn k -> case k do | Id s when starts_capital s -> Some s | _ -> None) toks in
+        let make (more, payload) = ConstructorP (join "." (n :: more), payload) in
+        convert make (both (many (after Dot capital)) (optional simple_pat)) rest
+      else Some (NameP n, rest)
+  | {kind: LBracket} :: rest ->
+      convert (fn ps -> reduce_right (fn p -> fn l -> ConsP (p, l)) ps NilP) (ended (separated alternatives) RBracket) rest
+  | {kind: Relop s | Addop s | Mulop s | Logop s} :: rest -> Some (OperatorP s, rest)
+  | {kind: LParen} :: rest ->
+      (case parenthesized_operator toks do
+      | Some (op, rest) -> Some (OperatorP op, rest)
+      | None ->
+          (case separated_by Comma alternatives rest do
+          | Some (([p], false), {kind: Colon} :: rest) -> convert (fn t -> TypedP (p, t)) (ended ty RParen) rest
+          | Some ((ps, _), {kind: RParen} :: rest) -> Some (TupleP ps, rest)
+          | Some (_, rest) -> failed rest
+          | None -> None))
+  | {kind: LBrace} :: rest ->
+      // {x} is {x: x}
+      let field toks =
+        bind name (fn n -> either (convert (fn p -> (n, p)) (after Colon alternatives)) (ok (n, NameP n))) toks
+      in
+      convert RecordP (ended (separated field) RBrace) rest
+  | _ -> failed toks
+
+// A parameter: p, or (p : T)
+let parameter toks =
+  let typed toks = after LParen (ended (both pat (after Colon (convert Some ty))) RParen) toks in
+  either typed (convert (fn p -> (p, None)) pat) toks
+
+// ---------------------------------------------------------------------------
+// The tokens given to macros
+
+let rec tree (toks : List<At>) =
+  case toks do
+  | {kind: UnitLit} :: rest -> Some (Group (Parens, []), rest)
+  | {kind: LParen} :: rest -> group Parens RParen [] rest
+  | {kind: LBracket} :: rest -> group Brackets RBracket [] rest
+  | {kind: LBrace} :: rest -> group Braces RBrace [] rest
+  | {kind: RParen | RBracket | RBrace} :: _ -> None
+  | t :: rest -> Some (Leaf t.kind, rest)
+  | [] -> None
+
+and group delimiter (close : Kind) acc (toks : List<At>) =
+  case toks do
+  | t :: rest when t.kind == close -> Some (Group (delimiter, reverse acc), rest)
+  | _ -> (case tree toks do | Some (t, rest) -> group delimiter close (t :: acc) rest | None -> None)
+
+let in_brackets (toks : List<At>) =
+  case tree toks do
+  | Some (Group (_, trees), rest) -> Some (trees, rest)
+  | _ -> None
+
+// ---------------------------------------------------------------------------
+// Parts of definitions
+
+// [Show a, Eq b] or <Show a, Eq b> after the name of a definition
+let constraints toks =
+  let one toks = both qualified ty toks in
+  let in_square (toks : List<At>) =
+    case after LBracket (ended (separated one) RBracket) toks do
+    | Some ([], _) -> None  // let f [] = e: a parameter
+    | r -> r
+  in
+  either in_square (either (after less (ended (separated one) greater)) (ok [])) toks
+
+// Super<f> or Super f, after requires
+let super toks =
+  let applied toks =
+    case after less (ended (separated ty) greater) toks do
+    | Some ([t], rest) -> Some (t, rest)
+    | Some _ -> stop "parser: requires Super<trait_param> must have exactly one type argument (e.g. Functor<f>)"
+    | None -> None
+  in
+  both qualified (either applied ty) toks
+
+let supers toks = either (after Requires (separated super)) (ok []) toks
+
+// | C, or | C of T
+let constructor toks =
+  let payload toks = optional (after Of ty) toks in
+  let named toks =
+    case name toks do
+    | None -> None
+    | Some (n, rest) ->
+        let c = first_char n in
+        if c >= 'a' && c <= 'z' then stop ("Constructor name must start with uppercase: " ^ n)
+        else both (ok n) payload rest
+  in
+  let nil toks = after LBracket (after RBracket (ok ("[]", None))) toks in
+  let cons toks = after LParen (after Cons (after RParen (both (ok "(::)") payload))) toks in
+  after Pipe (either nil (either cons named)) toks
+
+let constructors toks =
+  case many constructor toks do
+  | Some ([], _) -> None
+  | r -> r
+
+// <a, b> after the name of a type
+let type_parameters toks = either (after less (ended (separated type_variable) greater)) (ok []) toks
+
+let macro_definition toks =
+  let body (toks : List<At>) =
+    let rec go acc (toks : List<At>) =
+      case toks do
+      | [] | {kind: Semicolon | Comma | End} :: _ -> Some (reverse acc, toks)
+      | _ -> (case tree toks do | Some (t, rest) -> go (t :: acc) rest | None -> None)
+    in
+    go [] toks
+  in
+  let separator (toks : List<At>) =
+    case toks do
+    | {kind: Semicolon | Comma} :: rest -> Some ((), rest)
+    | _ -> Some ((), toks)
+  in
+  let rule toks = convert only_first (both (both in_brackets (after SwitchArrow body)) separator) toks in
+  case after Bang (both name (after Where (ended (many rule) End))) toks do
+  | Some ((n, []), _) -> stop ("parser: macro_rules! " ^ n ^ " must define at least one arm")
+  | Some (d, rest) -> Some (MacroD d, rest)
+  | None -> None
+
+// ---------------------------------------------------------------------------
+// Records in a group of types: type rec A = | C of B and B = {x: A}. A record
+// type is an alias, which is written out where the group uses it.
+
+let rec instantiate params t =
+  let go = instantiate params in
+  case t do
+  | VarT p | NameT p -> (case find (fn (q, _) -> q == p) params do | Some (_, a) -> ParenT a | None -> t)
+  | AppT (n, ts) -> AppT (n, map go ts)
+  | FunT (a, b) -> FunT (go a, go b)
+  | TupleT ts -> TupleT (map go ts)
+  | ListT t -> ListT (go t)
+  | RecordT fs -> RecordT (map (fn (n, t) -> (n, go t)) fs)
+  | ParenT t -> ParenT (go t)
+  | BasicT _ -> t
+
+let rec write_out records t =
+  let go = write_out records in
+  let expand n ts otherwise =
+    case find (fn (m, _, _) -> m == n) records do
+    | Some (_, params, body) when list_length params == list_length ts ->
+        ParenT (instantiate (zip params ts) body)
+    | _ -> otherwise
+  in
+  case t do
+  | NameT n -> expand n [] t
+  | AppT (n, ts) -> let ts = map go ts in expand n ts (AppT (n, ts))
+  | FunT (a, b) -> FunT (go a, go b)
+  | TupleT ts -> TupleT (map go ts)
+  | ListT t -> ListT (go t)
+  | RecordT fs -> RecordT (map (fn (n, t) -> (n, go t)) fs)
+  | ParenT t -> ParenT (go t)
+  | VarT _ | BasicT _ -> t
+
+let rec uses names t =
+  case t do
+  | NameT n -> contains n names
+  | AppT (n, ts) -> contains n names || any (uses names) ts
+  | FunT (a, b) -> uses names a || uses names b
+  | TupleT ts -> any (uses names) ts
+  | RecordT fs -> any (fn (_, t) -> uses names t) fs
+  | ListT t | ParenT t -> uses names t
+  | VarT _ | BasicT _ -> false
+
+// type rec ... and ..., after "rec". records: whether they are allowed.
+let type_group records toks =
+  let member (toks : List<At>) =
+    case both name (ended type_parameters Equals) toks do
+    | None -> None
+    | Some ((n, params), rest) ->
+        (case rest do
+        | {kind: LBrace} :: _ when records ->
+            convert (fn t -> (n, params, [], Some t)) ty rest
+        | _ -> convert (fn cs -> (n, params, cs, None)) constructors rest)
+  in
+  case both member (many (after And member)) toks do
+  | None -> None
+  | Some ((first, others), rest) ->
+      let members = first :: others in
+      let bodies = flat_map (fn (n, ps, _, body) -> case body do | Some t -> [(n, ps, t)] | None -> []) members in
+      let sums = flat_map (fn (n, ps, cs, body) -> case body do | Some _ -> [] | None -> [(n, ps, cs)]) members in
+      let rec resolve bodies k =
+        if k == 0 then bodies
+        else resolve (map (fn (n, ps, t) -> (n, ps, write_out bodies t)) bodies) (k - 1)
+      in
+      let bodies = resolve bodies (list_length bodies) in
+      let names = map (fn (n, _, _) -> n) bodies in
+      case find (fn (_, _, t) -> uses names t) bodies do
+      | Some (n, _, _) ->
+          let c = first_char n in
+          let capital = if c >= 'a' && c <= 'z' then int_to_char (char_to_int c - 32) else c in
+          stop ("the record type " ^ n ^ " refers to itself: a recursive type needs a constructor (write `| "
+            ^ char_to_str capital ^ str_slice n 1 (str_length n - 1) ^ " of { ... }` in a sum type)")
+      | None ->
+          let written (c, payload) =
+            (c, case payload do | Some t -> Some (write_out bodies t) | None -> None)
+          in
+          let sums = map (fn (n, ps, cs) -> (n, ps, map written cs)) sums in
+          let group = if sums == [] then [] else [SumRecD sums] in
+          Some (group ++ map AliasD bodies, rest)
+
+// type ..., after "type"
+let type_definition toks =
+  let body (n, params) (toks : List<At>) =
+    case toks do
+    | {kind: Pipe} :: _ -> convert (fn cs -> SumD (n, params, cs)) constructors toks
+    | _ -> convert (fn t -> AliasD (n, params, t)) ty toks
+  in
+  bind (both name (ended type_parameters Equals)) body toks
+
+// ---------------------------------------------------------------------------
+// Expressions and definitions
+
+let functions params body = reduce_right (fn (p, t) -> fn e -> FunctionE (p, t, e)) params body
+
+// The names of the operators of each level
+let mulop k = case k do | Mulop s -> Some s | _ -> None
+let addop k = case k do | Addop s -> Some s | _ -> None
+let relop k = case k do | Relop s -> Some s | _ -> None
+
+let left_to_right (first, rest) = reduce_left (fn a -> fn (op, b) -> BinaryE (op, a, b, 0)) first rest
+
+let rec expr toks =
+  case toks do
+  // { x: starts a record
+  | {kind: LBrace} :: {kind: Id _} :: {kind: Colon} :: _ -> assignment toks
+  | {kind: LBrace} :: rest -> either block assignment toks
+  | {kind: Fn} :: rest -> function rest
+  | {kind: Let} :: rest ->
+      (case let_ false rest do
+      | Some (Do_ e, rest) -> Some (e, rest)
+      | _ -> None)
+  | {kind: Case} :: rest -> convert (fn (e, arms) -> CaseE (e, arms, line_of toks)) (both expr (after Do arms)) rest
+  | {kind: If} :: rest ->
+      convert (fn ((a, b), c) -> IfE (a, b, c)) (both (both expr (after Then expr)) (after Else expr)) rest
+  | _ -> assignment toks
+
+and block toks =
+  after LBrace (ended (convert (fn (items, _) -> BlockE items) (separated_by Semicolon item)) RBrace) toks
+
+and item (toks : List<At>) =
+  case toks do
+  | {kind: Let} :: rest -> let_ true rest
+  | {kind: Type | Import | Use | Mod | MacroRules | Trait | Impl} :: _ -> convert Define definition toks
+  | _ -> convert Do_ expr toks
+
+// fn p -> e, or fn p : T -> e: the body is then given the type by a let
+and function toks =
+  let make ((p, t), (result, body)) =
+    let body =
+      case result do
+      | None -> body
+      | Some r -> LetE (NameP "__fn_result", Some r, body, NameE "__fn_result", None)
+    in
+    FunctionE (p, t, body)
+  in
+  convert make (both parameter (both (optional (after Colon simple_ty)) (after Arrow expr))) toks
+
+and arms toks =
+  // | p when g -> e is | p -> if g then e else __next_arm
+  let make (p, (guard, e)) =
+    (p, case guard do | None -> e | Some g -> IfE (g, e, NameE "__next_arm"))
+  in
+  let arm toks = after Pipe (convert make (both alternatives (both (optional (after When expr)) (after Arrow expr)))) toks in
+  case many arm toks do
+  | Some ([], _) -> None
+  | r -> r
+
+// r := e
+and assignment toks =
+  case pipeline toks do
+  | Some (left, {kind: Assign} :: rest) ->
+      convert (fn right -> ApplyE (ApplyE (NameE ":=", ParenE left), ParenE right)) expr rest
+  | r -> r
+
+and pipeline toks =
+  let rec go acc (toks : List<At>) =
+    case toks do
+    | {kind: Pipeline} :: rest ->
+        (case cons rest do
+        | Some (e, rest) -> go (BinaryE ("|>", acc, e, 0)) rest
+        | None -> None)
+    | _ -> Some (acc, toks)
+  in
+  bind cons go toks
+
+and cons toks = right_to_left Cons "::" disjunction cons toks
+and disjunction toks = right_to_left OrOr "||" conjunction disjunction toks
+and conjunction toks = right_to_left AndAnd "&&" relation conjunction toks
+
+and right_to_left (k : Kind) op p again (toks : List<At>) =
+  case p toks do
+  | Some (a, t :: rest) when t.kind == k -> convert (fn b -> BinaryE (op, a, b, 0)) again rest
+  | r -> r
+
+and relation toks = convert left_to_right (operands sum relop) toks
+and sum toks = convert left_to_right (operands product addop) toks
+
+and product toks =
+  // Each operand comes with its line, for division by zero.
+  let operand toks = convert (fn e -> (line_of toks, e)) signed toks in
+  let combine a (op, (line, b)) = BinaryE (op, a, b, if op == "/" || op == "%" then line else 0) in
+  convert (fn ((_, first), rest) -> reduce_left combine first rest) (operands operand mulop) toks
+
+// -f x is -(f x), and -a * b is (-a) * b
+and signed toks =
+  case toks do
+  | {kind: Addop "-"} :: rest ->
+      convert (fn e -> NegateE (case e do | ApplyE _ -> ParenE e | _ -> e)) signed rest
+  | _ -> application toks
+
+and application toks =
+  convert (fn (f, args) -> reduce_left (fn f -> fn x -> ApplyE (f, x)) f args) (both factor (many factor)) toks
+
+and factor toks =
+  convert (fn (e, fields) -> reduce_left (fn e -> fn n -> FieldE (e, n)) e fields) (both simple (many (after Dot name))) toks
+
+and simple (toks : List<At>) =
+  case toks do
+  | {kind: Integer n} :: rest -> Some (IntE n, rest)
+  | {kind: FloatLit f} :: rest -> Some (FloatE f, rest)
+  | {kind: Boolean b} :: rest -> Some (BoolE b, rest)
+  | {kind: CharLit c} :: rest -> Some (CharE c, rest)
+  | {kind: StringLit s} :: rest -> Some (StringE s, rest)
+  | {kind: UnitLit} :: rest -> Some (UnitE, rest)
+  | {kind: Id n} :: {kind: Bang} :: args ->
+      (case in_brackets args do
+      | Some (trees, rest) -> Some (MacroE (n, trees), rest)
+      | None -> Some (NameE n, list_tail toks))
+  | {kind: Id n} :: rest -> Some (NameE n, rest)
+  | {kind: IntegerType | BooleanType | StringType | CharType | UnitType | FloatType} :: rest ->
+      Some (NameE (kind_text (list_head toks).kind), rest)
+  | {kind: Opposite} :: rest -> convert NegateE simple rest
+  | {kind: Deref} :: rest -> convert (fn e -> ParenE (ApplyE (NameE "!", e))) simple rest
+  | {kind: LParen} :: rest ->
+      (case parenthesized_operator toks do
+      | Some (op, rest) -> Some (NameE op, rest)
+      | None ->
+          let make (es, trailing) = case es do | [e] when not trailing -> ParenE e | _ -> TupleE es in
+          convert make (ended (separated_by Comma expr) RParen) rest)
+  | {kind: LBracket} :: rest ->
+      (case separated_by Comma expr rest do
+      | Some ((es, _), {kind: RBracket} :: rest) -> Some (ListE es, rest)
+      | Some (([a], false), {kind: Range} :: rest) -> convert (fn b -> RangeE (a, b)) (ended expr RBracket) rest
+      | Some (([e], false), {kind: Pipe} :: rest) ->
+          convert (fn gs -> ComprehensionE (e, gs)) (ended (separated generator) RBracket) rest
+      | Some (_, rest) -> failed rest
+      | None -> None)
+  | {kind: LBrace} :: rest ->
+      let update toks = both expr (after With (separated (both name (after Equals expr)))) toks in
+      let fields toks = separated (both name (after Colon expr)) toks in
+      (case rest do
+      | {kind: Id _} :: {kind: Colon} :: _ -> convert RecordE (ended fields RBrace) rest
+      | _ -> either (convert UpdateE (ended update RBrace)) (convert RecordE (ended fields RBrace)) rest)
+  | _ -> failed toks
+
+// p <- e, or a condition c, which is true <- [c]
+and generator toks =
+  either (both pat (after BindArrow expr)) (convert (fn c -> (BoolP true, ListE [c])) expr) toks
+
+// What follows "let": an expression, or (if a definition is allowed) one.
+// "let p = e in body" and "let p = e" start the same, and are read once.
+and let_ defining (toks : List<At>) =
+  let recursive = case toks do | {kind: Rec} :: _ -> true | _ -> false in
+  let start = if recursive then list_tail toks else toks in
+  let group p toks = if recursive then both p (many (after And p)) toks else convert (fn b -> (b, [])) p toks in
+  let define toks =
+    let make (b, bs) = Define (if recursive then LetRecD (b :: bs) else LetD b) in
+    if defining then convert make (group definition_binding) toks else None
+  in
+  // The binding of a definition without constraints
+  let to_definition (p, t, e, result, n) =
+    if n == 0 && t == None then (p, [], result, e, None, n) else (p, [], t, e, result, n)
+  in
+  case group (binding defining) start do
+  | None -> define start
+  | Some ((first, others), rest) ->
+      let bindings = map only_first (first :: others) in
+      let constrained = any (fn (_, c) -> c) (first :: others) in
+      case after In expr rest do
+      | Some (body, rest) ->
+          Some (Do_ (
+            if recursive then LetRecE (bindings, body)
+            else let (p, t, e, result, _) = list_head bindings in LetE (p, t, e, body, result)), rest)
+      | None ->
+          if not defining || constrained then define start
+          else
+            let ds = map to_definition bindings in
+            Some (Define (if recursive then LetRecD ds else LetD (list_head ds)), rest)
+
+// p parameters : T = e
+// The second result is whether a definition would have constraints there, which
+// [Show a] is and [x] is not. defining: whether it may be a definition.
+and binding defining toks =
+  let has_constraints (toks : List<At>) =
+    let found =
+      defining
+        && (case constraints toks do
+           | Some ([], rest) -> index_of rest != index_of toks
+           | _ -> true)
+    in
+    Some (found, toks)
+  in
+  let make ((p, t), (constrained, (params, (result, e)))) = ((p, t, functions params e, result, list_length params), constrained) in
+  convert make (both parameter (both has_constraints (both (many parameter) (both annotation (after Equals expr))))) toks
+
+// The same, with constraints after p. Without parameters, T is the type of p.
+and definition_binding toks =
+  let make ((p, t), (cs, (params, (result, e)))) =
+    let (t, result) =
+      case (params, t, result) do
+      | ([], None, Some r) -> (Some r, None)
+      | _ -> (t, result)
+    in
+    (p, cs, t, functions params e, result, list_length params)
+  in
+  convert make (both parameter (both constraints (both (many parameter) (both annotation (after Equals expr))))) toks
+
+and definition (toks : List<At>) =
+  case toks do
+  | {kind: Type} :: {kind: Rec} :: rest ->
+      (case type_group false rest do
+      | Some (d :: _, rest) -> Some (d, rest)
+      | _ -> None)
+  | {kind: Type} :: rest -> type_definition rest
+  | {kind: Let} :: {kind: Rec} :: rest ->
+      convert (fn (b, bs) -> LetRecD (b :: bs)) (both definition_binding (many (after And definition_binding))) rest
+  | {kind: Let} :: rest -> convert LetD definition_binding rest
+  | {kind: Import} :: rest -> convert ImportD (token (fn k -> case k do | StringLit s -> Some s | _ -> None)) rest
+  | {kind: Use} :: rest -> convert UseD path rest
+  | {kind: Mod} :: rest -> convert ModD (both name (after Where (ended definitions End))) rest
+  | {kind: MacroRules} :: rest -> macro_definition rest
+  | {kind: Trait} :: rest -> trait_definition rest
+  | {kind: Impl} :: rest -> impl_definition rest
+  | _ -> failed toks
+
+// The definitions of a file or a module, with their lines
+and definitions toks =
+  let one (toks : List<At>) =
+    let line = line_of toks in
+    case toks do
+    | {kind: Type} :: {kind: Rec} :: rest -> convert (map (fn d -> (line, d))) (type_group true) rest
+    | _ -> convert (fn d -> [(line, d)]) definition toks
+  in
+  convert concat (many one) toks
+
+and trait_definition toks =
+  // m<_, _> takes two types. -1: not written
+  let slot toks = token (fn k -> case k do | Id "_" -> Some () | _ -> None) toks in
+  let slots toks = either (convert list_length (after less (ended (separated slot) greater))) (ok (0 - 1)) toks in
+  let params toks = either (after less (ended (separated (both type_variable slots)) greater)) (ok []) toks in
+  let signature toks = after Val (convert ValM (both method_name (after Colon ty))) toks in
+  let default recursive (toks : List<At>) =
+    case definition_binding toks do
+    | None -> None
+    | Some ((p, cs, t, e, result, _), rest) ->
+        if cs != [] || t != None || result != None then
+          stop "parser: constraints/type annotations are not allowed on trait default let"
+        else
+          case p do
+          | NameP n | OperatorP n ->
+              Some (LetM (n, if recursive then LetRecE ([(p, None, e, None, 0)], NameE n) else e), rest)
+          | _ -> stop "parser: trait defaults must use a simple name (e.g. let (>>=) x f = …)"
+  in
+  let member toks = either signature (after Let (either (after Rec (default true)) (default false))) toks in
+  let make (n, (ps, (ss, ms))) = TraitD (n, ps, ss, ms) in
+  convert make (both qualified (both params (both supers (after Where (ended (rows member) End))))) toks
+
+and impl_definition toks =
+  let method (toks : List<At>) =
+    case toks do
+    | {kind: Let} :: _ ->
+        stop "parser: impl methods use equations (e.g. show x = ...) and must not start with [let] or [let rec]"
+    | _ ->
+        case both method_name (both (many parameter) annotation) toks do
+        | None -> None
+        | Some ((_, (_, Some _)), _) ->
+            stop "parser: return type annotations are not allowed on impl method equations (types come from the trait)"
+        | Some ((n, (params, None)), rest) -> convert (fn e -> (n, functions params e)) (after Equals expr) rest
+  in
+  let make (n, (t, (ss, ms))) = ImplD (n, t, ss, ms) in
+  convert make (both qualified (both (after For ty) (both supers (after Where (ended (either (rows method) (ok [])) End))))) toks
+
+// ---------------------------------------------------------------------------
+
+let ends_expression k =
+  case k do
+  | Id _ | Integer _ | FloatLit _ | Boolean _ | CharLit _ | StringLit _ | UnitLit | RParen | RBracket | RBrace -> true
+  | _ -> false
+
+// The error: start is where the definitions that could be read end.
+let error_at (tokens : List<At>) start : Parsed =
+  let at = max start !furthest in
+  let token_at i = case drop i tokens do | t :: _ -> Some t | [] -> None in
+  // At the end: the line of the last token
+  let line = case token_at (min at (!count - 1)) do | Some t -> t.line | None -> 1 in
+  case !fatal do
+  | Some message ->
+      SyntaxError (message, case token_at (min !furthest (!count - 1)) do | Some t -> t.line | None -> 1)
+  | None ->
+      let near = case token_at at do | None -> "unexpected end of input" | Some t -> "syntax error near `" ^ kind_source t.kind ^ "`" in
+      let starts_code k =
+        case k do
+        | Id _ | Integer _ | FloatLit _ | StringLit _ | CharLit _ | Boolean _ | LParen -> true
+        | _ -> false
+      in
+      let two_lines (t : At) (before : At) =
+        contains t.kind [If, Case, Fn, Let] && ends_expression before.kind && t.line > before.line
+      in
+      let hint =
+        case (token_at at, if at > 0 then token_at (at - 1) else None) do
+        | (Some t, _) when at == start && starts_code t.kind ->
+            " (top-level code must be a definition such as `let () = …`)"
+        | (Some t, Some before) when two_lines t before ->
+            " (to do one thing and then another, put `;` between them, inside `{ }`)"
+        | _ -> ""
+      in
+      SyntaxError (near ^ hint, line)
+
+let parse (tokens : List<Token>) : Parsed = {
+  let rec number i acc (toks : List<Token>) : List<At> =
+    case toks do
+    | [] -> reverse acc
+    | t :: rest -> number (i + 1) ({kind: t.kind, line: t.line, index: i} :: acc) rest;
+  let toks = number 0 [] tokens;
+  count := list_length toks;
+  furthest := 0;
+  fatal := None;
+  case definitions toks do
+  | Some (defns, []) when !fatal == None -> Program defns
+  | Some (_, rest) -> error_at toks (!count - list_length rest)
+  | None -> error_at toks 0
+}

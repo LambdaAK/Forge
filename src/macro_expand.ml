@@ -78,7 +78,7 @@ let tokens_to_debug_string (tokens : Lex.token_type list) : string =
 let parse_all (p : Lex.token_type list -> ('a * Lex.token_type list) option)
     (tokens : Lex.token_type list) : 'a option =
   try
-    match p tokens with
+    match Parser.ParserUtils.with_memory (fun () -> p tokens) with
     | Some (v, []) -> Some v
     | _ -> None
   with _ -> None
@@ -543,7 +543,7 @@ let select_macro_arm (macro_name : string) (arms : compiled_macro_arm list)
 
 let parse_expr_from_macro_tts (tts : macro_tt list) : expr =
   let tokens = flatten_macro_tts tts in
-  match Parser.ExprParser.expr_parser tokens with
+  match Parser.ParserUtils.with_memory (fun () -> Parser.ExprParser.expr_parser tokens) with
   | Some (e, []) -> e
   | Some (_, rem) ->
       failwith
