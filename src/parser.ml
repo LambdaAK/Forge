@@ -158,6 +158,27 @@ module ParserUtils = struct
   (** Line of the token that has this many tokens from it to the end. *)
   let line_of_remaining : (int -> int) ref = ref (fun _ -> 0)
 
+  (** The last list {!remaining} was asked about, and its length. *)
+  let last_counted : (token_type list * int) ref = ref ([], 0)
+
+  (** [List.length tokens]. The lists asked about are mostly suffixes of one
+      list and close to each other, so this walks from the last one to this
+      one, or from this one to the last one, whichever comes first. *)
+  let remaining (tokens : token_type list) : int =
+    let last, length = !last_counted in
+    let rec go k ahead behind =
+      if ahead == tokens then length - k
+      else if behind == last then length + k
+      else
+        match (ahead, behind) with
+        | _, [] -> k
+        | [], _ :: b -> go (k + 1) [] b
+        | _ :: a, _ :: b -> go (k + 1) a b
+    in
+    let n = go 0 last tokens in
+    last_counted := (tokens, n);
+    n
+
   (** Set while [line_of_remaining] is valid (macro bodies are parsed later,
       from their own token lists). *)
   let parsing_file = ref false
@@ -165,7 +186,7 @@ module ParserUtils = struct
   (** Position of the first of [tokens], when a source file is being parsed. *)
   let position (tokens : token_type list) : pos =
     if !Loc.enabled && !parsing_file then
-      Some (!Loc.file, !line_of_remaining (List.length tokens))
+      Some (!Loc.file, !line_of_remaining (remaining tokens))
     else None
 
   let note_failure (tokens : token_type list) : unit =
@@ -2213,7 +2234,7 @@ end = struct
     in
     (match result with
     | Some (ds, _) when !Loc.enabled ->
-        let line = !line_of_remaining (List.length tokens) in
+        let line = !line_of_remaining (remaining tokens) in
         List.iter (fun d -> Loc.record d line) ds
     | _ -> ());
     result
@@ -2269,7 +2290,8 @@ and parse_one_program (tokens : Lex.token list) : program =
   in
   line_of_remaining := (fun n -> line_of_index (max 0 (total - n)));
   parsing_file := true;
-  Fun.protect ~finally:(fun () -> parsing_file := false) @@ fun () ->
+  last_counted := (tts, total);
+  Fun.protect ~finally:(fun () -> parsing_file := false; last_counted := ([], 0)) @@ fun () ->
   let near i =
     if i >= total then "unexpected end of input"
     else "syntax error near `" ^ Lex.source_of_token_type arr.(i).Lex.token_type ^ "`"

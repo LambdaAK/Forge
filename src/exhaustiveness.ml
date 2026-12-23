@@ -48,7 +48,7 @@ let record_ctor (fields : string list) : string = "{" ^ String.concat "," fields
 
 (** Payload type of constructor [c] in a value of type [t]. *)
 let payload_ty (cx : ctx) (c : string) (t : mono_type) : mono_type =
-  match List.assoc_opt c cx.static_env with
+  match Env_index.find_opt c cx.static_env with
   | Some sch -> (
       let _, m = Mono.scheme_parts sch in
       match m with
@@ -175,7 +175,7 @@ let column_type (cx : ctx) (t : mono_type) (rows : pat list list) : mono_type =
       | Some (("[]" | "::"), _) -> CListType (TypeVar "?")
       | Some ("(,)", args) -> VectorType (List.map (fun _ -> TypeVar "?") args)
       | Some (c, _) -> (
-          match List.assoc_opt c cx.static_env with
+          match Env_index.find_opt c cx.static_env with
           | Some sch -> (
               let _, m = Mono.scheme_parts sch in
               match m with FunctionType (_, r) -> r | r -> r)
@@ -344,6 +344,7 @@ let check_defn (cx : ctx) (d : c_defn) : warning list =
 let generate_defn_checked ~(warn : string -> unit) (static_env : static_env)
     (type_env : T.type_env) (ctor_env : T.constructor_env) (d : c_defn) :
     (static_env * T.type_env * T.constructor_env) T.type_check_result =
+  Env_index.extend static_env;
   T.NodeTbl.reset T.node_types;
   T.NodeTbl.reset T.node_bindings;
   let saved = !T.type_logging in

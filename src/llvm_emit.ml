@@ -333,6 +333,10 @@ let llvm_c_escape s =
     s;
   Buffer.contents b
 
+(** Put [added] at the end of [lines], which has the last line first. *)
+let add_lines (lines : 'a list ref) (added : 'a list) : unit =
+  lines := List.rev_append added !lines
+
 let term_succs (t : term) : string list =
   match t with
   | Ret _ | Unreachable -> []
@@ -350,7 +354,7 @@ let ordered_blocks (entry : string) (blocks : (string * block) list) : block lis
     else (
       Hashtbl.replace visited lbl ();
       let blk = Hashtbl.find tbl lbl in
-      out := !out @ [ blk ];
+      add_lines out [ blk ];
       List.iter visit (term_succs blk.term))
   in
   visit entry;
@@ -358,9 +362,9 @@ let ordered_blocks (entry : string) (blocks : (string * block) list) : block lis
     (fun (l, blk) ->
       if not (Hashtbl.mem visited l) then (
         Hashtbl.replace visited l ();
-        out := !out @ [ blk ]))
+        add_lines out [ blk ]))
     blocks;
-  !out
+  List.rev !out
 
 let runtime_declarations : string =
   "declare void @ls_print(i8*)\n\
@@ -490,7 +494,7 @@ let map_call_args (ctx : emit_ctx) (h : (string, ty) H.t) (lines : string list r
           Printf.sprintf "i8 %%%s" x
       | String, ConstStr s ->
           let tmp = fresh_emit_aux ctx in
-          lines := !lines @ [ emit_global_string ctx tmp s ];
+          add_lines lines [ emit_global_string ctx tmp s ];
           H.replace h tmp String;
           Printf.sprintf "i8* %%%s" tmp
       | _ ->
@@ -517,18 +521,14 @@ let emit_tuple_ssa_copy (ctx : emit_ctx) (h : (string, ty) H.t)
     (fun i ty ->
       let ev = dst ^ "_ev" ^ string_of_int i in
       let elt_ll = llvm_struct_elem_ty ctx ty in
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf "  %%%s = extractvalue %s %s, %d" ev struct_ll src_v i;
           ];
       let nm = if i = last then dst else dst ^ "_agg" ^ string_of_int i in
       let agg_in =
         if i = 0 then "undef" else Printf.sprintf "%%%s" !acc
       in
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf
               "  %%%s = insertvalue %s %s, %s %%%s, %d" nm struct_ll agg_in
               elt_ll ev i;
@@ -541,7 +541,7 @@ let emit_copy_dst (ctx : emit_ctx) (h : (string, ty) H.t)
     (lines : string list ref) (dst : string) (o : operand) : unit =
   match o with
   | ConstStr s ->
-      lines := !lines @ [ emit_global_string ctx dst s ];
+      add_lines lines [ emit_global_string ctx dst s ];
       H.replace h dst String
   | ConstI64 _ | ConstI1 _ ->
       let t, v = emit_operand ctx h o in
@@ -549,24 +549,22 @@ let emit_copy_dst (ctx : emit_ctx) (h : (string, ty) H.t)
         if t = "i64" then Printf.sprintf "  %%%s = add i64 %s, 0" dst v
         else Printf.sprintf "  %%%s = xor i1 %s, false" dst v
       in
-      lines := !lines @ [ ins ];
+      add_lines lines [ ins ];
       H.replace h dst (operand_min_ty h o)
   | ConstF64 _ ->
       let _, v = emit_operand ctx h o in
       let ins = Printf.sprintf "  %%%s = fadd double %s, 0.0" dst v in
-      lines := !lines @ [ ins ];
+      add_lines lines [ ins ];
       H.replace h dst F64
   | ConstUnit ->
-      lines := !lines @ [ Printf.sprintf "  %%%s = add i8 0, 0" dst ];
+      add_lines lines [ Printf.sprintf "  %%%s = add i8 0, 0" dst ];
       H.replace h dst Unit
   | RawNull ->
-      lines := !lines @ [ Printf.sprintf "  %%%s = bitcast i8* null to i8*" dst ];
+      add_lines lines [ Printf.sprintf "  %%%s = bitcast i8* null to i8*" dst ];
       H.replace h dst RawPtr
   | FnAddr (name, ps, rt) ->
       let fpty = llvm_fun_ptr_ty_ctx ctx ps rt in
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf "  %%%s = bitcast %s @%s to %s" dst fpty (gsym name) fpty;
           ];
       H.replace h dst (Fun (ps, rt))
@@ -590,7 +588,7 @@ let emit_copy_dst (ctx : emit_ctx) (h : (string, ty) H.t)
               Printf.sprintf "  %%%s = bitcast i8* %s to i8*" dst v
             else failwith "llvm_emit: copy"
           in
-          lines := !lines @ [ ins ];
+          add_lines lines [ ins ];
           H.replace h dst ty)
 
 let phi_incoming_val ctx (h : (string, ty) H.t) (exp_ty : ty) (op : operand) :
@@ -646,7 +644,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                Printf.sprintf "[ %s, %%%s ]" v lbl)
              incomings)
       in
-      lines := !lines @ [ Printf.sprintf "  %%%s = phi %s %s" dst ll_t parts ];
+      add_lines lines [ Printf.sprintf "  %%%s = phi %s %s" dst ll_t parts ];
       H.replace h dst t
   | VoidCall (name, args) -> (
       match name with
@@ -657,35 +655,30 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                 match arg with
                 | ConstStr s ->
                     let tmp = fresh_emit_aux ctx in
-                    lines := !lines @ [ emit_global_string ctx tmp s ];
+                    add_lines lines [ emit_global_string ctx tmp s ];
                     H.replace h tmp String;
                     ("i8*", "%" ^ tmp)
                 | _ -> emit_operand ctx h arg
               in
               if at <> "i8*" then failwith "llvm_emit: print expects i8*";
               let c = callee_ll name in
-              lines :=
-                !lines @ [ Printf.sprintf "  call void @%s(%s %s)" c at av ]
+              add_lines lines [ Printf.sprintf "  call void @%s(%s %s)" c at av ]
           | _ -> failwith "llvm_emit: print expects one argument")
       | "abort" -> (
           match args with
           | [ ConstStr msg ] ->
               let tmp = fresh_emit_aux ctx in
-              lines :=
-                !lines
-                @ [ emit_global_string ctx tmp msg;
+              add_lines lines [ emit_global_string ctx tmp msg;
                     Printf.sprintf "  call void @%s(i8* %%%s)" (callee_ll "abort") tmp ]
           | _ -> failwith "llvm_emit: abort takes a message")
       | "ls_compare_functions" ->
-          lines := !lines @ [ "  call void @ls_compare_functions()" ]
+          add_lines lines [ "  call void @ls_compare_functions()" ]
       | _ ->
           let fd = H.find fn_sigs name in
           if fd.ret <> Unit then
             failwith "llvm_emit: value-returning call must use Assign, not void";
           let parts = map_call_args ctx h lines fd args in
-          lines :=
-            !lines
-            @ [ Printf.sprintf "  call void @%s(%s)" (gsym name) (String.concat ", " parts) ]
+          add_lines lines [ Printf.sprintf "  call void @%s(%s)" (gsym name) (String.concat ", " parts) ]
       )
   | GlobalStore (g, t, op) -> (
       let ll = ensure_global ctx g t in
@@ -695,16 +688,16 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           match op with
           | ConstStr str ->
               let tmp = fresh_emit_aux ctx in
-              lines := !lines @ [ emit_global_string ctx tmp str ];
+              add_lines lines [ emit_global_string ctx tmp str ];
               H.replace h tmp String;
-              lines := !lines @ [ Printf.sprintf "  store i8* %%%s, i8** @%s" tmp (gsym g) ]
+              add_lines lines [ Printf.sprintf "  store i8* %%%s, i8** @%s" tmp (gsym g) ]
           | _ ->
               let _, v = emit_operand ctx h op in
-              lines := !lines @ [ Printf.sprintf "  store i8* %s, i8** @%s" v (gsym g) ])
+              add_lines lines [ Printf.sprintf "  store i8* %s, i8** @%s" v (gsym g) ])
       | _ ->
           let got, v = emit_operand ctx h op in
           if got <> ll then failwith ("llvm_emit: global store type mismatch for " ^ g);
-          lines := !lines @ [ Printf.sprintf "  store %s %s, %s* @%s" ll v ll (gsym g) ])
+          add_lines lines [ Printf.sprintf "  store %s %s, %s* @%s" ll v ll (gsym g) ])
   | VoidIndirectCall (callee_op, ptys, args) ->
       let callee_ty = llvm_fun_ptr_ty_ctx ctx ptys Unit in
       let ct, cv = emit_operand ctx h callee_op in
@@ -721,7 +714,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                 Printf.sprintf "i8 %%%s" x
             | String, ConstStr s ->
                 let tmp = fresh_emit_aux ctx in
-                lines := !lines @ [ emit_global_string ctx tmp s ];
+                add_lines lines [ emit_global_string ctx tmp s ];
                 H.replace h tmp String;
                 Printf.sprintf "i8* %%%s" tmp
             | _ ->
@@ -734,9 +727,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                 Printf.sprintf "%s %s" exp_ll v)
           ptys args
       in
-      lines :=
-        !lines
-        @ [ Printf.sprintf "  call void %s(%s)" cv (String.concat ", " parts) ]
+      add_lines lines [ Printf.sprintf "  call void %s(%s)" cv (String.concat ", " parts) ]
   | Assign (dst, rhs) -> (
       match rhs with
       | Copy o -> emit_copy_dst ctx h lines dst o
@@ -745,7 +736,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let t2, v2 = emit_operand ctx h o2 in
           if t1 <> "i64" || t2 <> "i64" then
             failwith "llvm_emit: binop expects i64";
-          lines := !lines @ [ Printf.sprintf "  %%%s = %s i64 %s, %s" dst (ibin_ll b) v1 v2 ];
+          add_lines lines [ Printf.sprintf "  %%%s = %s i64 %s, %s" dst (ibin_ll b) v1 v2 ];
           H.replace h dst I64
       | ICmp (c, o1, o2) ->
           let t1, v1 = emit_operand ctx h o1 in
@@ -753,9 +744,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           if t1 = "i8*" && t2 = "i8*" then (
             if c <> Eq && c <> Ne then
               failwith "llvm_emit: icmp on pointers supports eq/ne only";
-            lines :=
-              !lines
-              @ [
+            add_lines lines [
                   Printf.sprintf "  %%%s = icmp %s i8* %s, %s" dst (icmp_ll c) v1
                     v2;
                 ];
@@ -765,9 +754,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
               if t1 = t2 && (t1 = "i64" || t1 = "i32" || t1 = "i1" || t1 = "i8") then t1
               else failwith "llvm_emit: icmp expects matching i64, i1, i8, or i8* operands"
             in
-            lines :=
-              !lines
-              @ [
+            add_lines lines [
                   Printf.sprintf "  %%%s = icmp %s %s %s, %s" dst (icmp_ll c) ty_s
                     v1 v2;
                 ];
@@ -777,8 +764,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let t2, v2 = emit_operand ctx h o2 in
           if t1 <> "i1" || t2 <> "i1" then failwith "llvm_emit: and/or expect i1";
           let op = match rhs_logic with IAnd _ -> "and" | _ -> "or" in
-          lines :=
-            !lines @ [ Printf.sprintf "  %%%s = %s i1 %s, %s" dst op v1 v2 ];
+          add_lines lines [ Printf.sprintf "  %%%s = %s i1 %s, %s" dst op v1 v2 ];
           H.replace h dst I1
       | Call (name, args) -> (
           match name with
@@ -788,9 +774,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let ta, va = emit_operand ctx h a in
                   if ta <> "i64" then failwith "llvm_emit: int_to_str expects i64";
                   let c = callee_ll "int_to_str" in
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf "  %%%s = call i8* @%s(i64 %s)" dst c va;
                       ];
                   H.replace h dst String
@@ -802,7 +786,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                     match op with
                     | ConstStr s ->
                         let tmp = fresh_emit_aux ctx in
-                        lines := !lines @ [ emit_global_string ctx tmp s ];
+                        add_lines lines [ emit_global_string ctx tmp s ];
                         H.replace h tmp String;
                         Printf.sprintf "i8* %%%s" tmp
                     | _ ->
@@ -814,9 +798,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let aa = i8star_arg a in
                   let ab = i8star_arg b in
                   let c = callee_ll "str_concat" in
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf "  %%%s = call i8* @%s(%s, %s)" dst c aa ab;
                       ];
                   H.replace h dst String
@@ -828,7 +810,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                     match op with
                     | ConstStr s ->
                         let tmp = fresh_emit_aux ctx in
-                        lines := !lines @ [ emit_global_string ctx tmp s ];
+                        add_lines lines [ emit_global_string ctx tmp s ];
                         H.replace h tmp String;
                         Printf.sprintf "i8* %%%s" tmp
                     | _ ->
@@ -841,9 +823,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let ab = i8star_arg b in
                   let c = callee_ll "strcmp" in
                   let raw = dst ^ "_c32" in
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf "  %%%s = call i32 @%s(%s, %s)" raw c aa ab;
                         Printf.sprintf "  %%%s = sext i32 %%%s to i64" dst raw;
                       ];
@@ -856,9 +836,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let tb, vb = emit_operand ctx h b in
                   if ta <> "double" || tb <> "double" then
                     failwith "llvm_emit: ls_cmp_float expects two doubles";
-                  lines :=
-                    !lines
-                    @ [ Printf.sprintf "  %%%s = call i64 @ls_cmp_float(double %s, double %s)" dst va vb ];
+                  add_lines lines [ Printf.sprintf "  %%%s = call i64 @ls_cmp_float(double %s, double %s)" dst va vb ];
                   H.replace h dst I64
               | _ -> failwith "llvm_emit: ls_cmp_float arity")
           | "float_eq" -> (
@@ -869,9 +847,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   if ta <> "double" || tb <> "double" then
                     failwith "llvm_emit: float_eq expects two doubles";
                   let raw = dst ^ "_c32" in
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf
                           "  %%%s = call i32 @ls_float_eq(double %s, double %s)" raw
                           va vb;
@@ -886,9 +862,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let tb, vb = emit_operand ctx h b in
                   if ta <> "i64" || tb <> "i64" then
                     failwith "llvm_emit: ordering_int32 expects i64";
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf
                           "  %%%s = call i8* @ls_ordering_int32(i64 %s, i64 %s)" dst va
                           vb;
@@ -902,9 +876,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let tb, vb = emit_operand ctx h b in
                   if ta <> "i64" || tb <> "i64" then
                     failwith "llvm_emit: ordering_char expects i64";
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf
                           "  %%%s = call i8* @ls_ordering_char(i64 %s, i64 %s)" dst va vb;
                       ];
@@ -917,7 +889,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                     match op with
                     | ConstStr s ->
                         let tmp = fresh_emit_aux ctx in
-                        lines := !lines @ [ emit_global_string ctx tmp s ];
+                        add_lines lines [ emit_global_string ctx tmp s ];
                         H.replace h tmp String;
                         Printf.sprintf "i8* %%%s" tmp
                     | _ ->
@@ -928,9 +900,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   in
                   let aa = i8star_arg a in
                   let ab = i8star_arg b in
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf "  %%%s = call i8* @ls_ordering_str(%s, %s)" dst aa
                           ab;
                       ];
@@ -943,16 +913,12 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                     let t, v = emit_operand ctx h op in
                     if t <> "i1" then failwith "llvm_emit: ordering_bool expects i1";
                     let tmp = fresh_emit_aux ctx in
-                    lines :=
-                      !lines
-                      @ [ Printf.sprintf "  %%%s = zext i1 %s to i8" tmp v ];
+                    add_lines lines [ Printf.sprintf "  %%%s = zext i1 %s to i8" tmp v ];
                     Printf.sprintf "i8 %%%s" tmp
                   in
                   let aa = zext_i1 a in
                   let ab = zext_i1 b in
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf "  %%%s = call i8* @ls_ordering_bool(%s, %s)" dst aa
                           ab;
                       ];
@@ -965,9 +931,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let tb, vb = emit_operand ctx h b in
                   if ta <> "double" || tb <> "double" then
                     failwith "llvm_emit: ordering_float expects double";
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf
                           "  %%%s = call i8* @ls_ordering_float(double %s, double %s)" dst
                           va vb;
@@ -981,9 +945,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let pt, pv = emit_operand ctx h pl in
                   if tt <> "i64" || pt <> "i8*" then
                     failwith "llvm_emit: ls_variant_mk(i64, i8*)";
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf "  %%%s = call i8* @ls_variant_mk(i64 %s, i8* %s)"
                           dst tv pv;
                       ];
@@ -994,9 +956,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
               | [ v ] ->
                   let vt, vv = emit_operand ctx h v in
                   if vt <> "i8*" then failwith "llvm_emit: ls_variant_tag expects i8*";
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf "  %%%s = call i64 @ls_variant_tag(i8* %s)" dst
                           vv;
                       ];
@@ -1008,9 +968,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   let vt, vv = emit_operand ctx h v in
                   if vt <> "i8*" then
                     failwith "llvm_emit: ls_variant_payload expects i8*";
-                  lines :=
-                    !lines
-                    @ [
+                  add_lines lines [
                         Printf.sprintf
                           "  %%%s = call i8* @ls_variant_payload(i8* %s)" dst vv;
                       ];
@@ -1026,7 +984,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                     match (pty, op) with
                     | String, ConstStr str ->
                         let tmp = fresh_emit_aux ctx in
-                        lines := !lines @ [ emit_global_string ctx tmp str ];
+                        add_lines lines [ emit_global_string ctx tmp str ];
                         H.replace h tmp String;
                         Printf.sprintf "i8* %%%s" tmp
                     | _ ->
@@ -1037,9 +995,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                         Printf.sprintf "%s %s" exp v)
                   ptys args
               in
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = call %s @%s(%s)" dst (llvm_ll_ty_ctx ctx rty) name
                       (String.concat ", " parts);
                   ];
@@ -1050,9 +1006,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                 failwith "llvm_emit: void call should use VoidCall";
               let parts = map_call_args ctx h lines fd args in
               let ret_ll = llvm_ll_ty_ctx ctx fd.ret in
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = call %s @%s(%s)" dst ret_ll (gsym name)
                       (String.concat ", " parts);
                   ];
@@ -1076,7 +1030,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                         Printf.sprintf "i8 %%%s" x
                     | String, ConstStr s ->
                         let tmp = fresh_emit_aux ctx in
-                        lines := !lines @ [ emit_global_string ctx tmp s ];
+                        add_lines lines [ emit_global_string ctx tmp s ];
                         H.replace h tmp String;
                         Printf.sprintf "i8* %%%s" tmp
                     | _ ->
@@ -1090,9 +1044,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                   ptys args
               in
               let ret_ll = llvm_ll_ty_ctx ctx ret_ty in
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = call %s %s(%s)" dst ret_ll cv
                       (String.concat ", " parts);
                   ];
@@ -1111,7 +1063,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
                 match (ety, op) with
                 | String, ConstStr s ->
                     let tmp = fresh_emit_aux ctx in
-                    lines := !lines @ [ emit_global_string ctx tmp s ];
+                    add_lines lines [ emit_global_string ctx tmp s ];
                     H.replace h tmp String;
                     "%" ^ tmp
                 | _ ->
@@ -1124,9 +1076,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
               let agg_in =
                 if i = 0 then "undef" else Printf.sprintf "%%%s" !acc
               in
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf
                       "  %%%s = insertvalue %s %s, %s %s, %d" nm struct_ll
                       agg_in exp_ll ov i;
@@ -1141,31 +1091,23 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let struct_ll = llvm_ll_ty_ctx ctx tty in
           let tt, tv = emit_operand ctx h tup in
           if tt <> struct_ll then failwith "llvm_emit: tuple proj aggregate";
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = extractvalue %s %s, %d" dst struct_ll tv
                   index;
               ];
           H.replace h dst (List.nth elem_tys index)
       | ListNil elem_ty ->
-          lines :=
-            !lines
-            @ [ Printf.sprintf "  %%%s = bitcast i8* null to i8*" dst ];
+          add_lines lines [ Printf.sprintf "  %%%s = bitcast i8* null to i8*" dst ];
           H.replace h dst (List elem_ty)
       | ListCons { elem_ty; head; tail } ->
           let struct_n = register_list_cell_layout ctx elem_ty in
           let bytes = list_cell_byte_size elem_ty in
           let raw = dst ^ "_raw" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = call i8* @ls_malloc(i64 %d)" raw bytes;
               ];
           let cp = dst ^ "_cp" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to %%%s*" cp raw
                   struct_n;
               ];
@@ -1173,34 +1115,24 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let ht, hv = emit_operand ctx h head in
           if ht <> head_ll then failwith ("llvm_emit: list cons head type mismatch (" ^ ht ^ " vs " ^ head_ll ^ " in " ^ dst ^ ")");
           let gh = dst ^ "_gh" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf
                   "  %%%s = getelementptr inbounds %%%s, %%%s* %%%s, i32 0, i32 0"
                   gh struct_n struct_n cp;
               ];
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  store %s %s, %s* %%%s" head_ll hv head_ll gh;
               ];
           let tt, tv = emit_operand ctx h tail in
           if tt <> "i8*" then failwith "llvm_emit: list cons tail must be i8*";
           let gt = dst ^ "_gt" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf
                   "  %%%s = getelementptr inbounds %%%s, %%%s* %%%s, i32 0, i32 1"
                   gt struct_n struct_n cp;
               ];
-          lines :=
-            !lines
-            @ [ Printf.sprintf "  store i8* %s, i8** %%%s" tv gt ];
-          lines :=
-            !lines
-            @ [
+          add_lines lines [ Printf.sprintf "  store i8* %s, i8** %%%s" tv gt ];
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast %%%s* %%%s to i8*" dst struct_n
                   cp;
               ];
@@ -1212,43 +1144,33 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let g_sent = ensure_list_sentinel ctx struct_n in
           let nn = dst ^ "_nn" in
           let lroot = dst ^ "_lroot" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = icmp ne i8* %s, null" nn lv;
                 Printf.sprintf
                   "  %%%s = select i1 %%%s, i8* %s, i8* bitcast (%%%s* @%s to \
                    i8*)" lroot nn lv struct_n g_sent;
               ];
           let cp = dst ^ "_lcp" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to %%%s*" cp lroot
                   struct_n;
               ];
           let gh = dst ^ "_gh" in
           let head_ll = llvm_struct_elem_ty ctx elem_ty in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf
                   "  %%%s = getelementptr inbounds %%%s, %%%s* %%%s, i32 0, i32 0"
                   gh struct_n struct_n cp;
               ];
           if head_ll = "i1" then (
             let w = dst ^ "_lb" in
-            lines :=
-              !lines
-              @ [
+            add_lines lines [
                   Printf.sprintf "  %%%s = load i1, i1* %%%s" w gh;
                   Printf.sprintf "  %%%s = xor i1 %%%s, false" dst w;
                 ];
             H.replace h dst I1)
           else (
-            lines :=
-              !lines
-              @ [
+            add_lines lines [
                   Printf.sprintf "  %%%s = load %s, %s* %%%s" dst head_ll head_ll gh;
                 ];
             H.replace h dst elem_ty)
@@ -1259,37 +1181,27 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let g_sent = ensure_list_sentinel ctx struct_n in
           let nn = dst ^ "_tnn" in
           let lroot = dst ^ "_troot" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = icmp ne i8* %s, null" nn lv;
                 Printf.sprintf
                   "  %%%s = select i1 %%%s, i8* %s, i8* bitcast (%%%s* @%s to \
                    i8*)" lroot nn lv struct_n g_sent;
               ];
           let cp = dst ^ "_tcp" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to %%%s*" cp lroot
                   struct_n;
               ];
           let gt = dst ^ "_tg" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf
                   "  %%%s = getelementptr inbounds %%%s, %%%s* %%%s, i32 0, i32 1"
                   gt struct_n struct_n cp;
               ];
-          lines :=
-            !lines
-            @ [ Printf.sprintf "  %%%s = load i8*, i8** %%%s" dst gt ];
+          add_lines lines [ Printf.sprintf "  %%%s = load i8*, i8** %%%s" dst gt ];
           H.replace h dst (List elem_ty)
       | RawMalloc n ->
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = call i8* @ls_malloc(i64 %d)" dst n;
               ];
           H.replace h dst RawPtr
@@ -1300,9 +1212,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       let _, env_v = emit_operand ctx h env in
       let eb = dst ^ "_ebuf" in
       let eg = dst ^ "_eg" in
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf
               "  %%%s = bitcast i8* %s to %%%s*" eb env_v struct_n;
             Printf.sprintf
@@ -1311,17 +1221,13 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           ];
       if res_min = I1 then (
         let wl = dst ^ "_wi" in
-        lines :=
-          !lines
-          @ [
+        add_lines lines [
               Printf.sprintf "  %%%s = load %s, %s* %%%s" wl fld_ll fld_ll eg;
               Printf.sprintf "  %%%s = icmp ne i32 %%%s, 0" dst wl;
             ];
         H.replace h dst I1)
       else (
-        lines :=
-          !lines
-          @ [ Printf.sprintf "  %%%s = load %s, %s* %%%s" dst fld_ll fld_ll eg ];
+        add_lines lines [ Printf.sprintf "  %%%s = load %s, %s* %%%s" dst fld_ll fld_ll eg ];
         H.replace h dst res_min)
   | EnvStore { env; layout; index; value } ->
       let struct_n = register_env_layout ctx layout in
@@ -1330,9 +1236,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       let _, env_v = emit_operand ctx h env in
       let eb = dst ^ "_esb" in
       let eg = dst ^ "_esg" in
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf "  %%%s = bitcast i8* %s to %%%s*" eb env_v struct_n;
             Printf.sprintf
               "  %%%s = getelementptr inbounds %%%s, %%%s* %%%s, i32 0, i32 %d"
@@ -1342,9 +1246,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
         let vt, vv = emit_operand ctx h value in
         if vt <> "i1" then failwith "llvm_emit: env i1 store";
         let w = dst ^ "_wz" in
-        lines :=
-          !lines
-          @ [
+        add_lines lines [
               Printf.sprintf "  %%%s = zext i1 %s to i32" w vv;
               Printf.sprintf "  store i32 %%%s, i32* %%%s" w eg;
             ])
@@ -1352,14 +1254,10 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
         let got_ll, vv = emit_operand ctx h value in
         if got_ll <> fld_ll then
           failwith "llvm_emit: env store type mismatch";
-        lines :=
-          !lines
-          @ [ Printf.sprintf "  store %s %s, %s* %%%s" fld_ll vv fld_ll eg ]
+        add_lines lines [ Printf.sprintf "  store %s %s, %s* %%%s" fld_ll vv fld_ll eg ]
   | HeapBox (elem_ty, op) ->
       let bytes = layout_byte_size [ elem_ty ] in
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf "  %%%s = call i8* @ls_malloc(i64 %d)" dst bytes;
           ];
       let bp = dst ^ "_bptr" in
@@ -1367,9 +1265,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       | I64 ->
           let got_ll, vv = emit_operand ctx h op in
           if got_ll <> "i64" then failwith "llvm_emit: HeapBox i64";
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to i64*" bp dst;
                 Printf.sprintf "  store i64 %s, i64* %%%s" vv bp;
               ]
@@ -1377,9 +1273,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let got_ll, vv = emit_operand ctx h op in
           if got_ll <> "i1" then failwith "llvm_emit: HeapBox i1";
           let wz = dst ^ "_z1" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = zext i1 %s to i32" wz vv;
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to i32*" bp dst;
                 Printf.sprintf "  store i32 %%%s, i32* %%%s" wz bp;
@@ -1387,25 +1281,19 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       | F64 ->
           let got_ll, vv = emit_operand ctx h op in
           if got_ll <> "double" then failwith "llvm_emit: HeapBox f64";
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to double*" bp dst;
                 Printf.sprintf "  store double %s, double* %%%s" vv bp;
               ]
       | Unit ->
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to i8*" bp dst;
                 Printf.sprintf "  store i8 0, i8* %%%s" bp;
               ]
       | String | RawPtr | List _ | Clos _ ->
           let got_ll, vv = emit_operand ctx h op in
           if got_ll <> "i8*" then failwith "llvm_emit: HeapBox pointer";
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to i8**" bp dst;
                 Printf.sprintf "  store i8* %s, i8** %%%s" vv bp;
               ]
@@ -1413,9 +1301,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let fpty = llvm_fun_ptr_ty_ctx ctx ps r in
           let got_ll, vv = emit_operand ctx h op in
           if got_ll <> fpty then failwith "llvm_emit: HeapBox fun";
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to %s*" bp dst fpty;
                 Printf.sprintf "  store %s %s, %s* %%%s" fpty vv fpty bp;
               ]
@@ -1423,9 +1309,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let struct_ll = llvm_ll_ty_ctx ctx tup in
           let got_ll, vv = emit_operand ctx h op in
           if got_ll <> struct_ll then failwith "llvm_emit: HeapBox tuple";
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast i8* %%%s to %s*" bp dst struct_ll;
                 Printf.sprintf "  store %s %s, %s* %%%s" struct_ll vv struct_ll bp;
               ]
@@ -1436,15 +1320,13 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       if pt <> "i8*" then failwith "llvm_emit: HeapUnbox expects i8*";
       (match elem_ty with
       | Unit ->
-          lines := !lines @ [ Printf.sprintf "  %%%s = add i8 0, 0" dst ];
+          add_lines lines [ Printf.sprintf "  %%%s = add i8 0, 0" dst ];
           H.replace h dst Unit
       | _ ->
           let _, dummy_i8 = heap_unbox_dummy_global ctx elem_ty in
           let nn = dst ^ "_unn" in
           let psafe = dst ^ "_pubox" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = icmp ne i8* %s, null" nn pv;
                 Printf.sprintf "  %%%s = select i1 %%%s, i8* %s, i8* %s" psafe nn
                   pv dummy_i8;
@@ -1452,53 +1334,41 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let bp = dst ^ "_uptr" in
           (match elem_ty with
           | I64 ->
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = bitcast i8* %%%s to i64*" bp psafe;
                     Printf.sprintf "  %%%s = load i64, i64* %%%s" dst bp;
                   ];
               H.replace h dst I64
           | I1 ->
               let wl = dst ^ "_wi" in
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = bitcast i8* %%%s to i32*" bp psafe;
                     Printf.sprintf "  %%%s = load i32, i32* %%%s" wl bp;
                     Printf.sprintf "  %%%s = icmp ne i32 %%%s, 0" dst wl;
                   ];
               H.replace h dst I1
           | F64 ->
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = bitcast i8* %%%s to double*" bp psafe;
                     Printf.sprintf "  %%%s = load double, double* %%%s" dst bp;
                   ];
               H.replace h dst F64
           | String | RawPtr | List _ | Clos _ ->
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = bitcast i8* %%%s to i8**" bp psafe;
                     Printf.sprintf "  %%%s = load i8*, i8** %%%s" dst bp;
                   ];
               H.replace h dst elem_ty
           | Fun (ps, r) ->
               let fpty = llvm_fun_ptr_ty_ctx ctx ps r in
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = bitcast i8* %%%s to %s*" bp psafe fpty;
                     Printf.sprintf "  %%%s = load %s, %s* %%%s" dst fpty fpty bp;
                   ];
               H.replace h dst elem_ty
           | Tuple _ as tup ->
               let struct_ll = llvm_ll_ty_ctx ctx tup in
-              lines :=
-                !lines
-                @ [
+              add_lines lines [
                     Printf.sprintf "  %%%s = bitcast i8* %%%s to %s*" bp psafe
                       struct_ll;
                     Printf.sprintf "  %%%s = load %s, %s* %%%s" dst struct_ll
@@ -1512,9 +1382,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       let pt, pv = emit_operand ctx h payload_op in
       if tt <> "i64" || pt <> "i8*" then
         failwith "llvm_emit: VariantMk";
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf "  %%%s = call i8* @ls_variant_mk(i64 %s, i8* %s)" dst
               tv pv;
           ];
@@ -1522,24 +1390,20 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
   | VariantTag vop ->
       let vt, vv = emit_operand ctx h vop in
       if vt <> "i8*" then failwith "llvm_emit: VariantTag";
-      lines :=
-        !lines
-        @ [ Printf.sprintf "  %%%s = call i64 @ls_variant_tag(i8* %s)" dst vv ];
+      add_lines lines [ Printf.sprintf "  %%%s = call i64 @ls_variant_tag(i8* %s)" dst vv ];
       H.replace h dst I64
   | VariantPayload vop ->
       let vt, vv = emit_operand ctx h vop in
       if vt <> "i8*" then failwith "llvm_emit: VariantPayload";
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf "  %%%s = call i8* @ls_variant_payload(i8* %s)" dst vv;
           ];
       H.replace h dst RawPtr
   | GlobalLoad (g, t) ->
       let ll = ensure_global ctx g t in
       (match t with
-      | Unit -> lines := !lines @ [ Printf.sprintf "  %%%s = add i8 0, 0" dst ]
-      | _ -> lines := !lines @ [ Printf.sprintf "  %%%s = load %s, %s* @%s" dst ll ll (gsym g) ]);
+      | Unit -> add_lines lines [ Printf.sprintf "  %%%s = add i8 0, 0" dst ]
+      | _ -> add_lines lines [ Printf.sprintf "  %%%s = load %s, %s* @%s" dst ll ll (gsym g) ]);
       H.replace h dst t
   | MkClos { code; env_ptr; clo_ty } -> (
       match clo_ty with
@@ -1548,9 +1412,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
           let fpty = step_fn_ptr_ty ctx fd in
           let _, env_v = emit_operand ctx h env_ptr in
           let ctmp = dst ^ "_codep" in
-          lines :=
-            !lines
-            @ [
+          add_lines lines [
                 Printf.sprintf "  %%%s = bitcast %s @%s to i8*" ctmp fpty (gsym code);
                 Printf.sprintf "  %%%s = call i8* @ls_mkclos(i8* %%%s, i8* %s)" dst
                   ctmp env_v;
@@ -1563,7 +1425,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
         match arg with
         | ConstStr s ->
             let tmp = fresh_emit_aux ctx in
-            lines := !lines @ [ emit_global_string ctx tmp s ];
+            add_lines lines [ emit_global_string ctx tmp s ];
             H.replace h tmp String;
             ("i8*", "%" ^ tmp)
         | _ -> emit_operand ctx h arg
@@ -1576,9 +1438,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
       let v_env = dst ^ "_ven" in
       let fnp = dst ^ "_fn" in
       let fpty = Printf.sprintf "%s (i8*, %s)*" ret_ll aty in
-      lines :=
-        !lines
-        @ [
+      add_lines lines ([
             Printf.sprintf "  %%%s = bitcast i8* %s to %s" p clos_v ls_clos_ptr;
             Printf.sprintf
               "  %%%s = getelementptr inbounds %s, %s %%%s, i32 0, i32 0" g_code
@@ -1599,7 +1459,7 @@ let emit_instr ctx (fn_sigs : (string, func_def) H.t)
              [
                Printf.sprintf "  %%%s = call %s %%%s(i8* %%%s, %s %s)" dst ret_ll fnp
                  v_env aty av;
-             ]);
+             ]));
       H.replace h dst result_ty)
 
 let emit_term (ctx : emit_ctx) (h : (string, ty) H.t)
@@ -1607,60 +1467,58 @@ let emit_term (ctx : emit_ctx) (h : (string, ty) H.t)
     =
   let emit_ret op_opt =
     match (is_c_main, ret, op_opt) with
-    | true, Unit, None -> lines := !lines @ [ "  ret i32 0" ]
+    | true, Unit, None -> add_lines lines [ "  ret i32 0" ]
     | true, _, Some o ->
         let ty, v = emit_operand ctx h o in
-        if ty = "i32" then lines := !lines @ [ Printf.sprintf "  ret i32 %s" v ]
+        if ty = "i32" then add_lines lines [ Printf.sprintf "  ret i32 %s" v ]
         else
           failwith "llvm_emit: main must return i32 for C ABI (extend zext)"
-    | false, Unit, None -> lines := !lines @ [ "  ret void" ]
+    | false, Unit, None -> add_lines lines [ "  ret void" ]
     | false, I64, Some o ->
         let _ty, v = emit_operand ctx h o in
-        lines := !lines @ [ Printf.sprintf "  ret i64 %s" v ]
+        add_lines lines [ Printf.sprintf "  ret i64 %s" v ]
     | false, I1, Some o ->
         let _ty, v = emit_operand ctx h o in
-        lines := !lines @ [ Printf.sprintf "  ret i1 %s" v ]
+        add_lines lines [ Printf.sprintf "  ret i1 %s" v ]
     | false, String, Some o -> (
         match o with
         | ConstStr s ->
             let tmp = fresh_emit_aux ctx in
-            lines := !lines @ [ emit_global_string ctx tmp s ];
+            add_lines lines [ emit_global_string ctx tmp s ];
             H.replace h tmp String;
-            lines := !lines @ [ Printf.sprintf "  ret i8* %%%s" tmp ]
+            add_lines lines [ Printf.sprintf "  ret i8* %%%s" tmp ]
         | _ ->
             let _ty, v = emit_operand ctx h o in
-            lines := !lines @ [ Printf.sprintf "  ret i8* %s" v ])
+            add_lines lines [ Printf.sprintf "  ret i8* %s" v ])
     | false, Fun _, Some o ->
         let ty, v = emit_operand ctx h o in
-        lines := !lines @ [ Printf.sprintf "  ret %s %s" ty v ]
+        add_lines lines [ Printf.sprintf "  ret %s %s" ty v ]
     | false, Tuple _, Some o ->
         let ty, v = emit_operand ctx h o in
-        lines := !lines @ [ Printf.sprintf "  ret %s %s" ty v ]
+        add_lines lines [ Printf.sprintf "  ret %s %s" ty v ]
     | false, List _, Some o ->
         let _ty, v = emit_operand ctx h o in
-        lines := !lines @ [ Printf.sprintf "  ret i8* %s" v ]
+        add_lines lines [ Printf.sprintf "  ret i8* %s" v ]
     | false, (RawPtr | Clos _), Some o ->
         let _ty, v = emit_operand ctx h o in
-        lines := !lines @ [ Printf.sprintf "  ret i8* %s" v ]
+        add_lines lines [ Printf.sprintf "  ret i8* %s" v ]
     | false, F64, Some o ->
         let _ty, v = emit_operand ctx h o in
-        lines := !lines @ [ Printf.sprintf "  ret double %s" v ]
-    | false, Unit, Some _ -> lines := !lines @ [ "  ret void" ]
+        add_lines lines [ Printf.sprintf "  ret double %s" v ]
+    | false, Unit, Some _ -> add_lines lines [ "  ret void" ]
     | _ -> failwith "llvm_emit: bad return"
   in
   match t with
   | Ret None -> emit_ret None
   | Ret (Some o) -> emit_ret (Some o)
-  | Br l -> lines := !lines @ [ Printf.sprintf "  br label %%%s" l ]
+  | Br l -> add_lines lines [ Printf.sprintf "  br label %%%s" l ]
   | BrCond (cond, l1, l2) ->
       let ty, v = emit_operand ctx h cond in
       if ty <> "i1" then failwith "llvm_emit: br cond expects i1";
-      lines :=
-        !lines
-        @ [
+      add_lines lines [
             Printf.sprintf "  br i1 %s, label %%%s, label %%%s" v l1 l2;
           ]
-  | Unreachable -> lines := !lines @ [ "  unreachable" ]
+  | Unreachable -> add_lines lines [ "  unreachable" ]
 
 let init_param_types (f : func_def) : (string, ty) H.t =
   let h = H.create 16 in
@@ -1685,7 +1543,7 @@ let emit_func ctx (fn_sigs : (string, func_def) H.t) (f : func_def) : string =
   let body_lines = ref [] in
   List.iter
     (fun blk ->
-      body_lines := !body_lines @ [ Printf.sprintf "%s:" blk.label ];
+      add_lines body_lines [ Printf.sprintf "%s:" blk.label ];
       List.iter (fun i -> emit_instr ctx fn_sigs h body_lines i) blk.instrs;
       emit_term ctx h body_lines ~ret:f.ret ~is_c_main blk.term)
     blks;
@@ -1693,7 +1551,7 @@ let emit_func ctx (fn_sigs : (string, func_def) H.t) (f : func_def) : string =
      defines the C [main] (see [ls_runtime.c]). *)
   let sym = if is_c_main then "ls_program_main" else gsym f.name in
   Printf.sprintf "define %s @%s(%s) {\n%s\n}\n" ret_s sym params_s
-    (String.concat "\n" !body_lines)
+    (String.concat "\n" (List.rev !body_lines))
 
 let emit_prog (p : prog) : string =
   let ctx = ctx_create () in

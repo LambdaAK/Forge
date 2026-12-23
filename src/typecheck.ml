@@ -164,6 +164,16 @@ exception Pattern_error of string
     messages). *)
 let last_type_clash : (mono_type * mono_type) option ref = ref None
 
+(** The equations solved last and their solution, as a list and by variable: a
+    group of definitions is solved once, and used for each of them. *)
+type solved = {
+  equations : type_equations;
+  solution : type_equations;
+  bound : (string, mono_type) Hashtbl.t;
+}
+
+let last_solution : solved ref = ref { equations = []; solution = []; bound = Hashtbl.create 1 }
+
 (** "cannot match T with U" for the last {!TypeFailure}, or [""]. *)
 let clash_detail () : string =
   let clash = !last_type_clash in
@@ -522,7 +532,7 @@ let find_compatible_dict_name ~(filter_dict : (string -> bool) option)
   let prefix = "__forge_dict_" ^ class_name ^ "_" in
   let exact = dict_for_instance ~class_name tau in
   let exact_ok =
-    match List.assoc_opt exact static_env with
+    match Env_index.find_opt exact static_env with
     | Some sch -> (
         match instantiate_dict_scheme_to_record ~sch ~tau with
         | Some (RecordType fields) -> List.mem_assoc method_name fields
@@ -546,7 +556,7 @@ let find_compatible_dict_name ~(filter_dict : (string -> bool) option)
               | _ -> scan rest
           else scan rest
     in
-    scan static_env
+    scan (Env_index.dictionaries static_env)
 
 (** Like [find_compatible_dict_name] but does not require the method name to be
     a field of the dictionary.  Used when dispatching a non-method function that
@@ -555,7 +565,7 @@ let find_dict_for_class ~(static_env : static_env) ~(class_name : string)
     ~(tau : mono_type) : string option =
   let prefix = "__forge_dict_" ^ class_name ^ "_" in
   let exact = dict_for_instance ~class_name tau in
-  if List.mem_assoc exact static_env then Some exact
+  if Env_index.mem exact static_env then Some exact
   else
     let rec scan = function
       | [] -> None
@@ -568,7 +578,7 @@ let find_dict_for_class ~(static_env : static_env) ~(class_name : string)
             | _ -> scan rest
           else scan rest
     in
-    scan static_env
+    scan (Env_index.dictionaries static_env)
 
 (** Return the method names declared in [class_name] by inspecting existing
     dictionary records in the static environment. *)
@@ -590,7 +600,7 @@ let class_method_names ~(static_env : static_env) ~(class_name : string) :
               acc fields
         | _ -> acc
       else acc)
-    [] static_env
+    [] (Env_index.dictionaries static_env)
 
 (** Polymorphic instance heads (e.g. [impl Monoid for [a]]) use dictionary names
     that do not match the exact [dict_for_instance] slug of a concrete [tau];
@@ -650,7 +660,7 @@ let rec instance_exists ?(depth = 0) ~(static_env : static_env) (cls : string) (
   && List.exists
        (fun (i : instance) ->
          String.equal i.inst_class cls
-         && List.mem_assoc i.inst_dict static_env
+         && Env_index.mem i.inst_dict static_env
          &&
          match match_instance_head [] i.inst_head ty with
          | None -> false
@@ -664,7 +674,7 @@ let rec instance_exists ?(depth = 0) ~(static_env : static_env) (cls : string) (
 let forge_dict_resolves_for_class ~(static_env : static_env)
     ~(class_name : string) (tau : mono_type) : bool =
   let exact = dict_for_instance ~class_name tau in
-  if List.mem_assoc exact static_env then true
+  if Env_index.mem exact static_env then true
   else
     let prefix = "__forge_dict_" ^ class_name ^ "_" in
     List.exists
@@ -675,7 +685,7 @@ let forge_dict_resolves_for_class ~(static_env : static_env)
         match instantiate_dict_scheme_to_record ~sch ~tau with
         | Some (RecordType _) -> true
         | _ -> false)
-      static_env
+      (Env_index.dictionaries static_env)
 
 (** Can a predicate [class_name tau] (with type variables in [tau]) ever be
     satisfied? Only the head type constructor matters: e.g. there is no
@@ -700,14 +710,14 @@ let instance_head_possible ~(static_env : static_env) ~(class_name : string)
             (fun (name, _) ->
               String.starts_with ~prefix name
               && dict_candidate_matches_tau ~dict_name:name ~class_name tau)
-            static_env)
+            (Env_index.dictionaries static_env))
   | Some sp ->
       List.exists
         (fun (name, _) ->
           match forge_dict_slug ~class_name name with
           | Some sfx -> String.starts_with ~prefix:sp sfx
           | None -> false)
-        static_env
+        (Env_index.dictionaries static_env)
 
 (** [generate env e] performs type inference on the expression [e] in the static
     environment [env].
@@ -884,7 +894,7 @@ and generate_e_nil () = return (CListType (fresh_type_var ()), [], [])
       list of constraints *)
 and generate_e_id ?(node : c_expr = EUnit) (env : static_env) (x : string) :
     (mono_type * type_equations * type_env) type_check_result =
-  match List.assoc_opt x env with
+  match Env_index.find_opt x env with
   | Some sch when scheme_has_class_constraint sch ->
       let m, preds = instantiate_infer_scheme sch in
       pending_expression_class_preds := preds @ !pending_expression_class_preds;
@@ -985,7 +995,7 @@ and generate_e_app (env : static_env) (type_env : type_env) (e1 : c_expr)
     (e2 : c_expr) : (mono_type * type_equations * type_env) type_check_result =
   match e1 with
   | EId (f, _) -> (
-      match List.assoc_opt f env with
+      match Env_index.find_opt f env with
       | Some sch when scheme_has_class_constraint sch ->
           generate_class_method_app ~node:e1 env type_env f sch e2
       | _ -> generate_e_app_plain env type_env e1 e2)
@@ -1396,7 +1406,7 @@ and type_of_pat_parts (env : static_env) (type_env : type_env) (pat : c_pat) :
       (CListType t1, env1 @ env2, (CListType t1, t2) :: (c1 @ c2))
   | CVariantPat (cons_name, payload_pat_opt) -> (
       (* Look up the constructor in the static environment *)
-      match List.assoc_opt cons_name env with
+      match Env_index.find_opt cons_name env with
       | None -> raise (Pattern_error ("Unknown constructor in pattern: " ^ cons_name))
       | Some cons_type -> (
           (* Instantiate the constructor type *)
@@ -1444,15 +1454,97 @@ and joined_row (r1 : mono_type) (r2 : mono_type) : mono_type =
           r)
   | _ -> fresh_type_var ()
 
+(** Solve the equations [c]: the result gives types to variables, which can
+    mention other variables of the result (see {!get_type}).
+
+    An equation is not rewritten when a variable gets its type. The variables at
+    its head are looked up when its turn comes, and [occurs] looks through
+    them, so the work does not grow with the number of equations left. *)
 and reduce_eq (c : type_equations) (_type_env : type_env) : type_equations =
-  (* Optimized version: instead of substituting through all accumulated
-     equations on every step, we just accumulate the equations and defer
-     substitution. This changes O(n²) behavior to O(n). *)
-  (* Variables already bound in [acc]: an equation produced later (say by
-     decomposing two type-constructor applications) may mention one of them,
-     and must then be about its binding — binding it a second time would
-     silently drop a constraint. *)
-  let bound : (string, mono_type) Hashtbl.t = Hashtbl.create 64 in
+  let last = !last_solution in
+  if c != [] && last.equations == c then last.solution
+  else
+    let bound : (string, mono_type) Hashtbl.t = Hashtbl.create 64 in
+    let solution =
+      try reduce_eq_with bound c
+      with TypeFailure as e ->
+        (* Show the types that clash with what is known of them. *)
+        (match !last_type_clash with
+        | Some (t1, t2) ->
+            last_type_clash := Some (known_type bound t1, known_type bound t2)
+        | None -> ());
+        raise e
+    in
+    last_solution := { equations = c; solution; bound };
+    solution
+
+(** [t] with its variables replaced by their types in [bound]. *)
+and known_type (bound : (string, mono_type) Hashtbl.t) (t : mono_type) : mono_type =
+  let go = known_type bound in
+  match t with
+  | TypeVar v -> ( match Hashtbl.find_opt bound v with Some t' -> go t' | None -> t)
+  | TCtorApp (w, args) -> (
+      match apply_known_head bound w args with
+      | Some t' -> go t'
+      | None -> TCtorApp (w, List.map go args))
+  | FunctionType (a, b) -> FunctionType (go a, go b)
+  | VectorType ts -> VectorType (List.map go ts)
+  | CListType t -> CListType (go t)
+  | CTypeApp (n, args) -> CTypeApp (n, List.map go args)
+  | FixedPoint (n, b) -> FixedPoint (n, go b)
+  | RecordType fs -> RecordType (flatten_record_fields (List.map (fun (n, t) -> (n, go t)) fs))
+  | IntType | FloatType | BoolType | StringType | CharType | UnitType | TypeName _ -> t
+
+(** [TCtorApp (w, args)] when the type constructor [w] stands for is known. *)
+and apply_known_head (bound : (string, mono_type) Hashtbl.t) (w : string) (args : mono_type list) :
+    mono_type option =
+  match Hashtbl.find_opt bound w with
+  | Some (TypeVar w') -> (
+      match apply_known_head bound w' args with
+      | Some t -> Some t
+      | None -> Some (TCtorApp (w', args)))
+  | Some (TypeName n) -> Some (CTypeApp (n, args))
+  | Some (CTypeApp (n, first)) -> Some (CTypeApp (n, first @ args))
+  | Some (CListType _) when List.length args = 1 -> Some (CListType (List.hd args))
+  | _ -> None
+
+and reduce_eq_with (bound : (string, mono_type) Hashtbl.t) (c : type_equations) : type_equations =
+  (* Whether the variable [id] is in [t], or in the types of its variables. *)
+  let occurs (id : string) (t : mono_type) : bool =
+    let seen = Hashtbl.create 8 in
+    let rec var v =
+      String.equal v id
+      || (not (Hashtbl.mem seen v))
+         && (Hashtbl.replace seen v ();
+             match Hashtbl.find_opt bound v with Some t -> go t | None -> false)
+    and go = function
+      | TypeVar v -> var v
+      | TCtorApp (w, args) -> var w || List.exists go args
+      | FunctionType (a, b) -> go a || go b
+      | VectorType ts | CTypeApp (_, ts) -> List.exists go ts
+      | CListType t | FixedPoint (_, t) -> go t
+      | RecordType fs -> List.exists (fun (_, t) -> go t) fs
+      | IntType | FloatType | BoolType | StringType | CharType | UnitType | TypeName _ -> false
+    in
+    go t
+  in
+  (* The fields of a record, with those its row variable stands for. *)
+  let rec known_fields (fields : (string * mono_type) list) : (string * mono_type) list =
+    let row t =
+      match t with
+      | TypeVar v -> (
+          let rec last v =
+            match Hashtbl.find_opt bound v with
+            | Some (TypeVar v') -> last v'
+            | Some t -> t
+            | None -> TypeVar v
+          in
+          match last v with RecordType fs -> RecordType (known_fields fs) | t -> t)
+      | t -> t
+    in
+    flatten_record_fields
+      (List.map (fun (n, t) -> if String.equal n row_field then (n, row t) else (n, t)) fields)
+  in
   let rec reduce_eq_acc (acc : type_equations) (c : type_equations) :
       type_equations =
     match c with
@@ -1465,6 +1557,10 @@ and reduce_eq (c : type_equations) (_type_env : type_env) : type_equations =
               reduce_eq_acc acc ((Hashtbl.find bound id, t2) :: c')
           | _, TypeVar id when Hashtbl.mem bound id ->
               reduce_eq_acc acc ((t1, Hashtbl.find bound id) :: c')
+          | TCtorApp (w, args), _ when apply_known_head bound w args <> None ->
+              reduce_eq_acc acc ((Stdlib.Option.get (apply_known_head bound w args), t2) :: c')
+          | _, TCtorApp (w, args) when apply_known_head bound w args <> None ->
+              reduce_eq_acc acc ((t1, Stdlib.Option.get (apply_known_head bound w args)) :: c')
           | TypeVar id, TypeVar id2 when id <> id2 ->
               (* Orient [TypeVar]–[TypeVar] edges so the substitution graph is
                  acyclic: always map the lexicographically larger metavariable to
@@ -1474,16 +1570,11 @@ and reduce_eq (c : type_equations) (_type_env : type_env) : type_equations =
               let hi, lo =
                 if String.compare id id2 > 0 then (id, id2) else (id2, id)
               in
-              let new_remaining = substitute hi (TypeVar lo) c' in
               Hashtbl.replace bound hi (TypeVar lo);
-              reduce_eq_acc ((TypeVar hi, TypeVar lo) :: acc) new_remaining
-          | TypeVar id, _ when not (inside t1 t2) ->
-              (* OPTIMIZATION: Only substitute in remaining constraints, not in
-                 acc. The accumulated equations will be processed by get_type
-                 which follows chains. *)
-              let new_remaining = substitute id t2 c' in
+              reduce_eq_acc ((TypeVar hi, TypeVar lo) :: acc) c'
+          | TypeVar id, _ when not (occurs id t2) ->
               Hashtbl.replace bound id t2;
-              reduce_eq_acc ((t1, t2) :: acc) new_remaining
+              reduce_eq_acc ((t1, t2) :: acc) c'
           | _, TypeVar _ -> reduce_eq_acc acc ((t2, t1) :: c')
           | FunctionType (i1, o1), FunctionType (i2, o2) ->
               reduce_eq_acc acc ((i1, i2) :: (o1, o2) :: c')
@@ -1572,8 +1663,8 @@ and reduce_eq (c : type_equations) (_type_env : type_env) : type_equations =
               (* Row unification. A record is closed (exactly its fields) or
                  open ([$row] = a type variable standing for the other
                  fields). *)
-              let ex1, row1 = split_record (flatten_record_fields fields1) in
-              let ex2, row2 = split_record (flatten_record_fields fields2) in
+              let ex1, row1 = split_record (known_fields fields1) in
+              let ex2, row2 = split_record (known_fields fields2) in
               let common =
                 List.filter_map
                   (fun (n, ty1) ->
@@ -1723,7 +1814,11 @@ and get_type (var : mono_type) (subs : type_equations) (type_env : type_env) :
 
 and get_type_of_type_var (var : string) (subs : type_equations)
     (type_env : type_env) : mono_type type_check_result =
-  match List.assoc_opt (TypeVar var) subs with
+  let known =
+    if subs == !last_solution.solution then Hashtbl.find_opt !last_solution.bound var
+    else List.assoc_opt (TypeVar var) subs
+  in
+  match known with
   | Some looked_up -> (
       match looked_up with
       | TypeVar new_var -> get_type_of_type_var new_var subs type_env
@@ -1774,57 +1869,6 @@ and is_basic_type (t : mono_type) : bool =
   | TCtorApp _ -> false
   | FixedPoint (_, body) -> is_basic_type body
   | RecordType fields -> List.for_all (fun (_, t) -> is_basic_type t) fields
-
-(** [substitute var_id t equations] substitutes a type variable with a type
-    throughout a list of type equations.
-
-    For each equation (t1, t2) in the input list: 1. Substitute var_id with t in
-    t1 2. Substitute var_id with t in t2 3. Create new equation with substituted
-    types 4. Recursively substitute through remaining equations
-
-    @param var_id The ID of the type variable to substitute
-    @param t The type to substitute in place of the type variable
-    @param equations The list of type equations to perform substitution on
-    @return
-      A new list of type equations with all occurrences of TypeVar(var_id)
-      replaced with type t *)
-and substitute (var_id : string) (t : mono_type) (equations : type_equations) :
-    type_equations =
-  let rec substitute_in_type (type_subbing_in : mono_type) : mono_type =
-    match type_subbing_in with
-    | IntType -> IntType
-    | FloatType -> FloatType
-    | BoolType -> BoolType
-    | StringType -> StringType
-    | CharType -> CharType
-    | UnitType -> UnitType
-    | TypeVar id -> if id = var_id then t else TypeVar id
-    | FunctionType (t1, t2) ->
-        FunctionType (substitute_in_type t1, substitute_in_type t2)
-    | VectorType types -> VectorType (List.map substitute_in_type types)
-    | CListType et -> CListType (substitute_in_type et)
-    | TypeName v -> TypeName v
-    | CTypeApp (name, args) -> CTypeApp (name, List.map substitute_in_type args)
-    | TCtorApp (w, args) when w = var_id -> (
-        match t with
-        | TypeName n -> CTypeApp (n, List.map substitute_in_type args)
-        | CTypeApp (n, prefix_args) ->
-            CTypeApp (n, prefix_args @ List.map substitute_in_type args)
-        | CListType _ when List.length args = 1 ->
-            CListType (substitute_in_type (List.hd args))
-        | _ -> TCtorApp (w, List.map substitute_in_type args))
-    | TCtorApp (w, args) -> TCtorApp (w, List.map substitute_in_type args)
-    | FixedPoint (name, body) -> FixedPoint (name, substitute_in_type body)
-    | RecordType fields ->
-        RecordType
-          (flatten_record_fields
-             (List.map (fun (name, t) -> (name, substitute_in_type t)) fields))
-  in
-  match equations with
-  | [] -> []
-  | (t1, t2) :: equations' ->
-      (substitute_in_type t1, substitute_in_type t2)
-      :: substitute var_id t equations'
 
 (** [instantiate t] converts a polymorphic type to a monomorphic type.
 
@@ -1916,8 +1960,8 @@ and generalize ?(local = false) ?(class_preds : class_equations = [])
      (e.g. element type of [[]] under Show). *)
   let type_vars = get_type_vars u1 @ pred_tyvars_for_gen in
 
-  (* Get all types from the environment *)
-  let env_types = List.map snd env in
+  (* The types from the environment that can have a variable of [type_vars] *)
+  let env_types = Env_index.open_types env in
   let env_types = List.map instantiate env_types in
 
   (* Apply the solution to environment types so we can see constrained type
@@ -2036,7 +2080,7 @@ and type_of_c_expr (env : static_env) (type_env : type_env) (e : c_expr) :
   try
     match e with
     | EId (x, _) -> (
-        match List.assoc_opt x env with
+        match Env_index.find_opt x env with
         | None -> Error (UnboundVariable x)
         | Some sch ->
             let- sch' = simplify_type sch type_env in
@@ -2116,7 +2160,7 @@ and mono_fun_type_of_binary_app (env : static_env) (type_env : type_env)
     [f : 'a -> 'b -> unit]); this solves the whole spine. *)
 and mono_fun_type_of_curried_app (env : static_env) (type_env : type_env)
     (f_name : string) (args : c_expr list) : mono_type type_check_result =
-  match List.assoc_opt f_name env with
+  match Env_index.find_opt f_name env with
   | None ->
       Error
         (OtherError ("mono_fun_type_of_curried_app: unbound `" ^ f_name ^ "`"))
@@ -3238,7 +3282,7 @@ let rec elaborate_expr_legacy ?(rewrite_constrained_calls = false)
     let head, prefix = peel_apps [] e1_full in
     match head with
     | EId (f, _) when not (List.mem f shadowed) -> (
-        match List.assoc_opt f static_env with
+        match Env_index.find_opt f static_env with
         | Some sch when scheme_has_class_constraint sch -> (
             match primary_class_constraint sch with
             | None -> None
@@ -3398,7 +3442,7 @@ let rec elaborate_expr_legacy ?(rewrite_constrained_calls = false)
 and elaborate_constrained_body_legacy ?(rewrite_constrained_calls = false)
     (static_env : static_env)
     (type_env : type_env) (name : string) (body : c_expr) : c_expr =
-  match List.assoc_opt name static_env with
+  match Env_index.find_opt name static_env with
   | Some sch when scheme_has_class_constraint sch -> (
       match primary_class_constraint sch with
       | Some cls ->
@@ -3543,7 +3587,7 @@ let rec resolve_dictionary ~(static_env : static_env) ~(scope : dict_scope)
   | ty -> (
       let candidates =
         List.filter
-          (fun i -> String.equal i.inst_class cls && List.mem_assoc i.inst_dict static_env)
+          (fun i -> String.equal i.inst_class cls && Env_index.mem i.inst_dict static_env)
           !instances
       in
       let rec try_candidates = function
@@ -3577,7 +3621,7 @@ let rec resolve_dictionary ~(static_env : static_env) ~(scope : dict_scope)
       | None ->
           (* Monomorphic instance registered under its exact slug. *)
           let exact = dict_for_instance ~class_name:cls ty in
-          if List.mem_assoc exact static_env then Some (EId (exact, None)) else None)
+          if Env_index.mem exact static_env then Some (EId (exact, None)) else None)
 
 let is_class_method (static_env : static_env) (cls : string) (name : string) : bool =
   (match List.assoc_opt cls !class_methods with Some ms -> List.mem name ms | None -> false)
@@ -3604,7 +3648,7 @@ let rec reduce_preds ~(static_env : static_env) (preds : (string * mono_type) li
       | t -> (
           let candidates =
             List.filter
-              (fun i -> String.equal i.inst_class cls && List.mem_assoc i.inst_dict static_env)
+              (fun i -> String.equal i.inst_class cls && Env_index.mem i.inst_dict static_env)
               !instances
           in
           match
@@ -3664,7 +3708,7 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
           | (m, _) :: rest when String.equal m n -> rest
           | b :: rest -> b :: drop rest
         in
-        drop env)
+        if Env_index.mem n env then drop env else env)
       static_env bound_names
   in
   evidence_occurrences := [];
@@ -3746,7 +3790,7 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                           match List.assoc_opt x !locals with
                           | Some s -> s
                           | None -> (
-                              match List.assoc_opt x env_before with Some s -> s | None -> Mono UnitType)
+                              match Env_index.find_opt x env_before with Some s -> s | None -> Mono UnitType)
                         in
                         let sp = scheme_preds sch in
                         (* The occurrence may carry a predicate on a compound
