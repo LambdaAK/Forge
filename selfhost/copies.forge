@@ -153,3 +153,62 @@ let holds_functions own t =
       | _ -> false
   in
   go [] t
+
+// ---------------------------------------------------------------------------
+// Values computed more than once
+
+let effects = [
+  "print", "eprint", "exit", "prim_read_line", "prim_read_file", "write_file", "append_file", "run_command",
+  "prim_assign"
+]
+
+// The names of definitions, and traits, that may print or do more than that
+let (printing : Ref<Map<String, Bool>>) = ref Map.empty
+
+// The names that patterns in e bind
+let rec bound_in (Typed_ (_, s)) (found : Map<String, Bool>) =
+  let add p found = reduce_left (fn m -> fn (n, _) -> Map.insert n true m) found (names_of p) in
+  let found =
+    case s do
+    | YFunction (p, _) | YLet (p, _, _, _) -> add p found
+    | YCase (_, arms, _) -> reduce_left (fn m -> fn (p, _) -> add p m) found arms
+    | YComprehension (_, gs) -> reduce_left (fn m -> fn (p, _) -> add p m) found gs
+    | YLetRec (group, _) -> reduce_left (fn m -> fn (n, _, _) -> Map.insert n true m) found group
+    | _ -> found
+  in
+  reduce_left (fn found -> fn e -> bound_in e found) found (inner_parts s)
+
+// Whether computing e may print: it can when it uses what does, or a function
+// from around it that is not known here.
+let may_print e =
+  let own = bound_in e Map.empty in
+  let unknown n = not (Map.has n own) && not (Map.has n !places) && not (Map.has n builtin_names) in
+  let rec go (Typed_ (t, s)) =
+    (case s do
+    | YName (n, _) ->
+        contains n effects || Map.has n !printing
+          || (unknown n && (case known t do | MFun _ -> true | _ -> false))
+    | YMethod (c, _, _) -> Map.has c !printing
+    | _ -> false)
+      || any go (inner_parts s)
+  in
+  go e
+
+// Whether e is written as a value: there is nothing to compute.
+let rec is_value (Typed_ (_, s)) =
+  case s do
+  | YInt _ | YFloat _ | YBool _ | YString _ | YUnit | YNil | YName _ | YFunction _ | YConstructor _ -> true
+  | YTuple es -> all is_value es
+  | YRecord fs -> all (fn (_, e) -> is_value e) fs
+  | YOp ("::", a, b, _) -> is_value a && is_value b
+  | YApply (Typed_ (_, YConstructor _), e) -> is_value e
+  | _ -> false
+
+let is_name (PatternOf (_, p)) = case p do | QName _ | QAny -> true | _ -> false
+
+let refuse (v : Value) count = {
+  if count > 1 && not (is_value v.computes) && may_print v.computes then
+    fail ("`" ^ join "`, `" (map (fn (n, _, _) -> list_head (split "." n)) v.names)
+      ^ "` holds polymorphic functions used at several types, and computing it may print, read or assign") ()
+  else ()
+}
