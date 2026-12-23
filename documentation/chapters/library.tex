@@ -261,6 +261,33 @@ the value of a key to what a function makes of the old one, or of \tc{None}.
 \end{siglist}
 \forgeexample{library-map}
 
+\subsection{Array}
+\label{sec:array}
+\index{Array@\texttt{Array}}
+An \tc{Array<a>} holds a fixed number of values of type \tc{a}, at the indices
+from 0. Reading and replacing one takes the same time whatever the length.
+Like a reference, an array is changed in place: two names for one array see the
+same changes, and \tc{Array.copy} makes another array. An index that the array
+does not have, and a negative length, are run-time errors.
+\begin{siglist}
+\sig{Array.empty}{Array<a>} The array without elements.
+\sig{Array.make}{Int -> a -> Array<a>} An array of a length, with the same value everywhere.
+\sig{Array.init}{Int -> (Int -> a) -> Array<a>} \tc{Array.init n f} holds \tc{f 0}, \tc{f 1}, and so on to \tc{f (n - 1)}.
+\sig{Array.from_list}{List<a> -> Array<a>} The elements of a list; \tc{Array.to_list} is the opposite.
+\sig{Array.length}{Array<a> -> Int} The number of elements.
+\sig{Array.get}{Array<a> -> Int -> a} The element at an index.
+\sig{Array.set}{Array<a> -> Int -> a -> Unit} Replace the element at an index.
+\sig{Array.copy}{Array<a> -> Array<a>} A new array with the same elements.
+\sig{Array.map}{(a -> b) -> Array<a> -> Array<b>} A new array, of what a function makes of each element.
+\sig{Array.fold}{(b -> a -> b) -> b -> Array<a> -> b} Combine the elements from the first to the last.
+\sig{Array.for_each}{(a -> Unit) -> Array<a> -> Unit} Call a function with each element.
+\end{siglist}
+\tc{==} and \tc{<} compare the elements in order, as for lists.
+In native code the elements are next to each other in memory, numbers and
+tuples included.
+
+\forgeexample{library-array}
+
 \subsection{Primitive comparisons}
 The functions \tc{int_eq}, \tc{float_eq}, \tc{char_eq}, \tc{str_eq},
 \tc{bool_eq} and \tc{unit_eq} (\tc{T -> T -> Bool}) and \tc{int_compare},

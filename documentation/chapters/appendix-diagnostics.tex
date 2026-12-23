@@ -85,7 +85,7 @@ not be made equal.
 \tc{Unknown constructor in pattern: C} & a pattern uses an undeclared constructor \\
 \tc{... cannot match A with B} & a value of type \tc{B} is used where \tc{A} is needed \\
 \tc{No instance `C` for type T} & a trait method or constrained function used at a type without an \tc{impl} \\
-\tc{the type T is not fully known, ...} & a top-level definition that makes a reference, whose type has a type variable: annotate it (\S\ref{sec:inference}) \\
+\tc{the type T is not fully known, ...} & a top-level definition that makes a reference or an array, whose type has a type variable: annotate it (\S\ref{sec:inference}) \\
 \tc{the variable `x` is bound twice in the same pattern} & a pattern that binds a name twice \\
 \bottomrule
 \end{tabularx}
@@ -123,6 +123,8 @@ instead: \texttt{runtime error: no pattern matched in
 \midrule
 \tc{division by zero} & \tc{/} or \tc{\%} with a zero divisor \\
 \tc{no pattern matched} & no arm of a \tc{case}, or a refutable \tc{let} or parameter pattern, matched; \tc{list_head}, \tc{list_tail} and \tc{list_nth} outside the list \\
+\tc{no index I in an array of length N} & \tc{Array.get} or \tc{Array.set} outside the array \\
+\tc{an array cannot have the length N} & \tc{Array.make} or \tc{Array.init} with a negative length \\
 \tc{cannot compare functions} & \tc{==} or \tc{<} on functions \\
 \tc{stack overflow} & recursion too deep; \tc{FORGE_STACK_MB} sets the stack size in megabytes (by default 128 in the interpreter, 1024 in native code) \\
 \bottomrule

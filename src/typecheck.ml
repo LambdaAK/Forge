@@ -247,8 +247,8 @@ let rec scheme_preds (t : c_type) : (string * mono_type) list =
     A reference must have one type, or a value could be stored in it at one
     type and read at another. So a [let] is not generalised when computing its
     value may make a reference: when it is more than building a value, and
-    mentions something that makes them. That is the constructor of [Ref], and
-    every definition that mentions one; a trait's method may, once an instance
+    mentions something that makes them. That is the constructor of [Ref], what
+    makes an [Array], and every definition that mentions one; a trait's method may, once an instance
     of the trait does. *)
 
 (** What is known to make references: the name, its scheme (physically the one
@@ -284,7 +284,7 @@ let rec trait_makes_references (env : static_env) (seen : string list) (trait : 
     (Env_index.dictionaries env)
 
 let makes_references (env : static_env) (x : string) : bool =
-  String.equal x Env.ref_constructor
+  Env.makes_mutable x
   ||
   match Env_index.find_opt x env with
   | None -> false
@@ -297,7 +297,7 @@ let record_reference_makers (env : static_env) (binds : (string * c_type) list) 
   (* Only a function, or something that may hold one, can make more. *)
   let rec may_hold_function = function
     | IntType | FloatType | BoolType | StringType | CharType | UnitType -> false
-    | CListType t | CTypeApp ("Ref", [ t ]) -> may_hold_function t
+    | CListType t | CTypeApp (("Ref" | "Array"), [ t ]) -> may_hold_function t
     | VectorType ts -> List.exists may_hold_function ts
     | RecordType fs -> List.exists (fun (_, t) -> may_hold_function t) fs
     | _ -> true
@@ -2064,7 +2064,7 @@ and generalize ?(local = false) ?(restricted = false) ?(class_preds : class_equa
       Error
         (OtherError
            ("the type " ^ string_of_mono_type (Typefixer.fix_type u1)
-          ^ " is not fully known, and a definition that makes a reference needs one type: annotate it, as \
+          ^ " is not fully known, and a definition that makes a reference or an array needs one type: annotate it, as \
              in `let (r : Ref<[Int]>) = ref []`, or give it a parameter"))
   in
 

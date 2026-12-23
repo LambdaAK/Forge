@@ -120,7 +120,7 @@ let define (env : Env) recursive bindings : Checked = {
   let restricted = any (may_make_reference env) es;
   let one_reference t =
     if restricted && any (fn (_, l, _) -> l > 0) (variables_of t) then
-      fail ("the type " ^ shown t ^ " is not fully known, and a definition that makes a reference needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter") ()
+      fail ("the type " ^ shown t ^ " is not fully known, and a definition that makes a reference or an array needs one type: annotate it, as in `let (r : Ref<[Int]>) = ref []`, or give it a parameter") ()
     else ();
   for_each one_reference types;
   let instance_for (c, t) =

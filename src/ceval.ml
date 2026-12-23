@@ -65,6 +65,13 @@ let program_args : string list ref = ref []
 let construct (name : string) (v : value) : value =
   VariantValue (name, Some (if String.equal name Env.ref_constructor then Contents (ref v) else v))
 
+(** [f] on the elements that an array holds and the index [i], if it has it. *)
+let in_array (held : value option) (i : int64) (f : value array -> int -> value) : value eval_result =
+  let vs = match held with Some (Elements vs) -> vs | _ -> [||] in
+  let n = Array.length vs in
+  if Int64.compare i 0L >= 0 && Int64.compare i (Int64.of_int n) < 0 then Ok (f vs (Int64.to_int i))
+  else Error (OtherError (Printf.sprintf "no index %Ld in an array of length %d" i n))
+
 (** Run a program, found on the PATH, and wait for it: as [ls_run_command] in
     the C runtime. *)
 let run_command (program : string) (args : string list) : int =
@@ -186,6 +193,9 @@ and string_of_value = function
       "{" ^ String.concat ", " field_strs ^ "}"
   | EnvIndex _ -> "<environment>"
   | Contents r -> string_of_value !r
+  | Elements vs -> string_of_value (ListValue (Array.to_list vs))
+  | VariantValue (c, None) when String.equal c Env.array_constructor -> "Array []"
+  | VariantValue (c, Some vs) when String.equal c Env.array_constructor -> "Array " ^ string_of_value vs
   | VariantValue (cons_name, None) -> cons_name
   | VariantValue (cons_name, Some payload) ->
       let cons_name = if String.equal cons_name Env.ref_constructor then "ref" else cons_name in
@@ -193,6 +203,7 @@ and string_of_value = function
       let needs_parens =
         match payload with
         | VariantValue (_, Some _) -> true
+        | VariantValue (c, None) -> String.equal c Env.array_constructor
         | _ -> false
       in
       if needs_parens then cons_name ^ " (" ^ payload_str ^ ")"
@@ -396,7 +407,7 @@ let rec mono_type_of_value (v : value) : mono_type option =
   | RecursiveFunctionClosure _
   | BuiltInFunction _
   | TypeClassMethod _
-  | TypeClassMethodPending _ | EnvIndex _ | Contents _ -> None
+  | TypeClassMethodPending _ | EnvIndex _ | Contents _ | Elements _ -> None
 
 (** Declaration index of every constructor seen so far (filled when sum types
     are evaluated): constructors compare in declaration order, as in OCaml and
@@ -427,6 +438,7 @@ let rec compare_values (a : value) (b : value) : int =
       let sorted l = List.map snd (List.sort (fun (x, _) (y, _) -> String.compare x y) l) in
       compare_value_lists (sorted fs) (sorted gs)
   | Contents a, Contents b -> compare_values !a !b
+  | Elements a, Elements b -> compare_value_lists (Array.to_list a) (Array.to_list b)
   | VariantValue (c1, p1), VariantValue (c2, p2) -> (
       let c =
         match (Hashtbl.find_opt ctor_order c1, Hashtbl.find_opt ctor_order c2) with
@@ -1040,6 +1052,22 @@ and eval_builtin (f : builtin_function) (v : value) : value eval_result =
   | AssignPartial (VariantValue (_, Some (Contents r))), v ->
       r := v;
       return UnitValue
+  | ArrayOp ("length", _), VariantValue (_, vs) ->
+      return (IntegerValue (Int64.of_int (match vs with Some (Elements vs) -> Array.length vs | _ -> 0)))
+  | ArrayOp ("make", [ IntegerValue n ]), v -> (
+      if Int64.compare n 0L < 0 then
+        Error (OtherError (Printf.sprintf "an array cannot have the length %Ld" n))
+      else if Int64.equal n 0L then return (VariantValue (Env.array_constructor, None))
+      else if Int64.compare n (Int64.of_int Sys.max_array_length) > 0 then Error (OtherError "out of memory")
+      else
+        match Array.make (Int64.to_int n) v with
+        | vs -> return (VariantValue (Env.array_constructor, Some (Elements vs)))
+        | exception Out_of_memory -> Error (OtherError "out of memory"))
+  | ArrayOp ("get", [ VariantValue (_, vs) ]), IntegerValue i ->
+      in_array vs i (fun vs i -> vs.(i))
+  | ArrayOp ("set", [ IntegerValue i; VariantValue (_, vs) ]), v ->
+      in_array vs i (fun vs i -> vs.(i) <- v; UnitValue)
+  | ArrayOp (op, args), v -> return (BuiltInFunction (ArrayOp (op, v :: args)))
   | RunCommand, StringValue program -> BuiltInFunction (RunCommandPartial program) |> return
   | RunCommandPartial program, ListValue args ->
       let args = List.map (function StringValue s -> s | _ -> "") args in
@@ -1322,7 +1350,7 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
         List.iter (backpatch_recursive_closures new_bindings) vs
     | IntegerValue _ | FloatValue _ | StringValue _ | BooleanValue _
     | CharValue _ | UnitValue | FunctionClosure _ | BuiltInFunction _
-    | TypeClassMethod _ | TypeClassMethodPending _ | VariantValue _ | EnvIndex _ | Contents _ -> ()
+    | TypeClassMethod _ | TypeClassMethodPending _ | VariantValue _ | EnvIndex _ | Contents _ | Elements _ -> ()
   in
   match d with
   | CDefn (pat, _, _, body, _, _) -> (

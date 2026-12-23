@@ -9,6 +9,13 @@ let next_arm = "__next_arm"
 (** The constructor of [Ref]: applying it makes a new reference. *)
 let ref_constructor = "Ref__"
 
+(** The constructor of an empty [Array]. *)
+let array_constructor = "Array__"
+
+(** What makes something that can be changed: a value it is used to compute
+    has one type. *)
+let makes_mutable (x : string) : bool = String.equal x ref_constructor || String.equal x "prim_array_make"
+
 let built_ins : (string * value * c_type) list =
   [
     ("print", BuiltInFunction Print, Mono (StringType => UnitType));
@@ -27,6 +34,19 @@ let built_ins : (string * value * c_type) list =
     ( "prim_assign",
       BuiltInFunction Assign,
       PolyType ("r", PolyType ("a", Mono (TypeVar "r" => (TypeVar "a" => UnitType)))) );
+    (* Those of the module [Array] in the prelude, which gives them their types *)
+    ( "prim_array_make",
+      BuiltInFunction (ArrayOp ("make", [])),
+      PolyType ("r", PolyType ("a", Mono (IntType => (TypeVar "a" => TypeVar "r")))) );
+    ( "prim_array_length",
+      BuiltInFunction (ArrayOp ("length", [])),
+      PolyType ("r", Mono (TypeVar "r" => IntType)) );
+    ( "prim_array_get",
+      BuiltInFunction (ArrayOp ("get", [])),
+      PolyType ("r", PolyType ("a", Mono (TypeVar "r" => (IntType => TypeVar "a")))) );
+    ( "prim_array_set",
+      BuiltInFunction (ArrayOp ("set", [])),
+      PolyType ("r", PolyType ("a", Mono (TypeVar "r" => (IntType => (TypeVar "a" => UnitType))))) );
     ( "run_command",
       BuiltInFunction RunCommand,
       Mono (StringType => (CListType StringType => IntType)) );

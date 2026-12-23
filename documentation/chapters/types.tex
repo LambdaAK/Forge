@@ -25,6 +25,7 @@ are checked against the inferred type.
 \tc{(a, b, c)} & tuples \\
 \tc{{ x: Int, y: Int }} & records \\
 \tc{Ref<a>} & references to a value of type \tc{a} (\S\ref{sec:references}) \\
+\tc{Array<a>} & arrays of values of type \tc{a} (\S\ref{sec:array}) \\
 \tc{Option<a>}, \tc{Ordering}, \dots & sum types, declared with \tc{type} \\
 \bottomrule
 \end{tabularx}
@@ -100,6 +101,7 @@ value may make a reference: when it is more than a function or a piece of data, 
 uses decide the type; at the top level it must be known from the definition,
 if need be from an annotation:
 \fc|let (r : Ref<List<Int>>) = ref []|.
+The same holds for arrays, which can be changed too.
 
 Section~\ref{sec:static-semantics} gives the typing rules, and
 Section~\ref{sec:impl-inference} describes the algorithm.

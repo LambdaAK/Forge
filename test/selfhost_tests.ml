@@ -539,6 +539,52 @@ let compiles_itself () : unit =
 (** Programs about what the back end decides. *)
 let back_end_programs =
   [
+    (* arrays *)
+    {|let a = Array.make 5 0
+let () = { Array.set a 1 10; Array.set a 4 7; println a; println (Array.length a, Array.get a 1) }
+let b = Array.from_list ["x", "yy", ""]
+let () = println (Array.map str_length b, Array.fold (fn acc -> fn s -> acc ^ s) ">" b, Array.to_list b)
+let t = Array.init 5 (fn i -> (i, i % 2 == 0, int_to_float i, "s" ^ show i))
+let () = { Array.set t 2 (9, false, 1.5, "new"); println t }
+let c = Array.from_list [(1, true), (2, false), (3, true)]
+let () = { Array.set c 1 (5, true); println c }
+let bs = Array.make 6 false
+let () = { Array.set bs 3 true; println bs; println (Array.get bs 2, Array.get bs 3, Array.get bs 4) }
+let us = Array.make 3 ()
+let () = { Array.set us 1 (); println us; println (Array.length us) }
+let fs = Array.from_list [fn x -> x + 1, fn x -> x * 2]
+let () = println ((Array.get fs 0) 10, (Array.get fs 1) 10)
+let grid = Array.init 3 (fn _ -> Array.make 2 0)
+let () = { Array.set (Array.get grid 1) 1 5; println grid }
+let e = Array.empty
+let () = println (Array.length e, Array.length (Array.from_list [1.5]), [Array.empty, Array.make 1 "q"], Some (Array.make 1 (Some 2)))
+let d = Array.copy a
+let () = { Array.set d 0 1; println (a == d, a < d, a == Array.copy a, Array.from_list [1, 2] < Array.from_list [1, 2, 3], Array.from_list [2] > Array.from_list [1, 2, 3]) }
+type Box = | Box of Array<Int> | Two of (Array<String>, Int) deriving Show
+let () = println [Box (Array.make 2 1), Two (Array.empty, 3), Two (Array.make 1 "a", 3)]
+type R = { xs : Array<Int>, n : Int }
+let r = { xs: Array.make 2 0, n: 1 }
+let () = { Array.set r.xs 0 4; println (r.xs); Array.for_each println (Array.from_list [1, 2]) }
+let make2 x = Array.make 2 x
+let g = Array.get (make2 'z')
+let () = println (g 0, map (Array.get a) [0, 1, 4], sort [Array.make 1 2, Array.empty, Array.make 1 1], Array.init 0 (fn i -> i))
+let () = println (Array.make 2 1.5 == Array.make 2 1.5, contains (Array.make 1 1) [Array.make 1 1])
+|};
+    {|let (r : Array<Option<Int>>) = Array.make 2 None
+let () = { Array.set r 0 (Some 3); println (r, Array.get r 0); println (Array.map (fn o -> with_default 0 o) r) }
+let lengths xs = map (fn x -> Array.length (Array.make 2 x)) xs
+let () = println (lengths [1], lengths ["s"], Array.from_list ["a"] == Array.from_list ["b"])
+let f xs = case xs do | Array__ -> "empty"
+let () = println (f Array.empty)
+let () = println (f (Array.make 1 1))
+|};
+    {|type Array<a> = | Arr of a | Many of [a] deriving Show
+let () = println (Arr 1, Many [2] == Many [2], Arr 1 < Arr 2)
+|};
+    {|let () = println (Array.get (Array.make 3 (1, true)) 3)
+|};
+    {|let () = println (Array.make (0 - 2) 1)
+|};
     (* which impl is used *)
     "trait T<a> where val m : a -> String end\nimpl T for [a] where m x = \"any\" end\nlet f x = m [x]\nlet g [T [a]] (x : a) = m [x]\nlet h x = m x\n\
      impl T for [Int] where m x = \"ints\" end\nlet () = println (f 1 ^ g 1 ^ h [1] ^ m [\"s\"])";

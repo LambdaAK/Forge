@@ -204,6 +204,38 @@ void *ls_variant_payload(void *v) {
   return ((ls_variant *)v)->payload;
 }
 
+/** A new array: [n], then [n] copies of the [size] bytes at [first]. The
+    collector looks for pointers in it only if it may have them. */
+void *ls_array_make(int64_t n, const void *first, int64_t size, int64_t pointers) {
+  if (n < 0) {
+    fflush(stdout);
+    fprintf(stderr, "error: runtime error: an array cannot have the length %lld\n", (long long)n);
+    exit(1);
+  }
+  if (size > 0 && n > (INT64_MAX - 8) / size)
+    ls_runtime_error("out of memory");
+  size_t bytes = 8 + (size_t)n * (size_t)size;
+  char *a = pointers ? GC_MALLOC(bytes) : GC_MALLOC_ATOMIC(bytes);
+  if (!a)
+    ls_runtime_error("out of memory");
+  *(int64_t *)a = n;
+  if (size == 8) {
+    int64_t x, *to = (int64_t *)(a + 8);
+    memcpy(&x, first, 8);
+    for (int64_t i = 0; i < n; i++)
+      to[i] = x;
+  } else if (size > 0)
+    for (int64_t i = 0; i < n; i++)
+      memcpy(a + 8 + i * size, first, (size_t)size);
+  return a;
+}
+
+void ls_array_no_index(int64_t i, int64_t n) {
+  fflush(stdout);
+  fprintf(stderr, "error: runtime error: no index %lld in an array of length %lld\n", (long long)i, (long long)n);
+  exit(1);
+}
+
 void *ls_mkclos(void *code, void *env) {
   struct ls_clos {
     void *code;
