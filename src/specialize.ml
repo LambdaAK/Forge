@@ -145,6 +145,72 @@ let defn_names (d : c_defn) : string list =
   | CDefnMutRec ds -> List.concat_map (fun (p, _, _, _, _, _) -> pat_vars p) ds
   | _ -> []
 
+(** Constructors are looked up by name for the whole program at once, so of
+    those with one name in different types, all but the first are renamed. (Two
+    types with one name are the same to the type checker.) *)
+let rename_duplicate_constructors (defs : c_defn list) : c_defn list =
+  (* The types with each constructor, the last first, and what it is called in
+     them. *)
+  let owners : (string, (string * string) list) Hashtbl.t = Hashtbl.create 64 in
+  let current : (string, string) Hashtbl.t = Hashtbl.create 64 in
+  let now c = Stdlib.Option.value ~default:c (Hashtbl.find_opt current c) in
+  let renamed = ref false in
+  let declare typ c =
+    let known = Stdlib.Option.value ~default:[] (Hashtbl.find_opt owners c) in
+    let name =
+      match List.assoc_opt typ known with
+      | Some name -> name
+      | None ->
+          let name = if known = [] then c else Printf.sprintf "%s__v%d" c (1 + List.length known) in
+          Hashtbl.replace owners c ((typ, name) :: known);
+          name
+    in
+    if not (String.equal name c) then renamed := true;
+    Hashtbl.replace current c name;
+    name
+  in
+  let rec pat (p : c_pat) : c_pat = Loc.same_place p (pat_inside p)
+  and pat_inside (p : c_pat) : c_pat =
+    match p with
+    | CVariantPat (c, q) -> CVariantPat (now c, Stdlib.Option.map pat q)
+    | CConsPat (a, b) -> CConsPat (pat a, pat b)
+    | CVectorPat ps -> CVectorPat (List.map pat ps)
+    | CRecordPat fs -> CRecordPat (List.map (fun (f, q) -> (f, pat q)) fs)
+    | CIntPat _ | CBoolPat _ | CNilPat | CWildcardPat | CCharPat _ | CStringPat _ | CIdPat _ | CUnitPat -> p
+  in
+  let rec expr (e : c_expr) : c_expr =
+    match e with
+    | EId (x, w) when Hashtbl.mem current x -> EId (now x, w)
+    | EFunction (p, t, b) -> EFunction (pat p, t, expr b)
+    | EBind (p, t, a, b, r) -> EBind (pat p, t, expr a, expr b, r)
+    | EBindRec (p, t, a, b, r) -> EBindRec (pat p, t, expr a, expr b, r)
+    | EBindMutRec (bs, b) -> EBindMutRec (List.map (fun (p, t, a, r, n) -> (pat p, t, expr a, r, n)) bs, expr b)
+    | ESwitch (s, brs, w) -> ESwitch (expr s, List.map (fun (p, b) -> (pat p, expr b)) brs, w)
+    | EListComprehension (b, gens) ->
+        EListComprehension (expr b, List.map (fun (p, g) -> (pat p, expr g)) gens)
+    | _ -> map_children (fun _ e -> expr e) SS.empty e
+  in
+  let sum (n, vs, cs) = (n, vs, List.map (fun (c, t) -> (declare n c, t)) cs) in
+  let after =
+    List.map
+      (fun d ->
+        match d with
+        | CDefn (p, cs, t, e, r, k) -> CDefn (pat p, cs, t, expr e, r, k)
+        | CDefnRec (p, cs, t, e, r, k) -> CDefnRec (pat p, cs, t, expr e, r, k)
+        | CDefnMutRec ds -> CDefnMutRec (List.map (fun (p, cs, t, e, r, k) -> (pat p, cs, t, expr e, r, k)) ds)
+        | CSumType (n, vs, cs) ->
+            let n, vs, cs = sum (n, vs, cs) in
+            CSumType (n, vs, cs)
+        | CSumTypeRec (n, vs, cs) ->
+            let n, vs, cs = sum (n, vs, cs) in
+            CSumTypeRec (n, vs, cs)
+        | CSumTypeRecMutRec ts -> CSumTypeRecMutRec (List.map sum ts)
+        | CClassDecl (c, vs, ms, ds) -> CClassDecl (c, vs, ms, List.map (fun (m, e) -> (m, expr e)) ds)
+        | CTypeAlias _ -> d)
+      defs
+  in
+  if !renamed then after else defs
+
 let rename_duplicates (defs : c_defn list) : c_defn list =
   let total = Hashtbl.create 64 in
   (* Builtin primitives count as an earlier definition: a program that
@@ -686,7 +752,7 @@ let program (defs : c_defn list) : c_defn list =
   Hashtbl.reset lifted_instances;
   batch := [];
   deps := [];
-  let defs = rename_duplicates defs in
+  let defs = rename_duplicates (rename_duplicate_constructors defs) in
   let top_deps = ref [] in
   deps := [ top_deps ];
   let out = ref [] in
