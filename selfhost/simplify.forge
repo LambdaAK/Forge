@@ -55,6 +55,12 @@ let rec core_pattern p =
   | TypedP (p, t) ->
       let rec inner p = case p do | TupleP [p] | AtP (_, p) -> inner p | _ -> p in
       case inner p do
+      | NameP "_" -> {
+          annotation_count := !annotation_count + 1;
+          let n = "__annot_" ^ int_to_str !annotation_count;
+          annotations := (n, t) :: !annotations;
+          PName n
+        }
       | NameP n -> { annotations := (n, t) :: !annotations; PName n }
       | _ ->
           fail "syntax error: inside a pattern, only a name or `_` can be annotated, as in `Some (x : Int)`" PUnit

@@ -667,6 +667,7 @@ let import_files =
 (** For what comes after the parser: modules, traits, patterns, blocks. *)
 let core_programs =
   [
+    "let h (_ : Int) = 1\nlet k o = case o do | Some (_ : Int) -> 1 | (_ : Option<Int>) -> 0\nlet f = fn ((_ : Int), (b : String)) -> b\nlet x = [1 | (_ : Int) <- [1]]";
     (* modules *)
     "mod M where let x = 1 let y = x end let z = M.x"; "mod A where mod B where let x = 1 end let y = B.x end let z = A.B.x + A.y";
     "mod A where let x = 1 end mod B where let x = 2 end use A use B let y = x";
