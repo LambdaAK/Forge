@@ -185,3 +185,115 @@ let variant which payload =
 
 let variant_number v = loaded "i64" v
 let variant_payload v = part "{ i64, i8* }" (loaded "{ i64, i8* }" v) 1
+
+// ---------------------------------------------------------------------------
+// Comparing: negative, 0 or positive
+
+let rec comparison t a b =
+  let ordered u =
+    let more = set ("icmp ugt " ^ u ^ " " ^ a ^ ", " ^ b) in
+    let less = set ("icmp ult " ^ u ^ " " ^ a ^ ", " ^ b) in
+    (more, less)
+  in
+  let difference (more, less) =
+    let more = set ("zext i1 " ^ more ^ " to i64") in
+    let less = set ("zext i1 " ^ less ^ " to i64") in
+    set ("sub i64 " ^ more ^ ", " ^ less)
+  in
+  case t do
+  | MCon (("Int" | "Char"), []) ->
+      let more = set ("icmp sgt i64 " ^ a ^ ", " ^ b) in
+      difference (more, set ("icmp slt i64 " ^ a ^ ", " ^ b))
+  | MCon ("Bool", []) -> difference (ordered "i1")
+  | MCon ("Unit", []) -> "0"
+  | MCon ("Float", []) -> set ("call i64 @ls_cmp_float(double " ^ a ^ ", double " ^ b ^ ")")
+  | MCon ("String", []) ->
+      let c = set ("call i32 @ls_str_cmp(i8* " ^ a ^ ", i8* " ^ b ^ ")") in
+      set ("sext i32 " ^ c ^ " to i64")
+  | MFun _ -> { emit "call void @ls_compare_functions()"; "0" }
+  | _ -> set ("call i64 " ^ comparer t ^ "(" ^ with_type t a ^ ", " ^ with_type t b ^ ")")
+
+// The function that compares values of the type t
+and comparer t =
+  once ("compare " ^ type_key t) (fn note -> {
+    let name = note ("@compare." ^ number ());
+    let u = llvm t;
+    // Return c unless it is 0.
+    let unless_same c = {
+      let different = new_label ();
+      let same = new_label ();
+      branch (set ("icmp eq i64 " ^ c ^ ", 0")) same different;
+      start different;
+      emit ("ret i64 " ^ c);
+      start same
+    };
+    let fields ts = {
+      for_each (fn (t, i) -> { let a = part u "%a" i; unless_same (comparison t a (part u "%b" i)) })
+        (zip ts [0 ... list_length ts - 1]);
+      emit "ret i64 0"
+    };
+    define_function ("define internal i64 " ^ name ^ "(" ^ u ^ " %a, " ^ u ^ " %b)") (fn () ->
+      case t do
+      | MTuple ts -> fields ts
+      | MRecord (fs, _) -> fields (map (fn (_, t) -> t) fs)
+      | MCon ("List", [t]) -> {
+          let loop = new_label ();
+          let more = new_label ();
+          let last = new_label ();
+          jump loop;
+          start loop;
+          let rest = number ();
+          let a = set ("phi i8* [ %a, %entry ], [ %rest.a." ^ rest ^ ", %again." ^ rest ^ " ]");
+          let b = set ("phi i8* [ %b, %entry ], [ %rest.b." ^ rest ^ ", %again." ^ rest ^ " ]");
+          let has_a = set ("icmp ne i8* " ^ a ^ ", null");
+          let has_b = set ("icmp ne i8* " ^ b ^ ", null");
+          branch (set ("and i1 " ^ has_a ^ ", " ^ has_b)) more last;
+          start last;
+          let x = set ("zext i1 " ^ has_a ^ " to i64");
+          let y = set ("zext i1 " ^ has_b ^ " to i64");
+          emit ("ret i64 " ^ set ("sub i64 " ^ x ^ ", " ^ y));
+          start more;
+          let c = cell t;
+          let a = loaded c a;
+          let b = loaded c b;
+          let first = part c a 0;
+          unless_same (comparison t first (part c b 0));
+          emit ("%rest.a." ^ rest ^ " = extractvalue " ^ c ^ " " ^ a ^ ", 1");
+          emit ("%rest.b." ^ rest ^ " = extractvalue " ^ c ^ " " ^ b ^ ", 1");
+          jump ("again." ^ rest);
+          start ("again." ^ rest);
+          jump loop
+        }
+      | MCon (n, ts) -> {
+          let k = variant_number "%a";
+          unless_same (comparison int_m k (variant_number "%b"));
+          let one (which, payload) =
+            case payload do
+            | None -> ()
+            | Some raw -> {
+                let t = ground [] raw;
+                let next = new_label ();
+                continue_if (set ("icmp eq i64 " ^ k ^ ", " ^ number_of which)) next;
+                let a = loaded (llvm t) (variant_payload "%a");
+                let b = loaded (llvm t) (variant_payload "%b");
+                emit ("ret i64 " ^ comparison t a b);
+                start next
+              };
+          for_each one (payloads n ts);
+          emit "ret i64 0"
+        }
+      | _ -> emit "ret i64 0");
+    name
+  })
+
+let compared op t a b =
+  let tests = [("==", "eq"), ("!=", "ne"), ("<", "slt"), (">", "sgt"), ("<=", "sle"), (">=", "sge")] in
+  let test = case find (fn (o, _) -> o == op) tests do | Some (_, test) -> test | None -> "eq" in
+  case t do
+  | MCon (("Int" | "Char"), []) -> set ("icmp " ^ test ^ " i64 " ^ a ^ ", " ^ b)
+  | MCon ("Bool", []) when op == "==" || op == "!=" -> set ("icmp " ^ test ^ " i1 " ^ a ^ ", " ^ b)
+  | _ ->
+      // A NaN is not less than, equal to or greater than anything.
+      if op == ">" || op == ">=" then
+        set ("icmp " ^ (if op == ">" then "slt" else "sle") ^ " i64 " ^ comparison t b a ^ ", 0")
+      else set ("icmp " ^ test ^ " i64 " ^ comparison t a b ^ ", 0")
