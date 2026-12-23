@@ -117,3 +117,8 @@ let record_pat (p : Cexpr.c_pat) (pos : Expr.pos) : unit =
 
 let where_pat (p : Cexpr.c_pat) : string =
   match PatTbl.find_opt pats p with Some w -> w | None -> ""
+
+(** [q], which stands for [p] from now on. *)
+let same_place (p : Cexpr.c_pat) (q : Cexpr.c_pat) : Cexpr.c_pat =
+  (match PatTbl.find_opt pats p with Some w when p != q -> PatTbl.replace pats q w | _ -> ());
+  q
