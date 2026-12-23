@@ -132,24 +132,7 @@ let unwrap_eval_result (result : 'a eval_result) : 'a =
     @param env The environment to convert
     @return A string representation of the environment *)
 
-(** [float_to_str]: the shortest [%g] form that reads back as the same float,
-    with [.0] added to integral values ([3.0], [0.1], [1e+100], [nan]); the
-    native runtime's [ls_float_to_str] prints the same strings. *)
-let string_of_forge_float (f : float) : string =
-  if Float.is_nan f then "nan"
-  else if f = Float.infinity then "inf"
-  else if f = Float.neg_infinity then "-inf"
-  else
-    let rec shortest p =
-      let s = Printf.sprintf "%.*g" p f in
-      if p >= 17 || float_of_string s = f then s else shortest (p + 1)
-    in
-    (* At least as many digits as the integer part has, so that -10.0 prints
-       as -10.0 and not -1e+01. *)
-    let rec int_digits a n = if a >= 10. then int_digits (a /. 10.) (n + 1) else n in
-    let a = Float.abs f in
-    let s = shortest (if a >= 1. && a < 1e16 then int_digits a 1 else 1) in
-    if String.exists (fun c -> c = '.' || c = 'e') s then s else s ^ ".0"
+let string_of_forge_float : float -> string = Lex.string_of_forge_float
 
 (** [float_to_int]: truncation toward zero; out-of-range values give the
     nearest integer and [nan] gives 0 (as the native runtime's

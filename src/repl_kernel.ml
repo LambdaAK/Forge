@@ -103,7 +103,7 @@ let merge_prelude (static_env : static_env) (dynamic_env : env) (type_env : TC.t
   else
     let input = pre |> String.to_seq |> List.of_seq in
     let tokens = Lex.lex input |> List.map (fun t -> t.token_type) in
-    match program_parser tokens with
+    match Parser.ParserUtils.with_memory (fun () -> program_parser tokens) with
     | Some (program, []) ->
         if program = [] then (
           clear_prelude_condense_cache ();
@@ -156,7 +156,7 @@ let eval_user_input (static_env : static_env) (dynamic_env : env) (type_env : TC
 
   let fail msg = (Ev_error msg, static_env, dynamic_env, type_env) in
   try
-    match program_parser tokens with
+    match Parser.ParserUtils.with_memory (fun () -> program_parser tokens) with
     | Some (program, []) when program <> [] ->
         let program =
           try resolve_program ~base_dir:(Sys.getcwd ()) program
@@ -170,7 +170,7 @@ let eval_user_input (static_env : static_env) (dynamic_env : env) (type_env : TC
             let bindings = collect_bindings new_s new_d in
             (Ev_defs { bindings }, se, de, te))
     | _ -> (
-        match expr_or_defn_parser tokens with
+        match Parser.ParserUtils.with_memory (fun () -> expr_or_defn_parser tokens) with
         | None -> fail "Parsing failed"
         | Some (_, (tok :: _)) ->
             fail ("Parsing failed: syntax error near `" ^ Lex.source_of_token_type tok ^ "`")

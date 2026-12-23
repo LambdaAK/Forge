@@ -939,6 +939,21 @@ let missing_semicolons =
       (Rejected "main.forge:1: type error in `f`: cannot match String with Int");
   ]
 
+(* The parser once took twice as long, or more, with each level. *)
+let nesting =
+  let repeat n f = String.concat "" (List.init n f) in
+  [
+    case "a list that is not closed" ("let x = " ^ repeat 40 (fun _ -> "[(") ^ "1\n")
+      (Rejected "main.forge:1: unexpected end of input");
+    case "blocks"
+      ("let x = " ^ repeat 40 (fun i -> Printf.sprintf "{ let y%d = " i) ^ "1"
+      ^ repeat 40 (fun i -> Printf.sprintf "; y%d }" (39 - i))
+      ^ "\nlet () = print (int_to_str x)\n")
+      (Prints "1");
+    case "a parameter that is the empty list"
+      "let f [] = 1\nlet g [] [] = 2\nlet () = print (int_to_str (f [] + g [] []))\n" (Prints "3");
+  ]
+
 let () =
   run_test_tt_main
     ("both back ends"
@@ -952,6 +967,7 @@ let () =
            "error lines" >::: error_lines;
            "groups" >::: groups;
            "patterns" >::: patterns;
+           "nesting" >::: nesting;
            "deriving" >::: deriving;
            "library" >::: library;
            "references" >::: references;

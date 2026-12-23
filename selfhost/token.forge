@@ -69,16 +69,16 @@ let word_kind w =
   | "macro_rules" -> MacroRules
   | _ -> Id w
 
+// A text in quotes: printable, on one line, and different for different texts.
+let quoted s =
+  let char c =
+    let n = char_to_int c in
+    if n < 32 || n > 126 || c == '\\' then "\\" ^ int_to_str n ^ ";" else char_to_str c
+  in
+  "\"" ^ join "" (map char (string_to_list s)) ^ "\""
+
 // One line of text for a token, the same as test/selfhost_tests.ml writes.
 let kind_text k =
-  // Printable, on one line, and different for different texts
-  let quoted s =
-    let char c =
-      let n = char_to_int c in
-      if n < 32 || n > 126 || c == '\\' then "\\" ^ int_to_str n ^ ";" else char_to_str c
-    in
-    "\"" ^ join "" (map char (string_to_list s)) ^ "\""
-  in
   case k do
   | Integer n -> "int " ^ int_to_str n
   | FloatLit f -> "float " ^ float_to_str f
@@ -147,3 +147,30 @@ let kind_text k =
   | Opposite -> "~-"
   | Bang -> "macro !"
   | Deref -> "!"
+
+// A token as a program writes it, for error messages.
+let kind_source k =
+  let escaped quote s =
+    let char c =
+      let n = char_to_int c in
+      if c == quote || c == '\\' then "\\" ^ char_to_str c
+      else if c == '\n' then "\\n"
+      else if c == '\t' then "\\t"
+      else if c == '\r' then "\\r"
+      else if n == 8 then "\\b"
+      else if n < 32 || n > 126 then
+        "\\" ^ int_to_str (n / 100) ^ int_to_str (n / 10 % 10) ^ int_to_str (n % 10)
+      else char_to_str c
+    in
+    let mark = char_to_str quote in
+    mark ^ join "" (map char (string_to_list s)) ^ mark
+  in
+  case k do
+  | Integer n -> int_to_str n
+  | FloatLit f -> float_to_str f
+  | Boolean b -> show b
+  | CharLit c -> escaped '\'' (char_to_str c)
+  | StringLit s -> escaped '"' s
+  | Id s | Relop s | Addop s | Mulop s | Logop s -> s
+  | Bang -> "!"
+  | _ -> kind_text k
