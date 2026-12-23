@@ -1,0 +1,223 @@
+// From the syntax tree (without modules) to the core tree.
+
+import "ast.forge"
+import "core.forge"
+import "source.forge"
+import "modules.forge"
+
+// ---------------------------------------------------------------------------
+// Types
+
+let rec core_type t =
+  case t do
+  | BasicT n | NameT n -> TCon (n, [])
+  | VarT n -> TVar n
+  | AppT (("list" | "List"), [t]) -> list_t (core_type t)
+  | AppT (n, ts) -> if is_type_variable n then THead (n, map core_type ts) else TCon (n, map core_type ts)
+  | FunT (a, b) -> TFun (core_type a, core_type b)
+  | TupleT ts -> TTuple (map core_type ts)
+  | ListT t -> list_t (core_type t)
+  | RecordT fs -> TRecord (map (fn (n, t) -> (n, core_type t)) fs)
+  | ParenT t -> core_type t
+
+let core_constraints cs = map (fn (n, t) -> (n, core_type t)) cs
+
+// ---------------------------------------------------------------------------
+// Patterns
+
+// The annotations (x : T) inside the pattern being read, the last first. Where
+// the pattern is used, "let _ : T = x in" checks each.
+let (annotations : Ref<List<(String, Ty)>>) = ref []
+let (annotation_count : Ref<Int>) = ref 0
+
+let rec core_pattern p =
+  case p do
+  | NameP n | OperatorP n -> PName n
+  | UnitP -> PUnit
+  | IntP n -> PInt n
+  | CharP c -> PChar c
+  | StringP s -> PString s
+  | BoolP b -> PBool b
+  | NilP -> PNil
+  | ConsP (p, q) -> let p = core_pattern p in PCons (p, core_pattern q)
+  | TupleP [p] -> core_pattern p
+  | TupleP ps -> PTuple (map core_pattern ps)
+  | RecordP fs -> PRecord (map (fn (n, p) -> (n, core_pattern p)) fs)
+  | ConstructorP (n, p) -> PVariant (n, some core_pattern p)
+  | AtP (line, p) ->
+      (case core_pattern p do
+      | PAt (_, p) -> PAt (position line, p)
+      | PName n -> PName n
+      | PUnit -> PUnit
+      | PNil -> PNil
+      | p -> PAt (position line, p))
+  | OrP _ -> fail "`|` in a pattern is only allowed in the arms of a `case`" PUnit
+  | TypedP (p, t) ->
+      let rec inner p = case p do | TupleP [p] | AtP (_, p) -> inner p | _ -> p in
+      case inner p do
+      | NameP n -> { annotations := (n, t) :: !annotations; PName n }
+      | _ ->
+          fail "syntax error: inside a pattern, only a name or `_` can be annotated, as in `Some (x : Int)`" PUnit
+
+// The pattern, and what adds the checks of its annotations to an expression
+let checked_pattern p = {
+  let outer = !annotations;
+  annotations := [];
+  let made = core_pattern p;
+  let found = map (fn (n, t) -> (n, core_type t)) (reverse !annotations);
+  annotations := outer;
+  let check body = reduce_right (fn (n, t) -> fn e -> XLet (PName "_", Some t, XName n, e, None)) found body;
+  (made, found != [], check)
+}
+
+let defined_pattern p =
+  let (made, annotated, _) = checked_pattern p in
+  if annotated then
+    fail "syntax error: annotate this definition as a whole, as in `let ((a, b) : (Int, Int)) = ...`" made
+  else made
+
+// The patterns without alternatives that p stands for, in order
+let rec alternatives_of p =
+  let rec every_way l =
+    case l do
+    | [] -> [[]]
+    | ps :: rest -> let others = every_way rest in flat_map (fn p -> map (fn o -> p :: o) others) ps
+  in
+  case p do
+  | OrP ps -> flat_map alternatives_of ps
+  | AtP (line, p) -> map (fn p -> AtP (line, p)) (alternatives_of p)
+  | ConsP (p, q) -> let qs = alternatives_of q in flat_map (fn p -> map (fn q -> ConsP (p, q)) qs) (alternatives_of p)
+  | TupleP ps -> map TupleP (every_way (map alternatives_of ps))
+  | RecordP fs ->
+      map (fn ps -> RecordP (zip_with (fn (n, _) -> fn p -> (n, p)) fs ps)) (every_way (map (fn (_, p) -> alternatives_of p) fs))
+  | ConstructorP (n, Some p) -> map (fn p -> ConstructorP (n, Some p)) (alternatives_of p)
+  | TypedP (p, t) -> map (fn p -> TypedP (p, t)) (alternatives_of p)
+  | _ -> [p]
+
+// ---------------------------------------------------------------------------
+// Expressions
+
+// A recursive value that is not a function would need itself to be computed.
+let check_recursive group p e =
+  let names = flat_map bound_names group in
+  case (e, p) do
+  | (XFunction _, _) -> ()
+  | (_, PName n) when uses_free (fn m -> contains m names) [] e ->
+      fail ("`let rec " ^ n ^ "` uses its own value but is not a function (as in `let rec " ^ n ^ " n = ...`)") ()
+  | _ ->
+      if uses_free (fn m -> contains m names) [] e then
+        fail "a `let rec` that uses its own value must define a function" ()
+      else ()
+
+let distinct l = reduce_right (fn x -> fn acc -> case acc do | y :: _ when x == y -> acc | _ -> x :: acc) (sort l) []
+
+// The parts of a block
+type Part =
+  | Run of Core
+  | Local of CoreDefn
+
+let rec whole_core_type n t = if n == 0 then t else TFun (TVar "_", whole_core_type (n - 1) t)
+
+// {e; let p = f; g} is let _ = e in let p = f in g
+let rec block_of parts =
+  let whole n = some (whole_core_type n) in
+  case parts do
+  | [] -> XUnit
+  | [Run e] -> e
+  | Run e :: rest -> XLet (PName "_", None, e, block_of rest, None)
+  | Local (DLet (p, _, t, e, result, n)) :: rest -> XLet (p, t, e, block_of rest, whole n result)
+  | Local (DLetRec bs) :: rest ->
+      XLetRec (map (fn (p, _, t, e, result, n) -> (p, t, e, whole n result, n)) bs, block_of rest)
+  | _ -> fail "a type cannot be declared inside a block" XUnit
+
+let rec core e =
+  let fields fs = map (fn (n, e) -> (n, core e)) fs in
+  case e do
+  | IntE n -> XInt n
+  | FloatE f -> XFloat f
+  | BoolE b -> XBool b
+  | CharE c -> XChar c
+  | StringE s -> XString s
+  | UnitE -> XUnit
+  | NameE n -> XName n
+  | ParenE e -> core e
+  | ApplyE (f, x) -> let f = core f in XApply (f, core x)
+  | BinaryE ("|>", x, f, _) -> let x = core x in XApply (core f, x)
+  | BinaryE (op, a, b, line) ->
+      let a = core a in
+      let b = core b in
+      if op == "^" || is_fixed_operator op then XOp (op, a, b, if line == 0 then "" else position line)
+      else XApply (XApply (XName op, a), b)
+  | NegateE e ->
+      (case core e do
+      | XInt n -> XInt (0 - n)
+      | XFloat f -> XFloat (f *. -1.0)
+      | e -> XOp ("-", XInt 0, e, ""))
+  | TupleE es -> XTuple (map core es)
+  | ListE es -> list_of (map core es)
+  | RangeE (a, b) -> let a = core a in XRange (a, core b)
+  | ComprehensionE (e, gs) ->
+      let e = core e in
+      let generator (p, source) =
+        let (p, annotated, check) = checked_pattern p in
+        let source = core source in
+        // true <- [c] keeps what satisfies c, here the check of the annotations.
+        (p, source) :: (if annotated then [(PBool true, list_of [check (XBool true)])] else [])
+      in
+      XComprehension (e, flat_map generator gs)
+  | RecordE fs -> XRecord (fields fs)
+  | UpdateE (e, fs) -> let e = core e in XUpdate (e, fields fs)
+  | FieldE (e, n) -> XField (core e, n)
+  | MacroE _ -> fail "the self-hosted compiler has no macros yet" XUnit
+  | FunctionE (p, t, e) ->
+      let (p, _, check) = checked_pattern p in
+      XFunction (p, some core_type t, check (core e))
+  | IfE (a, b, c) -> let a = core a in let b = core b in XIf (a, b, core c)
+  | CaseE (e, arms, line) -> let e = core e in XCase (e, flat_map core_arm arms, position line)
+  | LetE (p, t, e, body, result) ->
+      let (p, _, check) = checked_pattern p in
+      let e = core e in
+      XLet (p, some core_type t, e, check (core body), some core_type result)
+  | LetRecE (bs, body) ->
+      let binding (p, t, e, result, n) = let p = defined_pattern p in (p, some core_type t, core e, some core_type result, n) in
+      let bs = map binding bs in
+      let ps = map (fn (p, _, _, _, _) -> p) bs in
+      let _ = map (fn (p, _, e, _, _) -> check_recursive ps p e) bs in
+      let body = core body in
+      (case bs do
+      | [(p, t, e, result, _)] when (case e do | XFunction _ -> false | _ -> true) -> XLet (p, t, e, body, result)
+      | _ -> XLetRec (bs, body))
+  | BlockE items ->
+      block_of (map (fn i -> case i do | Do_ e -> Run (core e) | Define d -> Local (core_definition d)) items)
+
+and list_of es = reduce_right (fn e -> fn l -> XOp ("::", e, l, "")) es XNil
+
+// An arm for each alternative of the pattern
+and core_arm (p, e) =
+  let arm p = let (p, _, check) = checked_pattern p in (p, check (core e)) in
+  let made = map arm (alternatives_of p) in
+  let names (p, _) = distinct (filter (fn n -> n != "_") (bound_names p)) in
+  if any (fn a -> names a != names (list_head made)) made then
+    fail "the alternatives of a pattern must bind the same variables" made
+  else made
+
+and core_binding (p, cs, t, e, result, n) =
+  let p = defined_pattern p in
+  (p, core_constraints cs, some core_type t, core e, some core_type result, n)
+
+and core_definition d =
+  let sum (n, ps, cs) = (n, ps, map (fn (c, t) -> (c, some core_type t)) cs) in
+  let none = DLet (PUnit, [], None, XUnit, None, 0) in
+  case d do
+  | LetD b -> DLet (core_binding b)
+  | LetRecD bs ->
+      let bs = map core_binding bs in
+      let ps = map (fn (p, _, _, _, _, _) -> p) bs in
+      let _ = map (fn (p, _, _, e, _, _) -> check_recursive ps p e) bs in
+      DLetRec bs
+  | AliasD (n, ps, t) -> DAlias (n, ps, core_type t)
+  | SumD s -> DSum (sum s)
+  | SumRecD ss -> DSumRec (map sum ss)
+  | TraitD _ -> fail "a trait cannot be declared inside a block" none
+  | ImplD _ -> fail "an impl cannot be written inside a block" none
+  | _ -> none

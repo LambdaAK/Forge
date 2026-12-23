@@ -157,7 +157,8 @@ let unwrap_type_check_result (x : 'a type_check_result) : 'a =
 
 exception TypeFailure
 
-(** An ill-formed pattern (unknown constructor, wrong constructor arity). *)
+(** An ill-formed pattern (unknown constructor, wrong constructor arity), or a
+    repeated field. *)
 exception Pattern_error of string
 
 (** The last pair of types the unifier could not reconcile (for error
@@ -345,14 +346,22 @@ let may_make_reference (env : static_env) (e : c_expr) : bool =
         go local a
     | EBind (p, _, e1, e2, _) ->
         go local e1 || go (if mentions e1 then Condense.c_pat_bound_vars p @ local else local) e2
+    | EBindRec (p, _, e1, e2, _) -> group local [ (p, e1) ] e2
+    | EBindMutRec (bs, e2) -> group local (List.map (fun (p, _, e1, _, _) -> (p, e1)) bs) e2
     | _ -> mentions e
+  and group local bindings body =
+    let mentions (_, e) = Condense.exists_free (fun x -> List.mem x local || makes_references env x) e in
+    let names = List.concat_map (fun (p, _) -> Condense.c_pat_bound_vars p) bindings in
+    List.exists (fun (_, e) -> go local e) bindings
+    || go (if List.exists mentions bindings then names @ local else local) body
   in
   go [] e
 
 let assert_distinct_record_field_names (names : string list) : unit =
   let sorted = List.sort String.compare names in
   let rec nodups = function
-    | a :: b :: _ when String.compare a b = 0 -> raise TypeFailure
+    | a :: b :: _ when String.compare a b = 0 ->
+        raise (Pattern_error ("the field `" ^ a ^ "` appears twice in the same record"))
     | _ :: r -> nodups r
     | [] -> ()
   in
@@ -457,40 +466,6 @@ let rec string_of_static_env (env : static_env) : string =
   | [] -> ""
   | (id, t) :: env' ->
       id ^ " : " ^ string_of_c_type t ^ "\n" ^ string_of_static_env env'
-
-and string_of_mono_type (t : mono_type) : string =
-  match t with
-  | IntType -> "Int"
-  | FloatType -> "Float"
-  | BoolType -> "Bool"
-  | StringType -> "String"
-  | CharType -> "Char"
-  | UnitType -> "Unit"
-  | TypeVar v -> v
-  | FunctionType (t1, t2) ->
-      let t1_str = string_of_mono_type t1 in
-      let t2_str = string_of_mono_type t2 in
-      "(" ^ t1_str ^ " -> " ^ t2_str ^ ")"
-  | VectorType types ->
-      let types_str = List.map string_of_mono_type types in
-      "(" ^ String.concat ", " types_str ^ ")"
-  | CListType et -> "[" ^ string_of_mono_type et ^ "]"
-  | TypeName v -> v
-  | CTypeApp (name, []) -> name
-  | CTypeApp (name, args) ->
-      let args_str = List.map string_of_mono_type args in
-      name ^ "<" ^ String.concat ", " args_str ^ ">"
-  | TCtorApp (w, args) -> Cexpr.string_of_mono_type (TCtorApp (w, args))
-  | FixedPoint (name, body) -> "μ" ^ name ^ ". " ^ string_of_mono_type body
-  | RecordType fields ->
-      let field_strs =
-        (* Open records ({x: a | r}) are displayed by their known fields. *)
-        List.filter_map
-          (fun (name, t) ->
-            if name = row_field then None else Some (name ^ ": " ^ string_of_mono_type t))
-          fields
-      in
-      "{" ^ String.concat ", " field_strs ^ "}"
 
 (** An open record type with the given known fields (and a fresh row). *)
 let open_record (fields : (string * mono_type) list) : mono_type =
@@ -716,6 +691,15 @@ let class_method_names ~(static_env : static_env) ~(class_name : string) :
       else acc)
     [] (Env_index.dictionaries static_env)
 
+let rec has_variables (t : mono_type) : bool =
+  match t with
+  | TypeVar _ | TCtorApp _ -> true
+  | FunctionType (a, b) -> has_variables a || has_variables b
+  | VectorType ts | CTypeApp (_, ts) -> List.exists has_variables ts
+  | CListType t | FixedPoint (_, t) -> has_variables t
+  | RecordType fs -> List.exists (fun (_, t) -> has_variables t) fs
+  | IntType | FloatType | BoolType | StringType | CharType | UnitType | TypeName _ -> false
+
 (** Polymorphic instance heads (e.g. [impl Monoid for [a]]) use dictionary names
     that do not match the exact [dict_for_instance] slug of a concrete [tau];
     [generalize] still needs to accept those predicates. *)
@@ -729,28 +713,29 @@ let rec normalize_inst_ty (t : mono_type) : mono_type =
   | _ -> t
 
 (** Match an instance head (with [$written(a)] pattern variables) against a
-    type. *)
-let rec match_instance_head (sub : (string * mono_type) list) (pat : mono_type)
+    type. [partly]: a type variable of the type matches anything. *)
+let rec match_instance_head ?(partly = false) (sub : (string * mono_type) list) (pat : mono_type)
     (t : mono_type) : (string * mono_type) list option =
   let t = normalize_inst_ty t in
   let fold2 ps ts =
     if List.length ps <> List.length ts then None
     else
       List.fold_left2
-        (fun acc p u -> match acc with None -> None | Some s -> match_instance_head s p u)
+        (fun acc p u -> match acc with None -> None | Some s -> match_instance_head ~partly s p u)
         (Some sub) ps ts
   in
   match (pat, t) with
   | TypeVar v, _ -> (
       match List.assoc_opt v sub with
       | None -> Some ((v, t) :: sub)
-      | Some t' -> if t' = t then Some sub else None)
+      | Some t' -> if t' = t || (partly && (has_variables t || has_variables t')) then Some sub else None)
+  | _, (TypeVar _ | TCtorApp _) when partly -> Some sub
   | (IntType | FloatType | BoolType | StringType | CharType | UnitType), _ ->
       if pat = t then Some sub else None
   | TypeName n, (CTypeApp (m, _) | TypeName m) -> if String.equal n m then Some sub else None
   | CTypeApp (n, []), TypeName m -> if String.equal n m then Some sub else None
   | CTypeApp (n, ps), CTypeApp (m, ts) -> if String.equal n m then fold2 ps ts else None
-  | CListType p, CListType u -> match_instance_head sub p u
+  | CListType p, CListType u -> match_instance_head ~partly sub p u
   | VectorType ps, VectorType ts -> fold2 ps ts
   | FunctionType (a, b), FunctionType (c, d) -> fold2 [ a; b ] [ c; d ]
   | RecordType pfs, RecordType tfs ->
@@ -766,72 +751,28 @@ let rec match_instance_head (sub : (string * mono_type) list) (pat : mono_type)
 let subst_instance_vars (sub : (string * mono_type) list) (t : mono_type) : mono_type =
   List.fold_left (fun acc (v, ty) -> replace_typevar_in_mono ~var_id:v ~with_ty:ty acc) t sub
 
-(** Is there an instance of [cls] for the type [ty] (which has no type
-    variables), counting the instances its own requirements need? *)
-let rec instance_exists ?(depth = 0) ~(static_env : static_env) (cls : string) (ty : mono_type) :
+(** Can there be an instance of [cls] for the type [ty], counting the instances
+    its own requirements need? A type variable of [ty] can still become any type
+    that has one. *)
+let rec instance_possible ?(depth = 0) ~(static_env : static_env) (cls : string) (ty : mono_type) :
     bool =
-  depth < 32
-  && List.exists
-       (fun (i : instance) ->
-         String.equal i.inst_class cls
-         && Env_index.mem i.inst_dict static_env
-         &&
-         match match_instance_head [] i.inst_head ty with
-         | None -> false
-         | Some sub ->
-             List.for_all
-               (fun (rc, rt) ->
-                 instance_exists ~depth:(depth + 1) ~static_env rc (subst_instance_vars sub rt))
-               i.inst_requires)
-       !instances
-
-let forge_dict_resolves_for_class ~(static_env : static_env)
-    ~(class_name : string) (tau : mono_type) : bool =
-  let exact = dict_for_instance ~class_name tau in
-  if Env_index.mem exact static_env then true
-  else
-    let prefix = "__forge_dict_" ^ class_name ^ "_" in
-    List.exists
-      (fun (name, sch) ->
-        String.starts_with ~prefix name
-        && dict_candidate_matches_tau ~dict_name:name ~class_name tau
-        &&
-        match instantiate_dict_scheme_to_record ~sch ~tau with
-        | Some (RecordType _) -> true
-        | _ -> false)
-      (Env_index.dictionaries static_env)
-
-(** Can a predicate [class_name tau] (with type variables in [tau]) ever be
-    satisfied? Only the head type constructor matters: e.g. there is no
-    [Show] instance for any function type, whatever its argument types. *)
-let instance_head_possible ~(static_env : static_env) ~(class_name : string)
-    (tau : mono_type) : bool =
-  let prefix = "__forge_dict_" ^ class_name ^ "_" in
-  let slug_prefix =
-    match tau with
-    | FunctionType _ -> Some "fn"
-    | VectorType _ -> Some "vec"
-    | RecordType _ -> Some "record"
-    | _ -> None
-  in
-  match slug_prefix with
-  | None ->
-      (* Lists, ADTs, …: defer to the usual candidate filter. *)
-      (match tau with
-      | TypeVar _ | TCtorApp _ -> true
-      | _ ->
-          List.exists
-            (fun (name, _) ->
-              String.starts_with ~prefix name
-              && dict_candidate_matches_tau ~dict_name:name ~class_name tau)
-            (Env_index.dictionaries static_env))
-  | Some sp ->
-      List.exists
-        (fun (name, _) ->
-          match forge_dict_slug ~class_name name with
-          | Some sfx -> String.starts_with ~prefix:sp sfx
-          | None -> false)
-        (Env_index.dictionaries static_env)
+  match normalize_inst_ty ty with
+  | TypeVar _ | TCtorApp _ -> true
+  | ty ->
+      depth < 32
+      && List.exists
+           (fun (i : instance) ->
+             String.equal i.inst_class cls
+             && Env_index.mem i.inst_dict static_env
+             &&
+             match match_instance_head ~partly:true [] i.inst_head ty with
+             | None -> false
+             | Some sub ->
+                 List.for_all
+                   (fun (rc, rt) ->
+                     instance_possible ~depth:(depth + 1) ~static_env rc (subst_instance_vars sub rt))
+                   i.inst_requires)
+           !instances
 
 (** [generate env e] performs type inference on the expression [e] in the static
     environment [env].
@@ -927,42 +868,6 @@ and generate_node (env : static_env) (type_env : type_env) (e : c_expr) :
           let minimal_record = open_record [ (field_name, field_type) ] in
           let equation = (record_type, minimal_record) in
           return (field_type, equation :: record_equations, []))
-  | EBlock [] -> return (UnitType, [], [])
-  | EBlock parts -> (
-      (* if the last part is a definition, then the entire thing evaluates to
-         unit *)
-      let last_part = List.hd (List.rev parts) in
-      let other_parts = List.rev (List.tl (List.rev parts)) in
-
-      (* if last part is a definition, then the type of the block is unit *)
-      match last_part with
-      | Defn _ -> return (UnitType, [], [])
-      | Expr e ->
-          (* generate each definition in the block *)
-          let- new_env, defn_equations, _ =
-            let rec process_defns acc_env acc_equations acc_type_env = function
-              | [] -> return (acc_env, acc_equations, acc_type_env)
-              | Defn d :: rest ->
-                  let- new_bindings, new_type_env, _new_ctor_env =
-                    generate_defn acc_env acc_type_env d
-                  in
-                  process_defns (new_bindings @ acc_env) acc_equations
-                    (new_type_env @ acc_type_env)
-                    rest
-              | Expr ex :: rest ->
-                  (* A statement may have any type, but it must be
-                     well-typed. *)
-                  let- _, ex_equations, _ = generate acc_env acc_type_env ex in
-                  process_defns acc_env (acc_equations @ ex_equations) acc_type_env rest
-            in
-            process_defns env [] type_env other_parts
-          in
-
-          (* generate type for the last expression in the new environment *)
-          let- last_type, last_equations, _ = generate new_env type_env e in
-
-          (* combine all equations *)
-          return (last_type, defn_equations @ last_equations, []))
 
 (* use List.fold_left to generate the type constraints for each definition*)
 
@@ -1070,6 +975,21 @@ and generate_e_function (env : static_env) (type_env : type_env) (pat : c_pat)
         return [ (input_type, simplified_t) ]
     | None -> return []
   in
+  (* The names have their written types from the start: a variable of one is not
+     for a definition inside [body] to generalise. *)
+  let new_env_bindings =
+    match (pat, constraints_from_type_annotation) with
+    | _, [] -> new_env_bindings
+    | CIdPat x, (_, t) :: _ -> [ (x, Mono t) ]
+    | _ -> (
+        match reduce_eq (constraints_from_pattern @ constraints_from_type_annotation) type_env with
+        | exception TypeFailure -> new_env_bindings
+        | _ ->
+            let bound = !last_solution.bound in
+            List.map
+              (function x, Mono t -> (x, Mono (known_type bound t)) | binding -> binding)
+              new_env_bindings)
+  in
   let- output_type, c_output, _ =
     generate (new_env_bindings @ env) type_env body
   in
@@ -1142,14 +1062,7 @@ and generate_e_bind ?(node : c_expr = EUnit) (env : static_env) (type_env : type
     match return_type with
     | Some t ->
         let- simplified_t = instantiate_and_simplify t type_env in
-        (* Extract the return type from t1 if it's a function *)
-        let rec extract_return_type ty =
-          match ty with
-          | FunctionType (_, ret) -> extract_return_type ret
-          | other -> other
-        in
-        let actual_return_type = extract_return_type t1 in
-        return [ (actual_return_type, simplified_t) ]
+        return [ (t1, simplified_t) ]
     | None -> return []
   in
   let new_constraint = (t_pat, t1) in
@@ -1215,14 +1128,7 @@ and generate_e_bind_rec ?(node : c_expr = EUnit) ?annotation (env : static_env) 
     match return_type with
     | Some t ->
         let- simplified_t = instantiate_and_simplify t type_env in
-        (* Extract the return type from t1 if it's a function *)
-        let rec extract_return_type ty =
-          match ty with
-          | FunctionType (_, ret) -> extract_return_type ret
-          | other -> other
-        in
-        let actual_return_type = extract_return_type t1 in
-        return [ (actual_return_type, simplified_t) ]
+        return [ (t1, simplified_t) ]
     | None -> return []
   in
   let- annotation_constraints =
@@ -1319,7 +1225,6 @@ and generate_e_bind_mut_rec ?(node : c_expr = EUnit) (env : static_env) (type_en
 
   (* The annotations, of the whole type or of the result *)
   let- annotation_constraints =
-    let rec result_type = function FunctionType (_, t) -> result_type t | t -> t in
     let rec go acc = function
       | [] -> return acc
       | ((_, annotation, _, return_type, _), (t, _)) :: rest ->
@@ -1330,7 +1235,7 @@ and generate_e_bind_mut_rec ?(node : c_expr = EUnit) (env : static_env) (type_en
                 return ((ty, written) :: acc)
           in
           let- acc = equation acc t annotation in
-          let- acc = equation acc (result_type t) return_type in
+          let- acc = equation acc t return_type in
           go acc rest
     in
     go [] (List.combine bindings body_results)
@@ -1450,7 +1355,7 @@ and generate_e_list_comprehension (env : static_env) (type_env : type_env)
             type_of_pat acc_env type_env p
           in
           let- type_of_expression, expression_constraints, _ =
-            generate (pattern_env @ acc_env) type_env e
+            generate acc_env type_env e
           in
           let new_constraint =
             (type_of_expression, CListType type_of_pattern)
@@ -2132,10 +2037,8 @@ and generalize ?(local = false) ?(restricted = false) ?(class_preds : class_equa
     apply_solution_to_list [] env_types
   in
 
-  let env_types = flatten_env_types env_types_with_solution in
-
   (* Get all type variables in the environment *)
-  let env_vars = List.flatten (List.map get_type_vars env_types) in
+  let env_vars = List.concat_map get_type_vars env_types_with_solution in
 
   (* Filter out type variables that appear in the environment *)
   let free_vars_result =
@@ -2171,24 +2074,11 @@ and generalize ?(local = false) ?(restricted = false) ?(class_preds : class_equa
         match acc with
         | Error _ as e -> e
         | Ok () ->
-            if get_type_vars tau <> [] then
-              if instance_head_possible ~static_env:env ~class_name:c tau then Ok ()
-              else
-                Error
-                  (OtherError
-                     ("No instance `" ^ c ^ "` for type "
-                    ^ string_of_mono_type (Typefixer.fix_type tau)))
-            else if
-              instance_exists ~static_env:env c tau
-              || (match normalize_inst_ty tau with
-                 | VectorType _ | RecordType _ | FunctionType _ -> false
-                 | _ -> forge_dict_resolves_for_class ~static_env:env ~class_name:c tau)
-            then Ok ()
+            if instance_possible ~static_env:env c tau then Ok ()
             else
               Error
                 (OtherError
-                   ("No instance `" ^ c ^ "` for type "
-                  ^ string_of_mono_type tau)))
+                   ("No instance `" ^ c ^ "` for type " ^ string_of_mono_type (Typefixer.fix_type tau))))
       (Ok ()) preds_solved
   in
   (* Keep class preds that still mention type variables (see preds_solved
@@ -2210,18 +2100,6 @@ and generalize ?(local = false) ?(restricted = false) ?(class_preds : class_equa
     List.fold_right (fun var acc -> PolyType (var, acc)) free_vars base
   in
   return res
-
-and flatten_env_types (types : mono_type list) : mono_type list =
-  match types with
-  | [] -> []
-  | t :: tail -> (
-      match t with
-      | FunctionType (i, o) -> flatten_env_types (i :: o :: tail)
-      | VectorType types -> flatten_env_types (types @ tail)
-      | CListType et -> flatten_env_types (et :: tail)
-      | CTypeApp (_, args) | TCtorApp (_, args) ->
-          flatten_env_types (args @ tail)
-      | _ -> t :: flatten_env_types tail)
 
 (** [get_type_vars t] extracts all type variables from a type.
 
@@ -2376,60 +2254,164 @@ and swap_all_variables_in_type (t : mono_type) : mono_type type_check_result =
   let instantiated = instantiate generalized in
   return instantiated
 
+(** The types written in a declaration must exist, with the right number of
+    arguments, and mention only its parameters. *)
+and check_declared_types (type_env : type_env) (defn : c_defn) : unit type_check_result =
+  let rec all f = function
+    | [] -> return ()
+    | x :: rest ->
+        let- () = f x in
+        all f rest
+  in
+  let known type_env t =
+    let- _ = simplify_mono_type t type_env in
+    return ()
+  in
+  let rec variables = function
+    | TypeVar v -> [ v ]
+    | TCtorApp (w, ts) -> w :: List.concat_map variables ts
+    | FunctionType (a, b) -> variables a @ variables b
+    | VectorType ts | CTypeApp (_, ts) -> List.concat_map variables ts
+    | CListType t | FixedPoint (_, t) -> variables t
+    | RecordType fs -> List.concat_map (fun (_, t) -> variables t) fs
+    | IntType | FloatType | BoolType | StringType | CharType | UnitType | TypeName _ -> []
+  in
+  let written v =
+    if Typefixer.is_forge_written_var v then String.sub v 9 (String.length v - 10) else v
+  in
+  let own name params t =
+    match List.find_opt (fun v -> not (List.mem v params)) (List.map written (variables t)) with
+    | Some v ->
+        Error (OtherError (Printf.sprintf "`%s` is not a parameter of the type %s" v name))
+    | None -> return ()
+  in
+  let distinct name params =
+    match List.find_opt (fun p -> List.length (List.filter (String.equal p) params) > 1) params with
+    | Some p -> Error (OtherError (Printf.sprintf "the parameter `%s` appears twice in the type %s" p name))
+    | None -> return ()
+  in
+  let sums types =
+    let declared =
+      List.map
+        (fun (name, params, _) -> (name, params, CTypeApp (name, List.map (fun p -> TypeVar p) params)))
+        types
+    in
+    all
+      (fun (name, params, constructors) ->
+        let- () = distinct name params in
+        all
+          (function
+            | _, Some (Mono t) ->
+                let- () = known (declared @ type_env) t in
+                own name params t
+            | _ -> return ())
+          constructors)
+      types
+  in
+  match defn with
+  | CTypeAlias (name, params, t) ->
+      let- () = distinct name params in
+      let- () = known type_env t in
+      own name params t
+  | CSumType (name, params, constructors) | CSumTypeRec (name, params, constructors) ->
+      sums [ (name, params, constructors) ]
+  | CSumTypeRecMutRec types -> sums types
+  | CClassDecl (_, _, methods, _) -> all (fun (_, t, _) -> known type_env t) methods
+  | CDefn _ | CDefnRec _ | CDefnMutRec _ -> return ()
+
+(** The names of the pattern of a definition with their types: an identifier has
+    the type [whole], generalised already; a variable of another pattern, which
+    may not match, is generalised on its own, as in a local [let]. *)
+and bind_names (pat : c_pat) (pattern_env : static_env) (whole : c_type)
+    (generalize : mono_type -> c_type type_check_result) : static_env type_check_result =
+  match pat with
+  | CIdPat id -> return [ (id, whole) ]
+  | _ ->
+      let rec each acc = function
+        | [] -> return (List.rev acc)
+        | (x, t) :: rest ->
+            let- t = generalize (instantiate t) in
+            each ((x, t) :: acc) rest
+      in
+      each [] pattern_env
+
+(** What a declaration of sum types adds: each constructor, as a function from
+    what it holds to its type (or a value of the type), and the types. A type is
+    given with its parameters, its meaning in [type_env], and its constructors. *)
+and sum_types (type_env : type_env)
+    (types : (string * string list * mono_type * (string * c_type option) list) list) :
+    static_env * type_env * constructor_env =
+  let added = List.map (fun (name, params, whole, _) -> (name, params, whole)) types in
+  let constructors (name, params, _, cs) =
+    let result = CTypeApp (name, List.map (fun p -> TypeVar p) params) in
+    (* The parameters are written as [$written(a)] in the declaration. *)
+    let own v =
+      let plain =
+        if Typefixer.is_forge_written_var v then String.sub v 9 (String.length v - 10) else v
+      in
+      if List.mem plain params then plain else v
+    in
+    let rec with_params = function
+      | TypeVar v -> TypeVar (own v)
+      | TCtorApp (w, ts) -> TCtorApp (own w, List.map with_params ts)
+      | FunctionType (a, b) -> FunctionType (with_params a, with_params b)
+      | VectorType ts -> VectorType (List.map with_params ts)
+      | CListType t -> CListType (with_params t)
+      | CTypeApp (n, ts) -> CTypeApp (n, List.map with_params ts)
+      | FixedPoint (n, t) -> FixedPoint (n, with_params t)
+      | RecordType fs -> RecordType (List.map (fun (n, t) -> (n, with_params t)) fs)
+      | (IntType | FloatType | BoolType | StringType | CharType | UnitType | TypeName _) as t -> t
+    in
+    List.map
+      (fun (c, payload) ->
+        let t =
+          match payload with
+          | None -> result
+          | Some (PolyType _ | Constrained _) -> failwith "Constructor payload cannot be polymorphic"
+          | Some (Mono t) ->
+              (* Already checked by {!check_declared_types} *)
+              let t = unwrap_type_check_result (simplify_mono_type t (added @ type_env)) in
+              FunctionType (with_params t, result)
+        in
+        (c, List.fold_right (fun p t -> PolyType (p, t)) params (Mono t)))
+      cs
+  in
+  ( List.concat_map constructors types,
+    added,
+    List.map (fun (name, params, _, cs) -> (name, params, cs)) types )
+
 and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
     (static_env * type_env * constructor_env) type_check_result =
-  let class_constraint_link_equations (inferred : class_equations)
-      (explicit : class_equations) : type_equations =
-    let shape_key (t : mono_type) : string =
-      canonicalize_mono_type_vars_for_instance_key t |> string_of_mono_type
+  let- () =
+    let constraints =
+      match defn with
+      | CDefn (_, cs, _, _, _, _) | CDefnRec (_, cs, _, _, _, _) -> cs
+      | CDefnMutRec ds -> List.concat_map (fun (_, cs, _, _, _, _) -> cs) ds
+      | _ -> []
     in
-    let take_first
-        (pred : (string * mono_type) -> bool)
-        (xs : class_equations) :
-        ((string * mono_type) * class_equations) option =
-      let rec go rev_prefix = function
-        | [] -> None
-        | x :: rest ->
-            if pred x then Some (x, List.rev_append rev_prefix rest)
-            else go (x :: rev_prefix) rest
-      in
-      go [] xs
-    in
-    let class_count (cls : string) (xs : class_equations) : int =
-      List.fold_left
-        (fun acc (c, _) -> if String.equal c cls then acc + 1 else acc)
-        0 xs
-    in
-    let rec link acc inferred_pool explicit_rest =
-      match explicit_rest with
-      | [] -> List.rev acc
-      | (cls_explicit, ty_explicit) :: rest ->
-          let expected_shape = shape_key ty_explicit in
-          let exact_pred (cls_inferred, ty_inferred) =
-            String.equal cls_inferred cls_explicit
-            && String.equal (shape_key ty_inferred) expected_shape
-          in
-          let fallback_pred (cls_inferred, _) =
-            String.equal cls_inferred cls_explicit
-          in
-          let next_link, next_pool =
-            match take_first exact_pred inferred_pool with
-            | Some ((_, ty_inferred), pool_after_pick) ->
-                (Some (ty_inferred, ty_explicit), pool_after_pick)
-            | None ->
-                if class_count cls_explicit inferred_pool = 1 then
-                  match take_first fallback_pred inferred_pool with
-                  | Some ((_, ty_inferred), pool_after_pick) ->
-                      (Some (ty_inferred, ty_explicit), pool_after_pick)
-                  | None -> (None, inferred_pool)
-                else (None, inferred_pool)
-          in
-          let acc' =
-            match next_link with Some eq -> eq :: acc | None -> acc
-          in
-          link acc' next_pool rest
-    in
-    link [] inferred explicit
+    match List.find_opt (fun (trait, _) -> not (List.mem_assoc trait !class_methods)) constraints with
+    | Some (trait, _) -> Error (OtherError ("unknown trait: " ^ trait))
+    | None -> (
+        (* So must the types in them. *)
+        let written =
+          (match defn with
+          | CDefn (CIdPat id, _, Some t, _, _, _) when String.starts_with ~prefix:"__forge_dict_" id ->
+              [ instantiate t ]
+          | _ -> [])
+          @ List.map snd constraints
+        in
+        match
+          List.find_map
+            (fun t -> match simplify_mono_type t type_env with Error e -> Some e | Ok _ -> None)
+            written
+        with
+        | Some e -> Error e
+        | None -> return ())
+  in
+  let- () = check_declared_types type_env defn in
+  (* What a function of type [ty] gives after its first [n] parameters *)
+  let rec result_after n ty =
+    match ty with FunctionType (_, result) when n > 0 -> result_after (n - 1) result | _ -> ty
   in
   try
     match defn with
@@ -2444,7 +2426,10 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
         match (pat, type_annotation) with
         | CIdPat id, Some ann
           when String.starts_with ~prefix:"__forge_dict_" id ->
-            (id, ann) :: env
+            let variables =
+              List.filter_map (function TypeVar v -> Some v | _ -> None) (get_type_vars (instantiate ann))
+            in
+            (id, List.fold_right (fun v t -> PolyType (v, t)) (List.sort_uniq compare variables) ann) :: env
         | _ -> env
       in
       (* Generate type and equations for the body *)
@@ -2453,9 +2438,6 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
       in
       let p_body = !pending_expression_class_preds in
       pending_expression_class_preds := [];
-      let class_link_equations =
-        class_constraint_link_equations p_body explicit_class_constraints
-      in
 
       (* Get pattern type and bindings *)
       let pattern_type, pattern_env, pattern_equations =
@@ -2479,26 +2461,14 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
         match return_type with
         | Some t ->
             let- simplified_t = instantiate_and_simplify t type_env in
-            (* Extract the return type by skipping the explicit parameter
-               layers *)
-            let rec extract_return_type n ty =
-              match (n, ty) with
-              | 0, _ -> ty
-              | n, FunctionType (_, ret) when n > 0 ->
-                  extract_return_type (n - 1) ret
-              | _ -> ty
-            in
-            let actual_return_type =
-              extract_return_type num_explicit_params body_type
-            in
-            return [ (actual_return_type, simplified_t) ]
+            return [ (result_after num_explicit_params body_type, simplified_t) ]
         | None -> return []
       in
 
       (* Combine all equations *)
       let all_equations =
         body_equations @ pattern_equations @ annotation_equations
-        @ return_type_equations @ class_link_equations
+        @ return_type_equations
         @ [ pattern_body_constraint ]
       in
       last_defn_equations := all_equations;
@@ -2514,26 +2484,18 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
          generalised type; every variable of another (possibly refutable)
          pattern is generalised on its own, as in a local [let]. *)
       let- new_bindings =
-        match pat with
-        | CIdPat id -> return [ (id, generalized_type) ]
-        | _ ->
-            let rec gen acc = function
-              | [] -> return (List.rev acc)
-              | (x, sch) :: rest ->
-                  let tx = match sch with Mono t -> t | other -> instantiate other in
-                  let- g =
-                    generalize ~restricted:(may_make_reference env body)
-                      ~class_preds:(p_body @ explicit_class_constraints)
-                      all_equations env_with_self_dict type_env tx
-                  in
-                  gen ((x, g) :: acc) rest
-            in
-            gen [] pattern_env
+        bind_names pat pattern_env generalized_type
+          (generalize ~restricted:(may_make_reference env body)
+             ~class_preds:(p_body @ explicit_class_constraints)
+             all_equations env_with_self_dict type_env)
       in
 
       record_reference_makers env new_bindings [ body ];
       (* Return value bindings in static env and empty type env *)
       return (new_bindings, [], [])
+  | CDefnRec (p, cs, t, e, r, n) when (match p with CIdPat _ -> false | _ -> true) ->
+      (* Every name of the pattern has a type of its own, as in a group. *)
+      generate_defn env type_env (CDefnMutRec [ (p, cs, t, e, r, n) ])
   | CDefnRec
       ( pat,
         explicit_class_constraints,
@@ -2564,9 +2526,6 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
       let- body_type, body_equations, _ = generate rec_env type_env body in
       let p_body = !pending_expression_class_preds in
       pending_expression_class_preds := [];
-      let class_link_equations =
-        class_constraint_link_equations p_body explicit_class_constraints
-      in
 
       (* Add constraint that the recursive type must match the body type *)
       let rec_constraints =
@@ -2592,26 +2551,14 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
         match return_type with
         | Some t ->
             let- simplified_t = instantiate_and_simplify t type_env in
-            (* Extract the return type by skipping the explicit parameter
-               layers *)
-            let rec extract_return_type n ty =
-              match (n, ty) with
-              | 0, _ -> ty
-              | n, FunctionType (_, ret) when n > 0 ->
-                  extract_return_type (n - 1) ret
-              | _ -> ty
-            in
-            let actual_return_type =
-              extract_return_type num_explicit_params body_type
-            in
-            return [ (actual_return_type, simplified_t) ]
+            return [ (result_after num_explicit_params body_type, simplified_t) ]
         | None -> return []
       in
 
       (* Combine all equations *)
       let all_equations =
         body_equations @ pattern_equations @ annotation_equations
-        @ return_type_equations @ class_link_equations
+        @ return_type_equations
         @ rec_constraints @ [ pattern_body_constraint ]
       in
       last_defn_equations := all_equations;
@@ -2623,14 +2570,11 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
           all_equations env type_env body_type
       in
 
-      (* Create new environment with pattern bindings using bind_static *)
-      let new_bindings =
-        match bind_static pat generalized_type with
-        | Some bindings ->
-            (* Use pattern_env to ensure we have all the variables *)
-            let var_names = List.map fst pattern_env in
-            List.filter (fun (id, _) -> List.mem id var_names) bindings
-        | None -> failwith "Pattern binding failed"
+      let- new_bindings =
+        bind_names pat pattern_env generalized_type
+          (generalize ~restricted:(may_make_reference env body)
+             ~class_preds:(p_body @ explicit_class_constraints)
+             all_equations env type_env)
       in
 
       record_reference_makers env new_bindings [ body ];
@@ -2657,9 +2601,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
       (* Create the recursive environment with all names *)
       let rec_env =
         List.fold_left
-          (fun acc_env (_, _, pattern_env, _, fresh_type) ->
-            List.map (fun (id, _) -> (id, Mono fresh_type)) pattern_env
-            @ acc_env)
+          (fun acc_env (_, _, pattern_env, _, _) -> pattern_env @ acc_env)
           env patterns_and_fresh_types
       in
 
@@ -2678,7 +2620,6 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
       let explicit = List.concat_map (fun (_, cs, _, _, _, _) -> cs) defns in
       let p_bodies = !pending_expression_class_preds in
       pending_expression_class_preds := [];
-      let class_link_equations = class_constraint_link_equations p_bodies explicit in
 
       (* Generate constraints for each definition *)
       let all_equations =
@@ -2697,50 +2638,55 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
 
       (* Handle type annotations if present *)
       let- annotation_equations =
+        let equation ty = function
+          | None -> return []
+          | Some t ->
+              let- t = instantiate_and_simplify t type_env in
+              return [ (ty, t) ]
+        in
         let rec process_annotations acc = function
-          | (_, pattern_type, _, _, _) :: pats_rest, (_, _, type_annotation, _, _, _) :: defns_rest ->
-              let- annot_eqs =
-                match type_annotation with
-                | Some t ->
-                    let- simplified_t = instantiate_and_simplify t type_env in
-                    return [ (pattern_type, simplified_t) ]
-                | None -> return []
-              in
-              process_annotations (annot_eqs @ acc) (pats_rest, defns_rest)
+          | ( (_, pattern_type, _, _, _) :: pats,
+              (_, _, annotation, _, result, n) :: defns,
+              (body_type, _) :: bodies ) ->
+              let- of_value = equation pattern_type annotation in
+              let- of_result = equation (result_after n body_type) result in
+              process_annotations (of_value @ of_result @ acc) (pats, defns, bodies)
           | _ -> return (List.rev acc)
         in
-        process_annotations [] (patterns_and_fresh_types, defns)
+        process_annotations [] (patterns_and_fresh_types, defns, all_body_results)
       in
 
-      let all_equations = all_equations @ annotation_equations @ class_link_equations in
+      let all_equations = all_equations @ annotation_equations in
       last_defn_equations := all_equations;
 
-      (* Generalize all the types. Use [rec_env] (not outer [env]) so the
-         recursive placeholders and their type variables are not mistaken for
-         free variables to quantify (e.g. [is_odd : Int -> a] instead of
-         [Int -> Bool]). *)
+      (* Generalize all the types, under the equations of the whole group. *)
+      let generalize_one t =
+        let- t =
+          generalize
+            ~restricted:(List.exists (fun (_, _, _, b, _, _) -> may_make_reference env b) defns)
+            ~class_preds:(p_bodies @ explicit) all_equations env type_env t
+        in
+        return (own_predicates t)
+      in
       let- generalized_types =
         let rec generalize_all acc = function
           | [] -> return (List.rev acc)
           | (body_type, _) :: rest ->
-              let- gen_type =
-                generalize
-                  ~restricted:(List.exists (fun (_, _, _, b, _, _) -> may_make_reference env b) defns)
-                  ~class_preds:(p_bodies @ explicit) all_equations rec_env type_env body_type
-              in
-              generalize_all (own_predicates gen_type :: acc) rest
+              let- gen_type = generalize_one body_type in
+              generalize_all (gen_type :: acc) rest
         in
         generalize_all [] all_body_results
       in
 
       (* Create bindings for all definitions *)
-      let all_bindings =
-        List.fold_left2
-          (fun acc (pat, _, _, _, _) gen_type ->
-            match bind_static pat gen_type with
-            | Some bindings -> bindings @ acc
-            | None -> failwith "Pattern binding failed in mutual recursion")
-          [] patterns_and_fresh_types generalized_types
+      let- all_bindings =
+        let rec bind acc = function
+          | (pat, _, pattern_env, _, _) :: pats, t :: ts ->
+              let- names = bind_names pat pattern_env t generalize_one in
+              bind (names @ acc) (pats, ts)
+          | _ -> return acc
+        in
+        bind [] (patterns_and_fresh_types, generalized_types)
       in
 
       record_reference_makers env all_bindings (List.map (fun (_, _, _, b, _, _) -> b) defns);
@@ -2749,337 +2695,39 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
       match params with
       | [ p ] ->
           let w = forge_written_param p in
-          let bindings =
-            List.map
-              (fun (mname, mty, dispatch_cls) ->
-                ( mname,
-                  PolyType
-                    (w, Constrained ([ (dispatch_cls, TypeVar w) ], Mono mty))
-                ))
-              methods
+          (* For all types in place of the parameter, and of the method's
+             other variables *)
+          let scheme (name, t, trait) =
+            let others =
+              List.filter_map (function TypeVar v when not (String.equal v w) -> Some v | _ -> None) (get_type_vars t)
+              |> List.sort_uniq compare
+            in
+            ( name,
+              PolyType
+                ( w,
+                  List.fold_right
+                    (fun v t -> PolyType (v, t))
+                    others
+                    (Constrained ([ (trait, TypeVar w) ], Mono t)) ) )
           in
-          return (bindings, [], [])
+          return (List.map scheme methods, [], [])
       | _ -> return ([], [], []))
   | CTypeAlias (name, params, body) ->
       (* Add the type alias to the type environment *)
       return ([], [ (name, params, body) ], [])
-  | CSumType (type_name, type_params, constructors) ->
-      (* Add the sum type to the type environment *)
-      (* Represent sum types as CTypeApp with their type parameters *)
-      let sum_type_body =
-        CTypeApp (type_name, List.map (fun p -> TypeVar p) type_params)
-      in
-      let type_env_entry = [ (type_name, type_params, sum_type_body) ] in
-
-      (* Create constructor bindings in static_env *)
-      (* Each constructor is a function: payload_type -> SumType<params> *)
-      (* For nullary constructors, they're just values of type SumType<params> *)
-      let constructor_bindings =
-        List.map
-          (fun (cons_name, payload_type_opt) ->
-            let sum_type_app =
-              CTypeApp (type_name, List.map (fun p -> TypeVar p) type_params)
-            in
-            (* Helper function to wrap a type in PolyType quantifiers for each
-               type parameter *)
-            let rec make_poly_type_nullary params_left sum_type =
-              match params_left with
-              | [] -> Mono sum_type
-              | param :: rest ->
-                  PolyType (param, make_poly_type_nullary rest sum_type)
-            in
-            match payload_type_opt with
-            | None ->
-                (* Nullary constructor - wrap in PolyType if there are type
-                   parameters *)
-                (cons_name, make_poly_type_nullary type_params sum_type_app)
-            | Some payload_type ->
-                (* Constructor with payload - function type *)
-                let payload_mono =
-                  match payload_type with
-                  | Mono m -> m
-                  | PolyType _ | Constrained _ ->
-                      failwith "Constructor payload cannot be polymorphic"
-                in
-                (* First, simplify the payload type to expand type aliases *)
-                let payload_simplified =
-                  match simplify_mono_type payload_mono type_env with
-                  | Ok t -> t
-                  | Error _ ->
-                      payload_mono (* If simplification fails, use original *)
-                in
-                (* Convert TypeName references to type parameters into
-                   TypeVar *)
-                let rec convert_params_to_vars t =
-                  match t with
-                  | TypeName v when List.mem v type_params -> TypeVar v
-                  | TypeVar v ->
-                      (* Extract variable name from $written(x) format *)
-                      let var_name =
-                        if String.length v > 9 && String.sub v 0 9 = "$written("
-                        then String.sub v 9 (String.length v - 10)
-                        else v
-                      in
-                      if List.mem var_name type_params then TypeVar var_name
-                      else TypeVar v
-                  | FunctionType (t1, t2) ->
-                      FunctionType
-                        (convert_params_to_vars t1, convert_params_to_vars t2)
-                  | VectorType ts ->
-                      VectorType (List.map convert_params_to_vars ts)
-                  | CListType t -> CListType (convert_params_to_vars t)
-                  | CTypeApp (name, args) ->
-                      CTypeApp (name, List.map convert_params_to_vars args)
-                  | RecordType fields ->
-                      RecordType
-                        (List.map
-                           (fun (n, t) -> (n, convert_params_to_vars t))
-                           fields)
-                  | _ -> t
-                in
-                let payload_with_vars =
-                  convert_params_to_vars payload_simplified
-                in
-                (* Create polymorphic type: ∀params. payload ->
-                   SumType<params> *)
-                let rec make_poly_type params_left payload sum_type =
-                  match params_left with
-                  | [] -> Mono (FunctionType (payload, sum_type))
-                  | param :: rest ->
-                      PolyType (param, make_poly_type rest payload sum_type)
-                in
-                ( cons_name,
-                  make_poly_type type_params payload_with_vars sum_type_app ))
-          constructors
-      in
+  | CSumType (name, params, constructors) ->
+      let whole = CTypeApp (name, List.map (fun p -> TypeVar p) params) in
+      return (sum_types type_env [ (name, params, whole, constructors) ])
+  | CSumTypeRec (name, params, constructors) ->
+      let whole = FixedPoint (name, CTypeApp (name, List.map (fun p -> TypeVar p) params)) in
+      return (sum_types type_env [ (name, params, whole, constructors) ])
+  | CSumTypeRecMutRec types ->
       return
-        ( constructor_bindings,
-          type_env_entry,
-          [ (type_name, type_params, constructors) ] )
-  | CSumTypeRec (type_name, type_params, constructors) ->
-      (* Recursive sum types use FixedPoint (μ) to represent the recursion *)
-      (* For type rec List<a> = | Nil | Cons of a * List<a> *)
-      (* We represent this as: ∀a. μList. (Nil | Cons of (a, List<a>)) *)
-
-      (* Create a FixedPoint body for the type environment *)
-      (* For recursive types, we use μtype_name. CTypeApp(type_name, params) *)
-      let sum_type_app =
-        CTypeApp (type_name, List.map (fun p -> TypeVar p) type_params)
-      in
-      let fixedpoint_body = FixedPoint (type_name, sum_type_app) in
-      let type_env_entry = [ (type_name, type_params, fixedpoint_body) ] in
-      (* Extend type environment with the current type so it can be referenced
-         in payloads *)
-      let extended_type_env = type_env_entry @ type_env in
-
-      (* Create constructor bindings *)
-      (* For recursive types, the type is μtype_name.body *)
-      let constructor_bindings =
-        List.map
-          (fun (cons_name, payload_type_opt) ->
-            (* The sum type application (e.g., List<a>) *)
-            let sum_type_app =
-              CTypeApp (type_name, List.map (fun p -> TypeVar p) type_params)
-            in
-            match payload_type_opt with
-            | None ->
-                (* Nullary constructor - just the sum type *)
-                (* Wrap in polymorphic type if there are parameters *)
-                let rec make_poly params_left =
-                  match params_left with
-                  | [] -> Mono sum_type_app
-                  | param :: rest -> PolyType (param, make_poly rest)
-                in
-                (cons_name, make_poly type_params)
-            | Some payload_type ->
-                (* Constructor with payload *)
-                let payload_mono =
-                  match payload_type with
-                  | Mono m -> m
-                  | PolyType _ | Constrained _ ->
-                      failwith "Constructor payload cannot be polymorphic"
-                in
-                (* First, simplify the payload type to expand type aliases *)
-                (* Use extended_type_env so the recursive type can be referenced *)
-                let payload_simplified =
-                  match simplify_mono_type payload_mono extended_type_env with
-                  | Ok t -> t
-                  | Error _ ->
-                      payload_mono (* If simplification fails, use original *)
-                in
-                (* Convert TypeName references to type parameters into TypeVar,
-                   and references to the recursive type itself into the proper
-                   type application *)
-                let rec convert_params_to_vars t =
-                  match t with
-                  | TypeName v when v = type_name ->
-                      (* Reference to the recursive type itself *)
-                      sum_type_app
-                  | TypeName v when List.mem v type_params -> TypeVar v
-                  | TypeVar v ->
-                      (* Extract variable name from $written(x) format *)
-                      let var_name =
-                        if String.length v > 9 && String.sub v 0 9 = "$written("
-                        then String.sub v 9 (String.length v - 10)
-                        else v
-                      in
-                      if List.mem var_name type_params then TypeVar var_name
-                      else TypeVar v
-                  | FunctionType (t1, t2) ->
-                      FunctionType
-                        (convert_params_to_vars t1, convert_params_to_vars t2)
-                  | VectorType ts ->
-                      VectorType (List.map convert_params_to_vars ts)
-                  | CListType t -> CListType (convert_params_to_vars t)
-                  | CTypeApp (name, args) ->
-                      CTypeApp (name, List.map convert_params_to_vars args)
-                  | FixedPoint (name, body) ->
-                      FixedPoint (name, convert_params_to_vars body)
-                  | RecordType fields ->
-                      RecordType
-                        (List.map
-                           (fun (n, t) -> (n, convert_params_to_vars t))
-                           fields)
-                  | _ -> t
-                in
-                let payload_with_vars =
-                  convert_params_to_vars payload_simplified
-                in
-                (* Create polymorphic type: ∀params. payload ->
-                   SumType<params> *)
-                let rec make_poly_type params_left payload sum_type =
-                  match params_left with
-                  | [] -> Mono (FunctionType (payload, sum_type))
-                  | param :: rest ->
-                      PolyType (param, make_poly_type rest payload sum_type)
-                in
-                ( cons_name,
-                  make_poly_type type_params payload_with_vars sum_type_app ))
-          constructors
-      in
-      return
-        ( constructor_bindings,
-          type_env_entry,
-          [ (type_name, type_params, constructors) ] )
-    | CSumTypeRecMutRec types ->
-      (* Mutually recursive sum types - similar to CSumTypeRec but for multiple types *)
-      (* For type rec Even = | Zero | SuccE of Odd and Odd = | SuccO of Even *)
-      (* We represent each type as: μTypeName. CTypeApp(TypeName, params) *)
-
-      (* Step 1: Create type environment entries for all types *)
-      let type_env_entries =
-        List.map
-          (fun (type_name, type_params, _) ->
-            let sum_type_app =
-              CTypeApp (type_name, List.map (fun p -> TypeVar p) type_params)
-            in
-            let fixedpoint_body = FixedPoint (type_name, sum_type_app) in
-            (type_name, type_params, fixedpoint_body))
-          types
-      in
-
-      (* Step 2: Extend type environment with all types so they can reference
-         each other *)
-      let extended_type_env = type_env_entries @ type_env in
-
-      (* Step 3: Create constructor bindings for all types *)
-      let all_constructor_bindings =
-        List.concat_map
-          (fun (type_name, type_params, constructors) ->
-            let sum_type_app =
-              CTypeApp (type_name, List.map (fun p -> TypeVar p) type_params)
-            in
-            List.map
-              (fun (cons_name, payload_type_opt) ->
-                match payload_type_opt with
-                | None ->
-                    (* Nullary constructor *)
-                    let rec make_poly params_left =
-                      match params_left with
-                      | [] -> Mono sum_type_app
-                      | param :: rest -> PolyType (param, make_poly rest)
-                    in
-                    (cons_name, make_poly type_params)
-                | Some payload_type ->
-                    (* Constructor with payload *)
-                    let payload_mono =
-                      match payload_type with
-                      | Mono m -> m
-                      | PolyType _ | Constrained _ ->
-                          failwith "Constructor payload cannot be polymorphic"
-                    in
-                    (* Simplify the payload type using extended environment *)
-                    let payload_simplified =
-                      match
-                        simplify_mono_type payload_mono extended_type_env
-                      with
-                      | Ok t -> t
-                      | Error _ -> payload_mono
-                    in
-                    (* Convert TypeName references to the proper types *)
-                    (* This function needs to handle references to ANY of the mutually recursive types *)
-                    let all_type_names =
-                      List.map (fun (name, _, _) -> name) types
-                    in
-                    let rec convert_params_to_vars t =
-                      match t with
-                      | TypeName v when List.mem v all_type_names ->
-                          (* Reference to one of the mutually recursive types *)
-                          (* Find its type parameters *)
-                          let _, found_params, _ =
-                            List.find
-                              (fun (name, _, _) -> name = v)
-                              type_env_entries
-                          in
-                          CTypeApp
-                            (v, List.map (fun p -> TypeVar p) found_params)
-                      | TypeName v when List.mem v type_params -> TypeVar v
-                      | TypeVar v ->
-                          (* Extract variable name from $written(x) format *)
-                          let var_name =
-                            if
-                              String.length v > 9
-                              && String.sub v 0 9 = "$written("
-                            then String.sub v 9 (String.length v - 10)
-                            else v
-                          in
-                          if List.mem var_name type_params then TypeVar var_name
-                          else TypeVar v
-                      | FunctionType (t1, t2) ->
-                          FunctionType
-                            ( convert_params_to_vars t1,
-                              convert_params_to_vars t2 )
-                      | VectorType ts ->
-                          VectorType (List.map convert_params_to_vars ts)
-                      | CListType t -> CListType (convert_params_to_vars t)
-                      | CTypeApp (name, args) ->
-                          CTypeApp (name, List.map convert_params_to_vars args)
-                      | FixedPoint (name, body) ->
-                          FixedPoint (name, convert_params_to_vars body)
-                      | RecordType fields ->
-                          RecordType
-                            (List.map
-                               (fun (n, t) -> (n, convert_params_to_vars t))
-                               fields)
-                      | _ -> t
-                    in
-                    let payload_with_vars =
-                      convert_params_to_vars payload_simplified
-                    in
-                    (* Create polymorphic type *)
-                    let rec make_poly_type params_left payload sum_type =
-                      match params_left with
-                      | [] -> Mono (FunctionType (payload, sum_type))
-                      | param :: rest ->
-                          PolyType (param, make_poly_type rest payload sum_type)
-                    in
-                    ( cons_name,
-                      make_poly_type type_params payload_with_vars sum_type_app
-                    ))
-              constructors)
-          types
-      in
-        return (all_constructor_bindings, type_env_entries, types)
+        (sum_types type_env
+           (List.map
+              (fun (name, params, constructors) ->
+                (name, params, FixedPoint (name, CTypeApp (name, List.map (fun p -> TypeVar p) params)), constructors))
+              types))
   with
   | TypeFailure ->
       let detail = match clash_detail () with "" -> "" | clash -> clash ^ "\n  in: " in
@@ -3147,6 +2795,10 @@ and simplify_mono_type (t : mono_type) (type_env : type_env) :
   | TypeName v -> (
       (* Look up and evaluate the type definition *)
       match List.find_opt (fun (n, _, _) -> n = v) type_env with
+      | Some (_, (_ :: _ as params), _) ->
+          Error
+            (OtherError
+               (Printf.sprintf "Type %s expects %d arguments, got 0" v (List.length params)))
       | Some type_def -> (
           let _, _, t = type_def in
           (* Check if this is a recursive sum type (FixedPoint) *)
@@ -3368,19 +3020,6 @@ let subst_methods_with_dict_access ~(dict_param : string)
         EBindMutRec
           ( List.map (fun (p, a, e, r, n) -> (p, a, go e, r, n)) bs,
             go body )
-    | EBlock parts ->
-        EBlock
-          (List.map
-             (function
-               | Expr e -> Expr (go e)
-               | Defn d -> (
-                   match d with
-                   | CDefn (p, cs, a, b, r, n) ->
-                       Defn (CDefn (p, cs, a, go b, r, n))
-                   | CDefnRec (p, cs, a, b, r, n) ->
-                       Defn (CDefnRec (p, cs, a, go b, r, n))
-                   | other -> Defn other))
-             parts)
     | ETernary (e1, e2, e3) -> ETernary (go e1, go e2, go e3)
     | ESwitch (e, br, w) ->
         ESwitch (go e, List.map (fun (p, ee) -> (p, go ee)) br, w)
@@ -3556,15 +3195,6 @@ let rec elaborate_expr_legacy ?(rewrite_constrained_calls = false)
         EBindMutRec
           ( List.map (fun (p, a, e, r, n) -> (p, a, aux shadowed' e, r, n)) bs,
             aux shadowed' body )
-    | EBlock parts ->
-        EBlock
-          (List.map
-             (function
-               | Expr e -> Expr (aux shadowed e)
-               | Defn d ->
-                   Defn
-                     (elaborate_defn_legacy ~rewrite_constrained_calls static_env type_env d))
-             parts)
     | ETernary (e1, e2, e3) ->
         ETernary (aux shadowed e1, aux shadowed e2, aux shadowed e3)
     | ESwitch (e, br, w) ->
@@ -4072,29 +3702,6 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                 let body = elab scope (without names) body in
                 locals := saved;
                 EBindMutRec (bs, body)
-            | EBlock parts ->
-                let rec go recs = function
-                  | [] -> []
-                  | Expr ex :: rest -> Expr (elab scope recs ex) :: go recs rest
-                  | Defn dd :: rest ->
-                      (* Local definitions in blocks are re-elaborated as
-                         expressions where possible. *)
-                      let names =
-                        match dd with
-                        | CDefn (p, _, _, _, _, _) | CDefnRec (p, _, _, _, _, _) -> pat_bound p
-                        | CDefnMutRec ds -> List.concat_map (fun (p, _, _, _, _, _) -> pat_bound p) ds
-                        | _ -> []
-                      in
-                      let dd' =
-                        match dd with
-                        | CDefn (p, cs, a, b, r, n) -> CDefn (p, cs, a, elab scope recs b, r, n)
-                        | CDefnRec (p, cs, a, b, r, n) ->
-                            CDefnRec (p, cs, a, elab scope (List.filter (fun (k, _) -> not (List.mem k names)) recs) b, r, n)
-                        | other -> other
-                      in
-                      Defn dd' :: go (List.filter (fun (k, _) -> not (List.mem k names)) recs) rest
-                in
-                EBlock (go recs parts)
             | ETernary (a, b, c) -> ETernary (elab scope recs a, elab scope recs b, elab scope recs c)
             | ESwitch (scr, brs, w) ->
                 ESwitch

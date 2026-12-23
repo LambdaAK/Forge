@@ -276,18 +276,6 @@ let rec exists_free ?(bound = []) (wanted : string -> bool) (e : c_expr) : bool 
   | EBindMutRec (bs, body) ->
       let under = under_all (List.map (fun (p, _, _, _, _) -> p) bs) in
       List.exists (fun (_, _, e1, _, _) -> under e1) bs || under body
-  | EBlock parts -> (
-      match parts with
-      | [] -> false
-      | Expr e :: rest -> go e || go (EBlock rest)
-      | Defn d :: rest -> (
-          match d with
-          | CDefn (p, _, _, b, _, _) -> go b || under p (EBlock rest)
-          | CDefnRec (p, _, _, b, _, _) -> under p b || under p (EBlock rest)
-          | CDefnMutRec ds ->
-              let under = under_all (List.map (fun (p, _, _, _, _, _) -> p) ds) in
-              List.exists (fun (_, _, _, b, _, _) -> under b) ds || under (EBlock rest)
-          | _ -> go (EBlock rest)))
   | ETernary (a, b, c) -> go a || go b || go c
   | ESwitch (s, brs, _) -> go s || List.exists (fun (p, b) -> under p b) brs
   | EVector es -> List.exists go es
@@ -400,26 +388,23 @@ and condense_sub_pat : sub_pat -> c_pat = function
 (** A block [{ s1; ...; sn }] is a chain of local definitions and statements:
     [let p = e] scopes over the rest of the block, a statement is evaluated
     for its effect ([let _ = e in ...]), and the block's value is that of its
-    last part ([()] if that is a definition). Blocks that declare types keep
-    their block form. *)
+    last part ([()] if that is a definition). *)
+let rec whole_type (n : int) (t : mono_type) : mono_type =
+  if n = 0 then t else FunctionType (fresh_type_var (), whole_type (n - 1) t)
+
 let rec block_to_lets (parts : c_expr_or_c_defn list) : c_expr =
-  let is_value_part = function
-    | Expr _ | Defn (CDefn _ | CDefnRec _ | CDefnMutRec _) -> true
-    | Defn _ -> false
-  in
-  if not (List.for_all is_value_part parts) then EBlock parts
-  else
-    match parts with
+  let whole n = Stdlib.Option.map (function Mono t -> Mono (whole_type n t) | t -> t) in
+  match parts with
     | [] -> EUnit
     | [ Expr e ] -> e
     | Expr e :: rest -> EBind (CWildcardPat, None, e, block_to_lets rest, None)
-    | Defn (CDefn (p, _, ann, e1, rt, _)) :: rest -> EBind (p, ann, e1, block_to_lets rest, rt)
-    | Defn (CDefnRec (p, _, ann, e1, rt, _)) :: rest ->
-        EBindRec (p, ann, e1, block_to_lets rest, rt)
+    | Defn (CDefn (p, _, ann, e1, rt, n)) :: rest -> EBind (p, ann, e1, block_to_lets rest, whole n rt)
+    | Defn (CDefnRec (p, _, ann, e1, rt, n)) :: rest ->
+        EBindRec (p, ann, e1, block_to_lets rest, whole n rt)
     | Defn (CDefnMutRec ds) :: rest ->
         EBindMutRec
-          (List.map (fun (p, _, ann, e1, rt, n) -> (p, ann, e1, rt, n)) ds, block_to_lets rest)
-    | Defn _ :: _ -> EBlock parts
+          (List.map (fun (p, _, ann, e1, rt, n) -> (p, ann, e1, whole n rt, n)) ds, block_to_lets rest)
+    | Defn _ :: _ -> failwith "a type cannot be declared inside a block"
 
 (* A top-level binding has no body to check annotations in. *)
 let condense_top_pat (p : pat) : c_pat =
@@ -429,7 +414,7 @@ let condense_top_pat (p : pat) : c_pat =
   let found = !pat_annots <> [] in
   pat_annots := saved;
   if found then
-    failwith "syntax error: annotate a top-level definition as a whole, as in `let ((a, b) : (Int, Int)) = ...`"
+    failwith "syntax error: annotate this definition as a whole, as in `let ((a, b) : (Int, Int)) = ...`"
   else cp
 
 let rec condense_defn : defn -> c_defn = function
@@ -581,12 +566,8 @@ let rec condense_defn : defn -> c_defn = function
           types
       in
       CSumTypeRecMutRec condensed_types
-  | ClassDef _ ->
-      failwith
-        "internal: ClassDef must be condensed via Condense.condense_program"
-  | InstanceDef _ ->
-      failwith
-        "internal: InstanceDef must be condensed via Condense.condense_program"
+  | ClassDef _ -> failwith "a trait cannot be declared inside a block"
+  | InstanceDef _ -> failwith "an impl cannot be written inside a block"
   | MacroDef _ ->
       failwith "internal: MacroDef must be expanded before condense_defn"
   | ModDef _ ->
@@ -665,7 +646,7 @@ and condense_expr : expr -> c_expr = function
       let a = condense_expr e1 in
       EBind (p, t, a, check (condense_expr e2), rt)
   | BindRec (pat, cto, e1, e2, return_type) ->
-      let p = condense_pat pat in
+      let p = condense_top_pat pat in
       let t = condense_type_opt cto in
       let rt = condense_type_opt return_type in
       let a = condense_expr e1 in
@@ -678,7 +659,7 @@ and condense_expr : expr -> c_expr = function
       let condensed_bindings =
         List.map
           (fun (pat, cto, e1, return_type, num_explicit_params) ->
-            let p = condense_pat pat in
+            let p = condense_top_pat pat in
             let t = condense_type_opt cto in
             let rt = condense_type_opt return_type in
             let a = condense_expr e1 in
@@ -816,7 +797,7 @@ and condense_factor : factor -> c_expr = function
       EListEnumeration (a, condense_expr e2)
   | ListComprehension (e, generators) ->
       let body = condense_expr e in
-      EListComprehension (body, List.map condense_generator generators)
+      EListComprehension (body, List.concat_map condense_generator generators)
   | RecordLit fields ->
       ERecordLit
         (List.map
@@ -855,7 +836,7 @@ and condense_factor_type : factor_type -> mono_type = function
       | Some _ -> ignore (pop_id_pos i));
       (* When converting a type var, we add the prefix `$written$_` so that the
          name will not conflict with any internal type variables that we use. *)
-      TypeVar ("$written(" ^ i ^ ")")
+      if String.equal i "_" then fresh_type_var () else TypeVar ("$written(" ^ i ^ ")")
   | TypeName t ->
       pop_named "type_ref" t;
       TypeName t
@@ -896,9 +877,13 @@ and condense_type : compound_type -> c_type = function
       let mono_t = condense_compound_type ct in
       Mono mono_t
 
-and condense_generator ((pat, expr) : generator) : c_pat * c_expr =
-  let p = condense_pat pat in
-  (p, condense_expr expr)
+(* The annotations inside the pattern are checked by a guard after it. *)
+and condense_generator ((pat, expr) : generator) : (c_pat * c_expr) list =
+  let p, check = condense_annotated_pat pat in
+  let source = condense_expr expr in
+  match check (EBool true) with
+  | EBool _ -> [ (p, source) ]
+  | guard -> [ (p, source); (CBoolPat true, EBop (CCons, guard, ENil)) ]
 
 and cons_from_list : c_expr list -> c_expr = function
   | [] -> ENil
@@ -928,20 +913,21 @@ let rec subst_c_expr (sub : (string * c_expr) list) (e : c_expr) : c_expr =
       EBindMutRec
         (List.map (fun (p, t, e1, r, n) -> (p, t, subst_c_expr sub' e1, r, n)) bs,
          subst_c_expr sub' body)
-  | EBlock parts ->
-      EBlock
-        (List.map
-           (function
-             | Expr ex -> Expr (s ex)
-             | Defn d -> Defn d)
-           parts)
   | ETernary (a, b, c) -> ETernary (s a, s b, s c)
   | ESwitch (scr, brs, w) ->
       ESwitch (s scr, List.map (fun (p, e') -> (p, subst_c_expr (remove_captured p) e')) brs, w)
   | EBop (op, a, b) -> EBop (op, s a, s b)
   | EVector es -> EVector (List.map s es)
   | EListComprehension (e, gens) ->
-      EListComprehension (s e, List.map (fun (p, ge) -> (p, s ge)) gens)
+      (* Each generator binds its names in the ones after it and in [e]. *)
+      let sub', gens =
+        List.fold_left_map
+          (fun sub (p, ge) ->
+            let bound = c_pat_bound_vars p in
+            (List.filter (fun (k, _) -> not (List.mem k bound)) sub, (p, subst_c_expr sub ge)))
+          sub gens
+      in
+      EListComprehension (subst_c_expr sub' e, gens)
   | ERecordLit fs -> ERecordLit (List.map (fun (n, e') -> (n, s e')) fs)
   | ERecordUpdate (e', fs) ->
       ERecordUpdate (s e', List.map (fun (n, e'') -> (n, s e'')) fs)
@@ -967,39 +953,7 @@ let internal_tc_id (dispatch_cls : string) (meth : string) : string =
   "__forge_tc_" ^ dispatch_cls ^ "_" ^ sanitize_method_internal meth
 
 (** Whether [e] mentions [id] as [EId] (trait dict internals are unique). *)
-let rec expr_refs_c_id (id : string) (e : c_expr) : bool =
-  match e with
-  | EId (s, _) -> String.equal s id
-  | EApp (a, b) -> expr_refs_c_id id a || expr_refs_c_id id b
-  | EFunction (_, _, b) -> expr_refs_c_id id b
-  | EBind (_, _, e1, e2, _) -> expr_refs_c_id id e1 || expr_refs_c_id id e2
-  | EBindRec (_, _, e1, e2, _) -> expr_refs_c_id id e1 || expr_refs_c_id id e2
-  | EBindMutRec (bs, body) ->
-      List.exists (fun (_, _, e1, _, _) -> expr_refs_c_id id e1) bs
-      || expr_refs_c_id id body
-  | EBlock parts ->
-      List.exists
-        (function
-          | Expr ex -> expr_refs_c_id id ex
-          | Defn _ -> false)
-        parts
-  | ETernary (a, b, c) ->
-      expr_refs_c_id id a || expr_refs_c_id id b || expr_refs_c_id id c
-  | ESwitch (scr, brs, _) ->
-      expr_refs_c_id id scr
-      || List.exists (fun (_, e') -> expr_refs_c_id id e') brs
-  | EBop (_, a, b) -> expr_refs_c_id id a || expr_refs_c_id id b
-  | EVector es -> List.exists (expr_refs_c_id id) es
-  | EListComprehension (e, gens) ->
-      expr_refs_c_id id e
-      || List.exists (fun (_, ge) -> expr_refs_c_id id ge) gens
-  | ERecordLit fs -> List.exists (fun (_, e') -> expr_refs_c_id id e') fs
-  | ERecordUpdate (e', fs) ->
-      expr_refs_c_id id e'
-      || List.exists (fun (_, e'') -> expr_refs_c_id id e'') fs
-  | EFieldAccess (e', _) -> expr_refs_c_id id e'
-  | EListEnumeration (a, b) -> expr_refs_c_id id a || expr_refs_c_id id b
-  | EBool _ | EString _ | EUnit | EInt _ | EChar _ | EFloat _ | ENil -> false
+let expr_refs_c_id : string -> c_expr -> bool = mentions_free
 
 (** Order methods for dict binding: dependencies (other methods' internal ids in
     the rhs) come earlier. Self-reference is excluded (handled via [EBindRec]).
@@ -1328,6 +1282,12 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
             | [ p ] ->
                 let inst_mono = expand_aliases (condense_compound_type inst_ct) in
                 let arity = List.assoc p entry.param_arities in
+                (* [impl C for List], where [C] is for an [f<a>], is [impl C for [a]]. *)
+                let inst_mono =
+                  match inst_mono with
+                  | TypeName "List" when arity = 1 -> CListType (TypeVar "$written(a)")
+                  | t -> t
+                in
                 Type_arity.validate_impl_head ~class_name:cls
                   ~required_arity:arity ~seen_ctors inst_mono;
                 let w = Type_arity.written_param_var p in

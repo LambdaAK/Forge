@@ -86,7 +86,6 @@ and user_defn_line (fr : front) (d : Cexpr.c_defn) : int option =
     | EVector es -> first es
     | ERecordLit fs -> first (List.map snd fs)
     | EFieldAccess (a, _) -> first_pos a
-    | EBlock parts -> List.find_map (function Expr x -> first_pos x | Defn _ -> None) parts
     | _ -> None
   in
   let body_line () =

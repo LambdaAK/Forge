@@ -1,0 +1,18 @@
+// Prints the core trees of programs, without the prelude's part:
+//   forge build selfhost/simple.forge -o simple && ./simple prelude/prelude.forge FILE...
+
+import "traits.forge"
+
+let print_core prelude file = {
+  println ("== " ^ file);
+  let program = load_program prelude file;
+  case !problem do
+  | Some message -> println ("error: " ^ message)
+  | None ->
+      for_each (fn (line, d) -> println (node (quoted (place line)) [core_defn_text d])) (drop program.prelude_size program.defns)
+}
+
+let () =
+  case args () do
+  | prelude_file :: rest -> let prelude = load_prelude prelude_file in for_each (print_core prelude) rest
+  | [] -> println "usage: simple PRELUDE FILE..."

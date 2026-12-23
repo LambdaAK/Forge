@@ -255,7 +255,6 @@ let rec first_offset (e : c_expr) : int option =
   | EFunction (_, _, b) | EFieldAccess (b, _) -> first_offset b
   | EBind (_, _, a, b, _) | EBindRec (_, _, a, b, _) -> first [ a; b ]
   | EBindMutRec (bs, b) -> first (List.map (fun (_, _, e, _, _) -> e) bs @ [ b ])
-  | EBlock _ -> None
   | ETernary (a, b, c) -> first [ a; b; c ]
   | ESwitch (s, brs, _) -> first (s :: List.map snd brs)
   | EVector es -> first es
@@ -312,14 +311,6 @@ let check_defn (cx : ctx) (d : c_defn) : warning list =
     | EBindMutRec (bs, b) ->
         List.iter (fun (_, _, e, _, _) -> walk e) bs;
         walk b
-    | EBlock parts ->
-        List.iter
-          (function
-            | Expr x -> walk x
-            | Defn (CDefn (_, _, _, x, _, _) | CDefnRec (_, _, _, x, _, _)) -> walk x
-            | Defn (CDefnMutRec ds) -> List.iter (fun (_, _, _, x, _, _) -> walk x) ds
-            | Defn _ -> ())
-          parts
     | ETernary (a, b, c) ->
         walk a;
         walk b;
