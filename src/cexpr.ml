@@ -170,6 +170,7 @@ and value =
           instance shape. Stores already-applied arguments. *)
   | TypeClassMethodPending of string * string * value list
   | VariantValue of string * value option
+  | Contents of value ref  (** what a [Ref] holds: the payload of its constructor *)
   | RecordValue of (string * value) list
   | EnvIndex of (string, value) Hashtbl.t
       (** Not a value: an entry of an environment holding every binding after
@@ -184,6 +185,10 @@ and builtin_function =
   | WriteFile of bool  (** whether to append *)
   | WriteFilePartial of bool * string
   | Args
+  | Assign
+  | AssignPartial of value
+  | RunCommand
+  | RunCommandPartial of string
   | Exit
   | StrToFloat
   | IntToString

@@ -77,7 +77,8 @@ type token_type =
   | Use
   | Import
   | MacroRules
-  | Bang
+  | Bang  (** directly after a name: a macro call, [name!(...)] *)
+  | Deref  (** any other [!]: the contents of a reference *)
   | Dollar
 
 type token = {
@@ -173,6 +174,7 @@ let string_of_token_type : token_type -> string = function
   | Import -> "<import>"
   | MacroRules -> "<macro_rules>"
   | Bang -> "<bang>"
+  | Deref -> "<deref>"
   | Dollar -> "<dollar>"
 [@@coverage off]
 
@@ -253,7 +255,7 @@ let source_of_token_type : token_type -> string = function
   | Use -> "use"
   | Import -> "import"
   | MacroRules -> "macro_rules"
-  | Bang -> "!"
+  | Bang | Deref -> "!"
   | Dollar -> "$"
 [@@coverage off]
 
@@ -604,6 +606,7 @@ let multi_char_sequences =
     ([ '('; ')' ], Unit);
     ([ '.'; '.'; '.' ], Enum);
     ([ ':'; ':' ], ConsToken);
+    ([ ':'; '=' ], Assign);
     (* [|>] before [|] so [|>] is not split into [|] + [>] *)
     ([ '|'; '>' ], Pipeline);
     ([ '|'; '|' ], OR);
@@ -744,7 +747,7 @@ let ends_expression : token_type -> bool = function
 
 let starts_expression : token_type -> bool = function
   | Id _ | Integer _ | FloatToken _ | Boolean _ | CharToken _ | StringToken _ | Unit | LParen
-  | LBracket | LBrace ->
+  | LBracket | LBrace | Deref ->
       true
   | _ -> false
 
@@ -898,13 +901,13 @@ let derived_show (group : declared list) : string =
           | Some t ->
               let x = fresh () in
               let s = print t x in
-              let nested =
+              let shown =
                 match t with
-                | Named (n, _) -> n <> "" && n <> "List" && not (List.mem n d.params)
-                | _ -> false
+                | Named (n, _) when List.mem n d.params -> Printf.sprintf "__show_some (%s)" s
+                | Named (n, _) when n <> "" && n <> "List" -> Printf.sprintf "__show_argument (%s)" s
+                | _ -> s
               in
-              Printf.sprintf "| %s %s -> \"%s \" ^ %s" c x c
-                (if nested then Printf.sprintf "__show_argument (%s)" s else s)
+              Printf.sprintf "| %s %s -> \"%s \" ^ %s" c x c shown
         in
         "case __x do " ^ String.concat " " (List.map arm cs)
     | `Other -> lex_error "`deriving Show` is for types with constructors and for records"
@@ -1033,6 +1036,14 @@ let rec lex (lst : char list) : token list =
             | '/' :: '*' :: t ->
                 let remaining, _newlines = skip_multi_line_comment t 0 in
                 skip acc lst remaining
+            | '!' :: rest
+              when (match rest with '!' :: _ | [] -> true | c :: _ -> not (is_special c)) ->
+                let after_name =
+                  match acc with
+                  | { token_type = Id _ | MacroRules; byte_end; _ } :: _ -> byte_end = !byte_offset
+                  | _ -> false
+                in
+                emit acc lst rest (if after_name then Bang else Deref)
             (* Operators (including binary operators) *)
             | h :: _ when is_bop_prefix h ->
                 let bop, chars_after = lex_bop lst in

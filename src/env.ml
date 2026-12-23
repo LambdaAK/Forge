@@ -6,6 +6,9 @@ open Cexpr
     arm gives this name goes on to the next one. *)
 let next_arm = "__next_arm"
 
+(** The constructor of [Ref]: applying it makes a new reference. *)
+let ref_constructor = "Ref__"
+
 let built_ins : (string * value * c_type) list =
   [
     ("print", BuiltInFunction Print, Mono (StringType => UnitType));
@@ -20,6 +23,13 @@ let built_ins : (string * value * c_type) list =
     ("prim_str_to_float", BuiltInFunction StrToFloat, Mono (StringType => CListType FloatType));
     ("write_file", BuiltInFunction (WriteFile false), Mono (StringType => (StringType => BoolType)));
     ("append_file", BuiltInFunction (WriteFile true), Mono (StringType => (StringType => BoolType)));
+    (* [:=] in the prelude, which gives it its type *)
+    ( "prim_assign",
+      BuiltInFunction Assign,
+      PolyType ("r", PolyType ("a", Mono (TypeVar "r" => (TypeVar "a" => UnitType)))) );
+    ( "run_command",
+      BuiltInFunction RunCommand,
+      Mono (StringType => (CListType StringType => IntType)) );
     ("int_to_str", BuiltInFunction IntToString, Mono (IntType => StringType));
     ("int_to_float", BuiltInFunction IntToFloat, Mono (IntType => FloatType));
     ("float_to_int", BuiltInFunction FloatToInt, Mono (FloatType => IntType));

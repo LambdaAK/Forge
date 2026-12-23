@@ -407,12 +407,15 @@ let rec is_value (e : c_expr) : bool =
   | EVector es -> List.for_all is_value es
   | ERecordLit fs -> List.for_all (fun (_, x) -> is_value x) fs
   | EBop (CCons, a, b) -> is_value a && is_value b
-  | EApp (EId (c, _), a) -> (String.equal c nil_name || ctor_tag c <> None) && is_value a
+  | EApp (EId (c, _), a) ->
+      (String.equal c nil_name || (ctor_tag c <> None && not (String.equal c Env.ref_constructor)))
+      && is_value a
   | _ -> false
 
 (** The primitives that do more than compute a value. *)
 let effects =
-  [ "print"; "eprint"; "exit"; "prim_read_line"; "prim_read_file"; "write_file"; "append_file" ]
+  [ "print"; "eprint"; "exit"; "prim_read_line"; "prim_read_file"; "write_file"; "append_file";
+    "run_command"; "prim_assign" ]
 
 (** Whether [e] mentions something that may print: a definition that does, or
     a local function (which may be anything). *)
@@ -583,7 +586,7 @@ and poly_bindings (ctx : ctx) (v : poly_val) : (pat * expr) list =
   then
     unsupported
       ("`" ^ String.concat "`, `" (List.map fst v.v_types)
-     ^ "` holds polymorphic functions used at several types, and computing it may print or read");
+     ^ "` holds polymorphic functions used at several types, and computing it may print, read or assign");
   base
   @ List.map
       (fun (key, (n, th)) ->

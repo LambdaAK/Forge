@@ -235,6 +235,120 @@ let log_binding (node : c_expr) (binds : (string * c_type) list) : unit =
   if !evidence_logging then evidence_bindings := (node, binds) :: !evidence_bindings;
   if !type_logging then NodeTbl.replace node_bindings node binds
 
+let rec scheme_preds (t : c_type) : (string * mono_type) list =
+  match t with
+  | PolyType (_, inner) -> scheme_preds inner
+  | Constrained (ps, inner) -> ps @ scheme_preds inner
+  | Mono _ -> []
+
+(** {2 References}
+
+    A reference must have one type, or a value could be stored in it at one
+    type and read at another. So a [let] is not generalised when computing its
+    value may make a reference: when it is more than building a value, and
+    mentions something that makes them. That is the constructor of [Ref], and
+    every definition that mentions one; a trait's method may, once an instance
+    of the trait does. *)
+
+(** What is known to make references: the name, its scheme (physically the one
+    in the environment, so that another definition of the name is not meant),
+    and, for an instance, the other traits it uses. *)
+let reference_makers : (string, c_type * [ `Makes | `Uses of string list ]) Hashtbl.t =
+  Hashtbl.create 64
+
+(** Whether an instance makes references. *)
+let instance_makes_references = ref false
+
+let traits_of (env : static_env) (x : string) : string list =
+  match Env_index.find_opt x env with
+  | None -> []
+  | Some sch -> List.map fst (scheme_preds sch)
+
+let rec trait_makes_references (env : static_env) (seen : string list) (trait : string) : bool =
+  !instance_makes_references
+  && (not (List.mem trait seen))
+  &&
+  let prefix = "__forge_dict_" ^ trait ^ "_" in
+  List.exists
+    (fun (name, sch) ->
+      String.starts_with ~prefix name
+      && List.exists
+           (fun (s, what) ->
+             s == sch
+             &&
+             match what with
+             | `Makes -> true
+             | `Uses traits -> List.exists (trait_makes_references env (trait :: seen)) traits)
+           (Hashtbl.find_all reference_makers name))
+    (Env_index.dictionaries env)
+
+let makes_references (env : static_env) (x : string) : bool =
+  String.equal x Env.ref_constructor
+  ||
+  match Env_index.find_opt x env with
+  | None -> false
+  | Some sch ->
+      List.exists (fun (s, what) -> s == sch && what = `Makes) (Hashtbl.find_all reference_makers x)
+      || List.exists (fun (trait, _) -> trait_makes_references env [] trait) (scheme_preds sch)
+
+(** Record the definitions [binds], made in [env] by the expressions [es]. *)
+let record_reference_makers (env : static_env) (binds : (string * c_type) list) (es : c_expr list) : unit =
+  (* Only a function, or something that may hold one, can make more. *)
+  let rec may_hold_function = function
+    | IntType | FloatType | BoolType | StringType | CharType | UnitType -> false
+    | CListType t | CTypeApp ("Ref", [ t ]) -> may_hold_function t
+    | VectorType ts -> List.exists may_hold_function ts
+    | RecordType fs -> List.exists (fun (_, t) -> may_hold_function t) fs
+    | _ -> true
+  in
+  let rec scheme = function
+    | Mono t -> may_hold_function t
+    | PolyType (_, t) | Constrained (_, t) -> scheme t
+  in
+  let makes = lazy (List.exists (Condense.exists_free (makes_references env)) es) in
+  List.iter
+    (fun (x, sch) ->
+      let instance = Env_index.is_dictionary x in
+      if scheme sch && Lazy.force makes then (
+        if instance then instance_makes_references := true;
+        Hashtbl.add reference_makers x (sch, `Makes))
+      else if instance then (
+        let traits = ref [] in
+        let note x =
+          traits := traits_of env x @ !traits;
+          false
+        in
+        ignore (List.exists (Condense.exists_free note) es);
+        if !traits <> [] then
+          Hashtbl.add reference_makers x (sch, `Uses (List.sort_uniq compare !traits))))
+    binds
+
+(** Whether computing [e] may make a reference (rather than a function that
+    does). *)
+let may_make_reference (env : static_env) (e : c_expr) : bool =
+  let is_constructor c =
+    let name = Condense.id_token_name_for_lookup c in
+    name <> "" && name.[0] >= 'A' && name.[0] <= 'Z'
+  in
+  let rec go local e =
+    let mentions e =
+      Condense.exists_free (fun x -> List.mem x local || makes_references env x) e
+    in
+    match e with
+    | EFunction _ | EId _ | EInt _ | EFloat _ | EBool _ | EString _ | EChar _ | EUnit | ENil -> false
+    | EVector es -> List.exists (go local) es
+    | ERecordLit fs -> List.exists (fun (_, e) -> go local e) fs
+    | EBop (_, a, b) -> go local a || go local b
+    | EFieldAccess (e, _) -> go local e
+    | ETernary (c, a, b) -> go local c || go local a || go local b
+    | EApp (EId (c, _), a) when (not (String.equal c Env.ref_constructor)) && is_constructor c ->
+        go local a
+    | EBind (p, _, e1, e2, _) ->
+        go local e1 || go (if mentions e1 then Condense.c_pat_bound_vars p @ local else local) e2
+    | _ -> mentions e
+  in
+  go [] e
+
 let assert_distinct_record_field_names (names : string list) : unit =
   let sorted = List.sort String.compare names in
   let rec nodups = function
@@ -1048,17 +1162,19 @@ and generate_e_bind ?(node : c_expr = EUnit) (env : static_env) (type_env : type
      right-hand side). Type variables that occur in the environment — e.g.
      the parameter of an enclosing lambda, or the not-yet-generalised name of
      an enclosing [let rec] — are kept monomorphic by [generalize]. *)
+  let restricted = may_make_reference env e1 in
   let- pattern_bindings =
     let rec gen acc = function
       | [] -> return (List.rev acc)
       | (x, sch) :: rest ->
           let tx = match sch with Mono t -> t | other -> instantiate other in
-          let- g = generalize ~local:true ~class_preds:p1 local_constraints env type_env tx in
+          let- g = generalize ~local:true ~restricted ~class_preds:p1 local_constraints env type_env tx in
           gen ((x, g) :: acc) rest
     in
     gen [] pat_env
   in
   log_binding node pattern_bindings;
+  record_reference_makers env pattern_bindings [ e1 ];
   (* The predicates of [e1] on variables of the environment belong to the
      enclosing binding ([generalize] keeps only those on variables it
      generalises; the others are stale there). *)
@@ -1125,14 +1241,27 @@ and generate_e_bind_rec ?(node : c_expr = EUnit) ?annotation (env : static_env) 
   (* Generalize the function type to make it polymorphic *)
   (* Use env (not new_env) so that the function's type variable can be generalized *)
   let- generalized_type =
-    generalize ~local:true ~class_preds:p1 constraints_for_generalize env type_env t1
+    generalize ~local:true ~restricted:(may_make_reference env e1) ~class_preds:p1
+      constraints_for_generalize env type_env t1
   in
   log_binding node [ (function_id, generalized_type) ];
+  record_reference_makers env [ (function_id, generalized_type) ] [ e1 ];
   pending_expression_class_preds := p1 @ !pending_expression_class_preds;
   let- t2, c2, _ =
     generate ((function_id, generalized_type) :: env) type_env e2
   in
   return (t2, constraints_for_generalize @ c2, [])
+
+(** The scheme of one definition of a group that was generalised with the
+    predicates of the whole group: without those on other variables than its own. *)
+and own_predicates (t : c_type) : c_type =
+  match t with
+  | PolyType (v, t) -> PolyType (v, own_predicates t)
+  | Constrained (ps, (Mono m as t)) -> (
+      let vars = get_type_vars m in
+      let own (_, ty) = List.exists (fun v -> List.mem v vars) (get_type_vars ty) in
+      match List.filter own ps with [] -> t | ps -> Constrained (ps, t))
+  | t -> t
 
 (** [generate_e_bind_mut_rec env type_env bindings body] generates type
     constraints for mutually recursive let bindings.
@@ -1185,6 +1314,27 @@ and generate_e_bind_mut_rec ?(node : c_expr = EUnit) (env : static_env) (type_en
     in
     typecheck_bodies [] bindings
   in
+  let preds = !pending_expression_class_preds in
+  pending_expression_class_preds := [];
+
+  (* The annotations, of the whole type or of the result *)
+  let- annotation_constraints =
+    let rec result_type = function FunctionType (_, t) -> result_type t | t -> t in
+    let rec go acc = function
+      | [] -> return acc
+      | ((_, annotation, _, return_type, _), (t, _)) :: rest ->
+          let equation acc ty = function
+            | None -> return acc
+            | Some written ->
+                let- written = instantiate_and_simplify written type_env in
+                return ((ty, written) :: acc)
+          in
+          let- acc = equation acc t annotation in
+          let- acc = equation acc (result_type t) return_type in
+          go acc rest
+    in
+    go [] (List.combine bindings body_results)
+  in
 
   (* Generate constraints for each binding *)
   let all_constraints =
@@ -1193,21 +1343,27 @@ and generate_e_bind_mut_rec ?(node : c_expr = EUnit) (env : static_env) (type_en
         (* Constraint: fresh type must equal body type *)
         let type_constraint = (fresh_type, body_type) in
         (type_constraint :: body_constraints) @ acc)
-      [] fresh_types body_results
+      annotation_constraints fresh_types body_results
   in
 
   (* Generalize all function types *)
+  let bodies = List.map (fun (_, _, e, _, _) -> e) bindings in
+  let restricted = List.exists (may_make_reference env) bodies in
   let- generalized_types =
     let rec generalize_all acc = function
       | [] -> return (List.rev acc)
       | (body_type, _) :: rest ->
-          let- gen_type = generalize all_constraints env type_env body_type in
-          generalize_all (gen_type :: acc) rest
+          let- gen_type =
+            generalize ~local:true ~restricted ~class_preds:preds all_constraints env type_env body_type
+          in
+          generalize_all (own_predicates gen_type :: acc) rest
     in
     generalize_all [] body_results
   in
 
   log_binding node (List.combine function_ids generalized_types);
+  record_reference_makers env (List.combine function_ids generalized_types) bodies;
+  pending_expression_class_preds := preds @ !pending_expression_class_preds;
   (* Create environment for the body with generalized types *)
   let body_env =
     List.fold_left2
@@ -1919,7 +2075,7 @@ and instantiate_and_simplify (t : c_type) (type_env : type_env) :
     @param env The current static environment
     @param t The monomorphic type to generalize
     @return A polymorphic type with appropriate universal quantifiers *)
-and generalize ?(local = false) ?(class_preds : class_equations = [])
+and generalize ?(local = false) ?(restricted = false) ?(class_preds : class_equations = [])
     (constraints : type_equations) (env : static_env) (type_env : type_env)
     (t : mono_type) : c_type type_check_result =
   (* First reduce the constraints to get a solution *)
@@ -1998,6 +2154,16 @@ and generalize ?(local = false) ?(class_preds : class_equations = [])
 
   let- free_vars = free_vars_result in
   let free_vars = List.sort_uniq compare free_vars in
+  let- free_vars =
+    if (not restricted) || free_vars = [] then return free_vars
+    else if local then return []
+    else
+      Error
+        (OtherError
+           ("the type " ^ string_of_mono_type (Typefixer.fix_type u1)
+          ^ " is not fully known, and a definition that makes a reference needs one type: annotate it, as \
+             in `let (r : Ref<[Int]>) = ref []`, or give it a parameter"))
+  in
 
   let- () =
     List.fold_left
@@ -2339,7 +2505,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
 
       (* Generalize the body type *)
       let- generalized_type =
-        generalize
+        generalize ~restricted:(may_make_reference env body)
           ~class_preds:(p_body @ explicit_class_constraints)
           all_equations env_with_self_dict type_env body_type
       in
@@ -2356,7 +2522,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
               | (x, sch) :: rest ->
                   let tx = match sch with Mono t -> t | other -> instantiate other in
                   let- g =
-                    generalize
+                    generalize ~restricted:(may_make_reference env body)
                       ~class_preds:(p_body @ explicit_class_constraints)
                       all_equations env_with_self_dict type_env tx
                   in
@@ -2365,6 +2531,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
             gen [] pattern_env
       in
 
+      record_reference_makers env new_bindings [ body ];
       (* Return value bindings in static env and empty type env *)
       return (new_bindings, [], [])
   | CDefnRec
@@ -2451,7 +2618,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
 
       (* Generalize the body type *)
       let- generalized_type =
-        generalize
+        generalize ~restricted:(may_make_reference env body)
           ~class_preds:(p_body @ explicit_class_constraints)
           all_equations env type_env body_type
       in
@@ -2466,6 +2633,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
         | None -> failwith "Pattern binding failed"
       in
 
+      record_reference_makers env new_bindings [ body ];
       (* Return value bindings in static env and empty type env *)
       return (new_bindings, [], [])
   | CDefnMutRec defns ->
@@ -2556,22 +2724,11 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
           | [] -> return (List.rev acc)
           | (body_type, _) :: rest ->
               let- gen_type =
-                generalize ~class_preds:(p_bodies @ explicit) all_equations rec_env type_env body_type
+                generalize
+                  ~restricted:(List.exists (fun (_, _, _, b, _, _) -> may_make_reference env b) defns)
+                  ~class_preds:(p_bodies @ explicit) all_equations rec_env type_env body_type
               in
-              (* The predicates are those of the whole group; keep the ones on
-                 the variables of this definition's type. *)
-              let rec own (t : c_type) : c_type =
-                match t with
-                | PolyType (v, t) -> PolyType (v, own t)
-                | Constrained (ps, (Mono m as t)) -> (
-                    let vars = get_type_vars m in
-                    let in_type = function TypeVar v -> List.mem v (List.filter_map (function TypeVar v -> Some v | _ -> None) vars) | _ -> false in
-                    match List.filter (fun (_, ty) -> List.exists in_type (get_type_vars ty)) ps with
-                    | [] -> t
-                    | ps -> Constrained (ps, t))
-                | t -> t
-              in
-              generalize_all (own gen_type :: acc) rest
+              generalize_all (own_predicates gen_type :: acc) rest
         in
         generalize_all [] all_body_results
       in
@@ -2586,6 +2743,7 @@ and generate_defn (env : static_env) (type_env : type_env) (defn : c_defn) :
           [] patterns_and_fresh_types generalized_types
       in
 
+      record_reference_makers env all_bindings (List.map (fun (_, _, _, b, _, _) -> b) defns);
       return (all_bindings, [], [])
   | CClassDecl (_trait_name, params, methods, _default_lets) -> (
       match params with
@@ -3627,12 +3785,6 @@ let is_class_method (static_env : static_env) (cls : string) (name : string) : b
   (match List.assoc_opt cls !class_methods with Some ms -> List.mem name ms | None -> false)
   || List.mem name (class_method_names ~static_env ~class_name:cls)
 
-let rec scheme_preds (t : c_type) : (string * mono_type) list =
-  match t with
-  | PolyType (_, inner) -> scheme_preds inner
-  | Constrained (ps, inner) -> ps @ scheme_preds inner
-  | Mono _ -> []
-
 let pat_bound (p : c_pat) : string list = Condense.c_pat_bound_vars p
 
 (** Context reduction: replace a predicate on a type with a known instance
@@ -3753,6 +3905,23 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
             List.fold_right (fun (_, p) acc -> EFunction (CIdPat p, None, acc)) params body
           in
           let scope_of params = List.map (fun (k, p) -> (k, EId (p, None))) params in
+          (* What the references between the definitions of a group pass, given
+             the dictionary parameters of each: the types are shared within the
+             group, so these are the dictionaries of the same variables. *)
+          let group_recs scope all_params =
+            List.filter_map
+              (fun (q, needed) ->
+                match q with
+                | CIdPat name when needed <> [] ->
+                    let dict (((cls, _) as key), _) =
+                      match List.assoc_opt key scope with
+                      | Some d -> d
+                      | None -> dynamic_dictionary cls
+                    in
+                    Some (name, List.map dict needed)
+                | _ -> None)
+              all_params
+          in
           let dict_arg ~scope (cls, ty) =
             match resolve_dictionary ~static_env ~scope (cls, resolve_ty ty) with
             | Some de -> de
@@ -3881,9 +4050,28 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                 | _ -> EBindRec (p, t, elab scope (without names) e1, elab scope (without names) e2, r))
             | EBindMutRec (bs, body) ->
                 let names = List.concat_map (fun (p, _, _, _, _) -> pat_bound p) bs in
-                EBindMutRec
-                  ( List.map (fun (p, t, e1, r, n) -> (p, t, elab scope (without names) e1, r, n)) bs,
-                    elab scope (without names) body )
+                let schemes = Stdlib.Option.value (find_binds e) ~default:[] in
+                let params_of p =
+                  match p with
+                  | CIdPat x -> (
+                      match List.assoc_opt x schemes with
+                      | Some sch when scheme_has_class_constraint sch -> dict_params_of sch
+                      | _ -> [])
+                  | _ -> []
+                in
+                let all_params = List.map (fun (p, _, _, _, _) -> (p, params_of p)) bs in
+                let bs =
+                  List.map2
+                    (fun (p, t, e1, r, n) (_, params) ->
+                      let scope = scope_of params @ scope in
+                      (p, t, wrap params (elab scope (group_recs scope all_params @ without names) e1), r, n))
+                    bs all_params
+                in
+                let saved = !locals in
+                locals := List.filter (fun (_, sch) -> scheme_has_class_constraint sch) schemes @ saved;
+                let body = elab scope (without names) body in
+                locals := saved;
+                EBindMutRec (bs, body)
             | EBlock parts ->
                 let rec go recs = function
                   | [] -> []
@@ -4002,20 +4190,7 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                 (List.map2
                    (fun (p, cs, a, body, r, n) (_, params) ->
                      let scope = scope_of params in
-                     let recs =
-                       List.filter_map
-                         (fun (q, needed) ->
-                           match q with
-                           | CIdPat name when needed <> [] ->
-                               let dict (((cls, _) as key), _) =
-                                 match List.assoc_opt key scope with
-                                 | Some d -> d
-                                 | None -> dynamic_dictionary cls
-                               in
-                               Some (name, List.map dict needed)
-                           | _ -> None)
-                         all_params
-                     in
+                     let recs = group_recs scope all_params in
                      (p, cs, a, wrap params (elab scope recs body), r, n))
                    ds all_params)
           | other -> other)

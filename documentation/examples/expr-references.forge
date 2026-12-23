@@ -1,0 +1,19 @@
+let count = ref 0
+let next () = { count := !count + 1; !count }
+let () = println (next (), next (), !count)
+
+// Each call of make_adder has its own total.
+let make_adder start = {
+  let total = ref start;
+  fn n -> { total := !total + n; !total }
+}
+let a = make_adder 10
+let b = make_adder 100
+let () = { let _ = a 1; println (a 1, b 1) }
+
+let () = {
+  let seen = ref [];
+  let same = seen;
+  same := "x" :: !same;
+  println (seen, !seen)
+}

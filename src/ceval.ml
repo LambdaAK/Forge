@@ -61,6 +61,36 @@ let ( let* ) = ( >>= )
 (** What [args ()] gives. *)
 let program_args : string list ref = ref []
 
+(** The constructor [name], applied to [v]. *)
+let construct (name : string) (v : value) : value =
+  VariantValue (name, Some (if String.equal name Env.ref_constructor then Contents (ref v) else v))
+
+(** Run a program, found on the PATH, and wait for it: as [ls_run_command] in
+    the C runtime. *)
+let run_command (program : string) (args : string list) : int =
+  flush stdout;
+  let system_signal n =
+    let numbers =
+      [ (Sys.sigabrt, 6); (Sys.sigalrm, 14); (Sys.sigfpe, 8); (Sys.sighup, 1); (Sys.sigill, 4);
+        (Sys.sigint, 2); (Sys.sigkill, 9); (Sys.sigpipe, 13); (Sys.sigquit, 3); (Sys.sigsegv, 11);
+        (Sys.sigterm, 15); (Sys.sigtrap, 5) ]
+    in
+    match List.assoc_opt n numbers with Some n -> n | None -> abs n
+  in
+  let rec wait pid =
+    match Unix.waitpid [] pid with
+    | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait pid
+    | _, Unix.WEXITED n -> n
+    | _, (Unix.WSIGNALED n | Unix.WSTOPPED n) -> 128 + system_signal n
+  in
+  if program = "" || List.exists (fun s -> String.contains s '\000') (program :: args) then 127
+  else
+    match
+      Unix.create_process program (Array.of_list (program :: args)) Unix.stdin Unix.stdout Unix.stderr
+    with
+    | pid -> wait pid
+    | exception Unix.Unix_error _ -> 127
+
 (** A line without its final newline, or [None] at the end of the input. *)
 let read_line_raw (ic : in_channel) : string option =
   match input_line ic with l -> Some l | exception End_of_file -> None
@@ -172,8 +202,10 @@ and string_of_value = function
       in
       "{" ^ String.concat ", " field_strs ^ "}"
   | EnvIndex _ -> "<environment>"
+  | Contents r -> string_of_value !r
   | VariantValue (cons_name, None) -> cons_name
   | VariantValue (cons_name, Some payload) ->
+      let cons_name = if String.equal cons_name Env.ref_constructor then "ref" else cons_name in
       let payload_str = string_of_value payload in
       let needs_parens =
         match payload with
@@ -233,7 +265,9 @@ and bind_pat (p : c_pat) (v : value) : env option =
       if cons_name = v_cons_name then Some [] else None
   | ( CVariantPat (cons_name, Some payload_pat),
       VariantValue (v_cons_name, Some payload_v) ) ->
-      if cons_name = v_cons_name then bind_pat payload_pat payload_v else None
+      if cons_name = v_cons_name then
+        bind_pat payload_pat (match payload_v with Contents r -> !r | v -> v)
+      else None
   | _ -> None
 
 (** [bind_static p t] attempts to match the pattern [p] against the type [t] in
@@ -379,7 +413,7 @@ let rec mono_type_of_value (v : value) : mono_type option =
   | RecursiveFunctionClosure _
   | BuiltInFunction _
   | TypeClassMethod _
-  | TypeClassMethodPending _ | EnvIndex _ -> None
+  | TypeClassMethodPending _ | EnvIndex _ | Contents _ -> None
 
 (** Declaration index of every constructor seen so far (filled when sum types
     are evaluated): constructors compare in declaration order, as in OCaml and
@@ -409,6 +443,7 @@ let rec compare_values (a : value) (b : value) : int =
   | RecordValue fs, RecordValue gs ->
       let sorted l = List.map snd (List.sort (fun (x, _) (y, _) -> String.compare x y) l) in
       compare_value_lists (sorted fs) (sorted gs)
+  | Contents a, Contents b -> compare_values !a !b
   | VariantValue (c1, p1), VariantValue (c2, p2) -> (
       let c =
         match (Hashtbl.find_opt ctor_order c1, Hashtbl.find_opt ctor_order c2) with
@@ -638,7 +673,7 @@ let rec eval_c_expr (ce : c_expr) (env : env) : value eval_result =
                 String.sub pattern_name 14 (String.length pattern_name - 14)
               in
               (* This is a constructor - create VariantValue *)
-              VariantValue (cons_name, Some v2) |> return
+              construct cons_name v2 |> return
           | _ -> (
               (* Regular function application *)
               match bind_pat p v2 with
@@ -789,7 +824,7 @@ and apply_function_value env v_fn v_arg : value eval_result =
           let cons_name =
             String.sub pattern_name 14 (String.length pattern_name - 14)
           in
-          VariantValue (cons_name, Some v_arg) |> return
+          construct cons_name v_arg |> return
       | _ -> (
           match bind_pat p v_arg with
           | Some env'' -> eval_c_expr e (env'' @ env_for_body)
@@ -1036,6 +1071,14 @@ and eval_builtin (f : builtin_function) (v : value) : value eval_result =
       with
       | () -> return (BooleanValue true)
       | exception Sys_error _ -> return (BooleanValue false))
+  | Assign, r -> BuiltInFunction (AssignPartial r) |> return
+  | AssignPartial (VariantValue (_, Some (Contents r))), v ->
+      r := v;
+      return UnitValue
+  | RunCommand, StringValue program -> BuiltInFunction (RunCommandPartial program) |> return
+  | RunCommandPartial program, ListValue args ->
+      let args = List.map (function StringValue s -> s | _ -> "") args in
+      return (IntegerValue (Int64.of_int (run_command program args)))
   | Args, UnitValue -> return (ListValue (List.map (fun a -> StringValue a) !program_args))
   | Exit, IntegerValue n -> Stdlib.exit (Int64.to_int (Int64.logand n 255L))
   | StrToFloat, StringValue s ->
@@ -1314,7 +1357,7 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
         List.iter (backpatch_recursive_closures new_bindings) vs
     | IntegerValue _ | FloatValue _ | StringValue _ | BooleanValue _
     | CharValue _ | UnitValue | FunctionClosure _ | BuiltInFunction _
-    | TypeClassMethod _ | TypeClassMethodPending _ | VariantValue _ | EnvIndex _ -> ()
+    | TypeClassMethod _ | TypeClassMethodPending _ | VariantValue _ | EnvIndex _ | Contents _ -> ()
   in
   match d with
   | CDefn (pat, _, _, body, _, _) -> (
