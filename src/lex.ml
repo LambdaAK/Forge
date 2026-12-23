@@ -983,71 +983,72 @@ let rec lex (lst : char list) : token list =
     line_of_lex_error := !line_number
   in
   (* Emit a token for the characters between [lst] and [rest], then continue.
+     [acc] has the tokens so far, the last one first.
      The token (and its line) is built before lexing the rest of the input. *)
-  let rec emit (lst : char list) (rest : char list) (tt : token_type) : token list =
+  let rec emit acc (lst : char list) (rest : char list) (tt : token_type) : token list =
     let start = !byte_offset and line = !line_number in
     bump_chars lst (consumed lst rest);
     let tok = { token_type = tt; line; byte_start = start; byte_end = !byte_offset } in
-    tok :: lex_from rest
-  and skip (lst : char list) (rest : char list) : token list =
+    lex_from (tok :: acc) rest
+  and skip acc (lst : char list) (rest : char list) : token list =
     bump_chars lst (consumed lst rest);
-    lex_from rest
-  and lex_from (lst : char list) : token list =
+    lex_from acc rest
+  and lex_from acc (lst : char list) : token list =
     line_of_lex_error := !line_number;
     (* Check for keywords first *)
     match find_leading_keyword_if_it_exists lst keywords with
-    | Some token_type, remainder -> emit lst remainder token_type
+    | Some token_type, remainder -> emit acc lst remainder token_type
     | _ -> (
         (* Try multi-character sequences first *)
         match try_multi_char_sequence lst multi_char_sequences with
-        | Some (token_type, remaining) -> emit lst remaining token_type
+        | Some (token_type, remaining) -> emit acc lst remaining token_type
         | None -> (
             match lst with
-            | [] -> []
+            | [] -> List.rev acc
             (* Whitespace (including the CR of CRLF line endings) *)
-            | (' ' | '\t' | '\n' | '\r') :: t -> skip lst t
-            | '(' :: rest -> emit lst rest LParen
+            | (' ' | '\t' | '\n' | '\r') :: t -> skip acc lst t
+            | '(' :: rest -> emit acc lst rest LParen
             (* Char literals: 'x' or '\n' etc. (type variables are plain ids: a, b, …) *)
             | '\'' :: after_quote -> (
                 match after_quote with
                 | '\\' :: _ ->
                     let char_token, remainder = lex_char_literal after_quote in
-                    emit lst remainder char_token.token_type
-                | c :: '\'' :: rest -> emit lst rest (CharToken c)
+                    emit acc lst remainder char_token.token_type
+                | c :: '\'' :: rest -> emit acc lst rest (CharToken c)
                 | _ ->
                     lex_error
                       "malformed character literal (expected 'c' or an escape like '\\n')")
             (* String literals *)
             | '"' :: t ->
                 let new_token, remainder = lex_string t "" in
-                emit lst remainder new_token.token_type
+                emit acc lst remainder new_token.token_type
             (* Comments and operators starting with / need special handling *)
             (* Check for // comment, but only if not followed by more operator chars *)
             | '/' :: '/' :: c :: _ when is_bop_prefix c ->
                 (* This is an operator like ///, not a comment *)
                 let bop, chars_after = lex_bop lst in
-                emit lst chars_after bop
-            | '/' :: '/' :: t -> skip lst (skip_single_line_comment t)
+                emit acc lst chars_after bop
+            | '/' :: '/' :: t -> skip acc lst (skip_single_line_comment t)
             (* Multi-line comment: /* */ *)
             | '/' :: '*' :: t ->
                 let remaining, _newlines = skip_multi_line_comment t 0 in
-                skip lst remaining
+                skip acc lst remaining
             (* Operators (including binary operators) *)
             | h :: _ when is_bop_prefix h ->
                 let bop, chars_after = lex_bop lst in
-                emit lst chars_after bop
+                emit acc lst chars_after bop
             (* Numbers (including floats) - only start with digits, not dots *)
             | n :: _ when is_num n ->
                 let num_token, tail = lex_num lst "" in
-                emit lst tail num_token.token_type
+                emit acc lst tail num_token.token_type
             (* Identifiers (keywords were checked earlier) *)
             | c :: _ when is_letter c ->
                 let id_token, tail = lex_id lst "" in
-                emit lst tail id_token.token_type
+                emit acc lst tail id_token.token_type
             (* Try single-character tokens *)
             | c :: _ -> (
                 match try_single_char_token lst single_char_tokens with
-                | Some (token_type, remaining) -> emit lst remaining token_type
+                | Some (token_type, remaining) -> emit acc lst remaining token_type
                 | None ->
                     let shown =
                       if Char.code c >= 32 && Char.code c < 127 then Printf.sprintf "'%c'" c
@@ -1055,7 +1056,7 @@ let rec lex (lst : char list) : token list =
                     in
                     lex_error ("unexpected character " ^ shown))))
   in
-  let tokens = lex_from lst in
+  let tokens = lex_from [] lst in
   separate_impl_methods (expand_deriving (fun text -> lex (List.of_seq (String.to_seq text))) tokens)
 
 let rec remove_line_numbers (tokens : token list) : token_type list =

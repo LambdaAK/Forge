@@ -19,7 +19,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang libgc-dev pkg-config
       - run: opam install -y dune ounit2
       - run: opam exec -- dune build
-      - run: opam exec -- dune test
+      # The machine has few cores: two suites at a time, and longer time limits.
+      - run: opam exec -- dune test -j 2
+        env:
+          FORGE_TEST_TIME_SCALE: "6"
       - name: Install, and use Forge from another folder
         run: |
           opam exec -- make install PREFIX="$RUNNER_TEMP/forge"

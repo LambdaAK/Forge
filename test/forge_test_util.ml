@@ -81,11 +81,18 @@ let describe (r : result) : string =
   Printf.sprintf "[%s]\n--- stdout ---\n%s\n--- stderr ---\n%s" (string_of_status r.status)
     r.out r.err
 
+(** Time limits are multiplied by [FORGE_TEST_TIME_SCALE], for slow machines. *)
+let time_scale : float =
+  match Option.bind (Sys.getenv_opt "FORGE_TEST_TIME_SCALE") float_of_string_opt with
+  | Some x when x > 0.0 -> x
+  | _ -> 1.0
+
 (** Run [prog args] with an optional [stdin] string, killing it after
     [timeout] seconds. Reads stdout and stderr concurrently so large outputs
     cannot deadlock the pipes. *)
 let run_process ?(timeout = 20.0) ?(stdin = "") ?cwd ?(env = Unix.environment ())
     (prog : string) (args : string list) : result =
+  let timeout = timeout *. time_scale in
   let in_r, in_w = Unix.pipe ~cloexec:true () in
   let out_r, out_w = Unix.pipe ~cloexec:true () in
   let err_r, err_w = Unix.pipe ~cloexec:true () in
