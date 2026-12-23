@@ -523,6 +523,19 @@ let compiled_on (files : string list) : unit =
   in
   List.iter one files
 
+(** The compiler compiled by itself makes the same text for itself. *)
+let compiles_itself () : unit =
+  with_tmpdir (fun dir ->
+      let make prog name =
+        let exe = Filename.concat dir name in
+        let r = run_process ~timeout:120.0 prog [ root; selfhost "compile.forge"; exe ] in
+        assert_equal ~msg:(describe r) ~printer:string_of_status (Exited 0) r.status;
+        exe
+      in
+      let second = make (Lazy.force compile_exe) "second" in
+      let third = make second "third" in
+      assert_bool "the compilers made by itself differ" (String.equal (read_file (second ^ ".ll")) (read_file (third ^ ".ll"))))
+
 (** Programs about what the back end decides. *)
 let back_end_programs =
   [
@@ -867,6 +880,7 @@ let () =
              with_files (List.init 3000 (fun _ -> random_text state)) native_on );
            ( "lexer: interpreted" >:: fun _ ->
              with_files odd (compare_on (bin_exe "interpreter") [ selfhost "lex.forge" ]) );
+           ("compiled: itself" >:: fun _ -> compiles_itself ());
            ("compiled: back end programs" >:: fun _ -> with_files back_end_programs compiled_on);
            "compiled: every program" >::: in_parts compiled_on (List.filter without_macros (Lazy.force sources));
            "compiled: cases" >::: in_parts (fun l -> with_files l compiled_on) (Lazy.force cases);
