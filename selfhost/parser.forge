@@ -561,7 +561,7 @@ and application toks =
   convert (fn (f, args) -> reduce_left (fn f -> fn x -> ApplyE (f, x)) f args) (both factor (many factor)) toks
 
 and factor toks =
-  convert (fn (e, fields) -> reduce_left (fn e -> fn n -> FieldE (e, n)) e fields) (both simple (many (after Dot name))) toks
+  convert (fn (e, fields) -> reduce_left (fn e -> fn n -> FieldE (e, n, line_of toks)) e fields) (both simple (many (after Dot name))) toks
 
 and simple (toks : List<At>) =
   case toks do

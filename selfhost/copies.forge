@@ -159,7 +159,8 @@ let holds_functions own t =
 
 let effects = [
   "print", "eprint", "exit", "prim_read_line", "prim_read_file", "write_file", "append_file", "run_command",
-  "prim_assign", "prim_array_set"
+  "prim_assign", "prim_array_set", "now", "prim_get_env", "prim_list_dir", "prim_random_seed", "prim_random_int",
+  "prim_random_float"
 ]
 
 // The names of definitions, and traits, that may print or do more than that
@@ -202,6 +203,8 @@ let rec is_value (Typed_ (_, s)) =
   | YRecord fs -> all (fn (_, e) -> is_value e) fs
   | YOp ("::", a, b, _) -> is_value a && is_value b
   | YApply (Typed_ (_, YConstructor _), e) -> is_value e
+  | YApply (Typed_ (_, YName (n, _)), Typed_ (_, YString _)) ->
+      starts_with "Array.__get_at." n || starts_with "Array.__set_at." n  // a function
   | _ -> false
 
 let is_name (PatternOf (_, p)) = case p do | QName _ | QAny -> true | _ -> false

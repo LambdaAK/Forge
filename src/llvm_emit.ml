@@ -414,17 +414,23 @@ let runtime_declarations : string =
    declare i8* @ls_variant_mk(i64, i8*)\n\
    declare i64 @ls_variant_tag(i8*)\n\
    declare i8* @ls_variant_payload(i8*)\n\
+   declare double @ls_now()\n\
+   declare i8* @ls_get_env(i8*)\n\
+   declare i8* @ls_list_dir(i8*)\n\
+   declare i64 @ls_random_seed(i64)\n\
+   declare i64 @ls_random_int(i64)\n\
+   declare double @ls_random_float()\n\
    declare i8* @ls_array_make(i64, i8*, i64, i64)\n\
-   declare void @ls_array_no_index(i64, i64)\n\
+   declare void @ls_array_no_index(i64, i64, i8*)\n\
    ; The place of the element i of the array a, each of the given size.\n\
-   define internal i8* @ls_array_slot(i8* %a, i64 %i, i64 %size) alwaysinline {\n\
+   define internal i8* @ls_array_slot(i8* %a, i64 %i, i64 %size, i8* %where) alwaysinline {\n\
    entry:\n\
   \  %start = bitcast i8* %a to i64*\n\
   \  %n = load i64, i64* %start\n\
   \  %inside = icmp ult i64 %i, %n\n\
   \  br i1 %inside, label %yes, label %no\n\
    no:\n\
-  \  call void @ls_array_no_index(i64 %i, i64 %n)\n\
+  \  call void @ls_array_no_index(i64 %i, i64 %n, i8* %where)\n\
   \  unreachable\n\
    yes:\n\
   \  %before = mul i64 %i, %size\n\

@@ -142,7 +142,39 @@ function StandardLibraryPage() {
                 <code className="inline-code">Array.set</code>,{' '}
                 <code className="inline-code">Array.map</code>,{' '}
                 <code className="inline-code">Array.fold</code>,{' '}
-                <code className="inline-code">Array.to_list</code>
+                <code className="inline-code">Array.to_list</code>,{' '}
+                <code className="inline-code">Array.sort</code>
+              </td>
+            </tr>
+            <tr>
+              <td>Sets</td>
+              <td>
+                <code className="inline-code">Set.from_list</code>,{' '}
+                <code className="inline-code">Set.has</code>,{' '}
+                <code className="inline-code">Set.insert</code>,{' '}
+                <code className="inline-code">Set.remove</code>,{' '}
+                <code className="inline-code">Set.union</code>,{' '}
+                <code className="inline-code">Set.intersection</code>,{' '}
+                <code className="inline-code">Set.difference</code>,{' '}
+                <code className="inline-code">Set.to_list</code>
+              </td>
+            </tr>
+            <tr>
+              <td>Random numbers</td>
+              <td>
+                <code className="inline-code">Random.int</code>,{' '}
+                <code className="inline-code">Random.float</code>,{' '}
+                <code className="inline-code">Random.choice</code>,{' '}
+                <code className="inline-code">Random.shuffle</code>,{' '}
+                <code className="inline-code">Random.seed</code>
+              </td>
+            </tr>
+            <tr>
+              <td>System</td>
+              <td>
+                <code className="inline-code">get_env</code>,{' '}
+                <code className="inline-code">list_dir</code>,{' '}
+                <code className="inline-code">now</code>
               </td>
             </tr>
             <tr>

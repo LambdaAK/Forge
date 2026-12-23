@@ -65,12 +65,40 @@ let program_args : string list ref = ref []
 let construct (name : string) (v : value) : value =
   VariantValue (name, Some (if String.equal name Env.ref_constructor then Contents (ref v) else v))
 
+(** Random numbers: SplitMix64, as in the C runtime, so that a seed gives the
+    same numbers in both. *)
+let random_state : int64 option ref = ref None
+
+let random_bits () : int64 =
+  let open Int64 in
+  let s =
+    match !random_state with
+    | Some s -> s
+    | None -> logxor (bits_of_float (Unix.gettimeofday ())) (shift_left (of_int (Unix.getpid ())) 32)
+  in
+  let s = add s 0x9E3779B97F4A7C15L in
+  random_state := Some s;
+  let z = mul (logxor s (shift_right_logical s 30)) 0xBF58476D1CE4E5B9L in
+  let z = mul (logxor z (shift_right_logical z 27)) 0x94D049BB133111EBL in
+  logxor z (shift_right_logical z 31)
+
+(** From 0 to [n - 1], each as likely as the others. *)
+let random_int (n : int64) : int64 =
+  let limit = Int64.sub Int64.max_int (Int64.rem Int64.max_int n) in
+  let rec draw () =
+    let x = Int64.shift_right_logical (random_bits ()) 1 in
+    if Int64.compare x limit < 0 then Int64.rem x n else draw ()
+  in
+  draw ()
+
 (** [f] on the elements that an array holds and the index [i], if it has it. *)
-let in_array (held : value option) (i : int64) (f : value array -> int -> value) : value eval_result =
+let in_array (where : value) (held : value option) (i : int64) (f : value array -> int -> value) : value eval_result =
   let vs = match held with Some (Elements vs) -> vs | _ -> [||] in
   let n = Array.length vs in
   if Int64.compare i 0L >= 0 && Int64.compare i (Int64.of_int n) < 0 then Ok (f vs (Int64.to_int i))
-  else Error (OtherError (Printf.sprintf "no index %Ld in an array of length %d" i n))
+  else
+    let where = match where with StringValue w -> w | _ -> "" in
+    Error (Located (where, Printf.sprintf "no index %Ld in an array of length %d" i n))
 
 (** Run a program, found on the PATH, and wait for it: as [ls_run_command] in
     the C runtime. *)
@@ -416,6 +444,13 @@ let ctor_order : (string, int) Hashtbl.t = Hashtbl.create 64
 
 exception Compare_functions
 
+(** The entries of the map [m] in the order of their keys, then [rest]. *)
+let rec map_entries (m : value) (rest : value list) : value list =
+  match m with
+  | VariantValue (_, Some (VectorValue [ l; k; v; r; _ ])) ->
+      map_entries l (VectorValue [ k; v ] :: map_entries r rest)
+  | _ -> rest
+
 (** Structural comparison used by [==], [!=], [<], [<=], [>], [>=]:
     lexicographic on tuples, lists and records (fields in name order);
     constructors by declaration order, then payload. Comparing functions is
@@ -439,6 +474,8 @@ let rec compare_values (a : value) (b : value) : int =
       compare_value_lists (sorted fs) (sorted gs)
   | Contents a, Contents b -> compare_values !a !b
   | Elements a, Elements b -> compare_value_lists (Array.to_list a) (Array.to_list b)
+  | VariantValue (c, _), VariantValue _ when String.equal c Env.empty_map || String.equal c Env.map_node ->
+      compare_value_lists (map_entries a []) (map_entries b [])
   | VariantValue (c1, p1), VariantValue (c2, p2) -> (
       let c =
         match (Hashtbl.find_opt ctor_order c1, Hashtbl.find_opt ctor_order c2) with
@@ -1063,11 +1100,34 @@ and eval_builtin (f : builtin_function) (v : value) : value eval_result =
         match Array.make (Int64.to_int n) v with
         | vs -> return (VariantValue (Env.array_constructor, Some (Elements vs)))
         | exception Out_of_memory -> Error (OtherError "out of memory"))
-  | ArrayOp ("get", [ VariantValue (_, vs) ]), IntegerValue i ->
-      in_array vs i (fun vs i -> vs.(i))
-  | ArrayOp ("set", [ IntegerValue i; VariantValue (_, vs) ]), v ->
-      in_array vs i (fun vs i -> vs.(i) <- v; UnitValue)
+  | ArrayOp ("get", [ VariantValue (_, vs); where ]), IntegerValue i ->
+      in_array where vs i (fun vs i -> vs.(i))
+  | ArrayOp ("set", [ IntegerValue i; VariantValue (_, vs); where ]), v ->
+      in_array where vs i (fun vs i -> vs.(i) <- v; UnitValue)
   | ArrayOp (op, args), v -> return (BuiltInFunction (ArrayOp (op, v :: args)))
+  | Now, UnitValue -> return (FloatValue (Unix.gettimeofday ()))
+  | GetEnv, StringValue name ->
+      let valid = not (String.contains name '\000' || String.contains name '=') in
+      return
+        (ListValue
+           (match if valid then Sys.getenv_opt name else None with Some v -> [ StringValue v ] | None -> []))
+  | ListDir, StringValue path ->
+      return
+        (ListValue
+           (match if String.contains path '\000' then None else Some (Sys.readdir path) with
+           | None | (exception Sys_error _) -> []
+           | Some names ->
+               Array.sort String.compare names;
+               [ ListValue (List.map (fun n -> StringValue n) (Array.to_list names)) ]))
+  | RandomSeed, IntegerValue n ->
+      random_state := Some n;
+      return UnitValue
+  | RandomInt, IntegerValue n ->
+      if Int64.compare n 1L < 0 then
+        Error (OtherError (Printf.sprintf "Random.int needs a number above 0, not %Ld" n))
+      else return (IntegerValue (random_int n))
+  | RandomFloat, UnitValue ->
+      return (FloatValue (Int64.to_float (Int64.shift_right_logical (random_bits ()) 11) *. 0x1p-53))
   | RunCommand, StringValue program -> BuiltInFunction (RunCommandPartial program) |> return
   | RunCommandPartial program, ListValue args ->
       let args = List.map (function StringValue s -> s | _ -> "") args in

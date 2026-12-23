@@ -714,10 +714,10 @@ and expand_factor (tbl : (string, macro_def) Hashtbl.t) (path : string list)
       RecordUpdate
         ( expand_expr tbl path depth base,
           List.map (fun (n, e0) -> (n, expand_expr tbl path depth e0)) fields )
-  | FieldAccess (base, fld) -> FieldAccess (expand_factor tbl path depth base, fld)
+  | FieldAccess (base, fld, pos) -> FieldAccess (expand_factor tbl path depth base, fld, pos)
   | MacroInvoke (name, args) ->
       ParenFactor (expand_macro_call tbl path depth name args)
-  | (Boolean _ | String _ | Unit | Integer _ | Char _ | FloatFactor _ | Id _ | Nil) as x ->
+  | (Boolean _ | String _ | Unit | Integer _ | Char _ | FloatFactor _ | Id _ | Nil | Place _) as x ->
       x
 
 and expand_macro_call (tbl : (string, macro_def) Hashtbl.t) (path : string list)

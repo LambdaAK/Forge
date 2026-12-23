@@ -407,6 +407,7 @@ let rec is_value (e : c_expr) : bool =
   | EVector es -> List.for_all is_value es
   | ERecordLit fs -> List.for_all (fun (_, x) -> is_value x) fs
   | EBop (CCons, a, b) -> is_value a && is_value b
+  | EApp (EId (("Array.__get_at" | "Array.__set_at"), _), EString _) -> true (* a function *)
   | EApp (EId (c, _), a) ->
       (String.equal c nil_name || (ctor_tag c <> None && not (String.equal c Env.ref_constructor)))
       && is_value a
@@ -415,7 +416,8 @@ let rec is_value (e : c_expr) : bool =
 (** The primitives that do more than compute a value. *)
 let effects =
   [ "print"; "eprint"; "exit"; "prim_read_line"; "prim_read_file"; "write_file"; "append_file";
-    "run_command"; "prim_assign"; "prim_array_set" ]
+    "run_command"; "prim_assign"; "prim_array_set"; "now"; "prim_get_env"; "prim_list_dir";
+    "prim_random_seed"; "prim_random_int"; "prim_random_float" ]
 
 (** Whether [e] mentions something that may print: a definition that does, or
     a local function (which may be anything). *)

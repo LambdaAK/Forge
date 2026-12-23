@@ -173,7 +173,8 @@ let rec core e =
       XComprehension (e, flat_map generator gs)
   | RecordE fs -> XRecord (fields fs)
   | UpdateE (e, fs) -> let e = core e in XUpdate (e, fields fs)
-  | FieldE (e, n) -> XField (core e, n)
+  | FieldE (e, n, _) -> XField (core e, n)
+  | PlaceE line -> XString (position line)
   | MacroE _ -> fail "the self-hosted compiler has no macros yet" XUnit
   | FunctionE (p, t, e) ->
       let (p, _, check) = checked_pattern p in

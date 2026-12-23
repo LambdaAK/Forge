@@ -125,6 +125,7 @@ instead: \texttt{runtime error: no pattern matched in
 \tc{no pattern matched} & no arm of a \tc{case}, or a refutable \tc{let} or parameter pattern, matched; \tc{list_head}, \tc{list_tail} and \tc{list_nth} outside the list \\
 \tc{no index I in an array of length N} & \tc{Array.get} or \tc{Array.set} outside the array \\
 \tc{an array cannot have the length N} & \tc{Array.make} or \tc{Array.init} with a negative length \\
+\tc{Random.int needs a number above 0, not N} & \tc{Random.int} of a number less than 1 \\
 \tc{cannot compare functions} & \tc{==} or \tc{<} on functions \\
 \tc{stack overflow} & recursion too deep; \tc{FORGE_STACK_MB} sets the stack size in megabytes (by default 128 in the interpreter, 1024 in native code) \\
 \bottomrule

@@ -179,8 +179,15 @@ let local_pat scope p = full_pat scope (fn n -> n) p
 let rec dotted_parts e =
   case e do
   | NameE n -> Some [n]
-  | FieldE (e, n) -> some (fn parts -> parts ++ [n]) (dotted_parts e)
+  | FieldE (e, n, _) -> some (fn parts -> parts ++ [n]) (dotted_parts e)
   | _ -> None
+
+// The function that the prelude has for this one with one more argument first,
+// where it is called
+let placed scope name =
+  if name == "Array.get" then lookup_dotted scope ["Array", "__get_at"]
+  else if name == "Array.set" then lookup_dotted scope ["Array", "__set_at"]
+  else None
 
 // The operators that are not functions
 let is_fixed_operator op =
@@ -214,15 +221,18 @@ let rec full_expr scope bound e =
       generators bound [] gs
   | RecordE fs -> RecordE (fields fs)
   | UpdateE (e, fs) -> let e = go e in UpdateE (e, fields fs)
-  | FieldE (inner, n) ->
+  | FieldE (inner, n, line) ->
       let found =
         case dotted_parts e do
         | Some (first :: rest) when not (contains first bound) -> lookup_dotted scope (first :: rest)
         | _ -> None
       in
       (case found do
-      | Some n -> NameE n
-      | None -> FieldE (go inner, n))
+      | Some n ->
+          (case placed scope n do
+          | Some f -> ApplyE (NameE f, PlaceE line)
+          | None -> NameE n)
+      | None -> FieldE (go inner, n, line))
   | FunctionE (p, t, e) ->
       FunctionE (local_pat scope p, some (full_ty scope) t, full_expr scope (pat_names p ++ bound) e)
   | IfE (a, b, c) -> let a = go a in let b = go b in IfE (a, b, go c)

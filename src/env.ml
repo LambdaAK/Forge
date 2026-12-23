@@ -12,6 +12,12 @@ let ref_constructor = "Ref__"
 (** The constructor of an empty [Array]. *)
 let array_constructor = "Array__"
 
+(** The constructors of [Map]: the shape of the tree says nothing about what a
+    map holds, so maps are compared entry by entry. *)
+let empty_map = "EmptyMap"
+
+let map_node = "MapNode"
+
 (** What makes something that can be changed: a value it is used to compute
     has one type. *)
 let makes_mutable (x : string) : bool = String.equal x ref_constructor || String.equal x "prim_array_make"
@@ -43,10 +49,17 @@ let built_ins : (string * value * c_type) list =
       PolyType ("r", Mono (TypeVar "r" => IntType)) );
     ( "prim_array_get",
       BuiltInFunction (ArrayOp ("get", [])),
-      PolyType ("r", PolyType ("a", Mono (TypeVar "r" => (IntType => TypeVar "a")))) );
+      PolyType ("r", PolyType ("a", Mono (StringType => (TypeVar "r" => (IntType => TypeVar "a"))))) );
     ( "prim_array_set",
       BuiltInFunction (ArrayOp ("set", [])),
-      PolyType ("r", PolyType ("a", Mono (TypeVar "r" => (IntType => (TypeVar "a" => UnitType))))) );
+      PolyType
+        ("r", PolyType ("a", Mono (StringType => (TypeVar "r" => (IntType => (TypeVar "a" => UnitType)))))) );
+    ("now", BuiltInFunction Now, Mono (UnitType => FloatType));
+    ("prim_get_env", BuiltInFunction GetEnv, Mono (StringType => CListType StringType));
+    ("prim_list_dir", BuiltInFunction ListDir, Mono (StringType => CListType (CListType StringType)));
+    ("prim_random_seed", BuiltInFunction RandomSeed, Mono (IntType => UnitType));
+    ("prim_random_int", BuiltInFunction RandomInt, Mono (IntType => IntType));
+    ("prim_random_float", BuiltInFunction RandomFloat, Mono (UnitType => FloatType));
     ( "run_command",
       BuiltInFunction RunCommand,
       Mono (StringType => (CListType StringType => IntType)) );

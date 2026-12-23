@@ -972,19 +972,21 @@ end = struct
 
   (* Parse field access: factor.field.field... *)
   and field_access_parser () : factor parser =
-    let rec parse_field_accesses base_factor =
+    let rec parse_field_accesses pos base_factor =
       let* () = expect_token Dot in
       let* field_name =
         expect_token_get_data (function
           | Id id -> Some id
           | _ -> None)
       in
-      let new_factor = FieldAccess (base_factor, field_name) in
+      let new_factor = FieldAccess (base_factor, field_name, pos) in
       (* Try to parse more field accesses *)
-      parse_field_accesses new_factor <|> return new_factor
+      parse_field_accesses pos new_factor <|> return new_factor
     in
-    let* base = factor_parser () in
-    parse_field_accesses base <|> return base
+    fun tokens ->
+      (let* base = factor_parser () in
+       parse_field_accesses (position tokens) base <|> return base)
+        tokens
 
   let factor_with_field_access_parser = field_access_parser ()
   let factor_parser = factor_with_field_access_parser

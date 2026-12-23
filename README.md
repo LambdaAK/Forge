@@ -78,7 +78,7 @@ By default, user programs are combined with [`prelude/prelude.forge`](prelude/pr
 - **`forge run` and `forge build`**: the prelude, which is built into the tools, is **prepended** to your file. Any name your program defines replaces the prelude's.
 - **REPL**: the prelude is **loaded once** at startup into the environment (not re-prepended per line).
 
-The prelude also holds the standard library: functions on lists (`sort`, `zip`, `take`, `find`, …) and strings (`split`, `join`, `trim`, …), `Map`, and input and output (`read_line`, `read_file`, `write_file`, `args`).
+The prelude also holds the standard library: functions on lists (`sort`, `zip`, `take`, `find`, …) and strings (`split`, `join`, `trim`, …), `Map`, `Set`, `Array`, `Random`, and input and output (`read_line`, `read_file`, `write_file`, `args`).
 
 It defines the canonical `List`/`Option` types, standard traits (Functor, Applicative, Monad, Foldable, …), and default `Show` / `Eq` / `Ord` instances for built-in types. You can still define your own traits with `trait … where … end` (see [`programs/haskell_style_typeclasses.forge`](programs/haskell_style_typeclasses.forge)).
 
@@ -265,12 +265,15 @@ Supports comprehensive pattern matching including:
 **I/O**:
 - `print : String -> Unit` - print a string without a newline
 - `println : a -> Unit` (prelude, for any `a` with a `Show` instance) - print `show x` followed by a newline
-- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map`, `Array` and tuples; write `deriving Show` after a type declaration to get one for your own type
+- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map`, `Set`, `Array` and tuples; write `deriving Show` after a type declaration to get one for your own type
 - `eprint`, `eprintln` - the same on the standard error
 - `read_line : Unit -> Option<String>`, `read_lines : Unit -> List<String>` - the standard input
 - `read_file : String -> Option<String>`, `write_file`, `append_file : String -> String -> Bool`
 - `run_command : String -> List<String> -> Int` - run a program with arguments (no shell); its exit status
 - `args : Unit -> List<String>`, `exit : Int -> Unit`
+- `get_env : String -> Option<String>` - an environment variable
+- `list_dir : String -> Option<List<String>>` - the names in a folder, sorted
+- `now : Unit -> Float` - seconds since 1970
 
 **Type Conversions**:
 - `int_to_str : int -> string`
@@ -300,7 +303,13 @@ Supports comprehensive pattern matching including:
 **Arrays** (`Array<a>`: a fixed length, and each element read and replaced in constant time):
 - `Array.make : Int -> a -> Array<a>`, `Array.init : Int -> (Int -> a) -> Array<a>`, `Array.empty`, `Array.from_list`, `Array.to_list`, `Array.length`, `Array.copy`
 - `Array.get : Array<a> -> Int -> a`, `Array.set : Array<a> -> Int -> a -> Unit` - an index outside the array is a run-time error
-- `Array.map`, `Array.fold`, `Array.for_each`
+- `Array.map`, `Array.fold`, `Array.for_each`, `Array.sort`, `Array.sort_by` (in place)
+
+**Sets** (`Set<a>`, for elements with an `Ord` instance):
+- `Set.empty`, `Set.from_list`, `Set.to_list`, `Set.has`, `Set.insert`, `Set.remove`, `Set.size`, `Set.fold`, `Set.union`, `Set.intersection`, `Set.difference`, `Set.is_subset`
+
+**Random numbers**:
+- `Random.int n` (from 0 to `n - 1`), `Random.float ()` (from 0 to 1), `Random.choice`, `Random.shuffle`, and `Random.seed n` to get the same numbers in each run
 
 **Tuple Operations**:
 - `tuple_fst : (a, b) -> a` - first element of pair

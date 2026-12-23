@@ -767,22 +767,22 @@ let () = { Array.set a 0 (Some 1); Array.set a 1 (Some "x") }
 {|let () = println "before"
 let () = println (Array.get (Array.make 3 0) 3)
 |}
-      (Stops ("before\n", "runtime error: no index 3 in an array of length 3"));
+      (Stops ("before\n", "main.forge:2: runtime error: no index 3 in an array of length 3"));
     case "before the start"
 {|let () = println "before"
 let () = println (Array.get (Array.make 3 0) (0 - 1))
 |}
-      (Stops ("before\n", "runtime error: no index -1 in an array of length 3"));
+      (Stops ("before\n", "main.forge:2: runtime error: no index -1 in an array of length 3"));
     case "of an empty array"
 {|let () = println "before"
 let () = println (1 + Array.get Array.empty 0)
 |}
-      (Stops ("before\n", "runtime error: no index 0 in an array of length 0"));
+      (Stops ("before\n", "main.forge:2: runtime error: no index 0 in an array of length 0"));
     case "set past the end"
 {|let () = println "before"
 let () = println (Array.set (Array.make 2 ()) 5 ())
 |}
-      (Stops ("before\n", "runtime error: no index 5 in an array of length 2"));
+      (Stops ("before\n", "main.forge:2: runtime error: no index 5 in an array of length 2"));
     case "a negative length"
 {|let () = println "before"
 let () = println (Array.make (0 - 2) 1)
@@ -803,6 +803,111 @@ let () = println (f Array.empty)
 let () = println (f (Array.make 1 1))
 |}
       (Stops ("(Array [Some 3, None], Some 3)\nArray [3, 0]\n([2], [2], false)\nempty\n", "main.forge:5: runtime error: no pattern matched"));
+  ]
+
+(* Sets, random numbers and the system; and maps, compared by their entries. *)
+let more_library =
+  [
+    case "sets, maps, sorting and random numbers"
+{|let s = Set.from_list [3, 1, 2, 3, 1]
+let t = Set.from_list [2, 3, 5]
+let () = println (s, Set.size s, Set.has 2 s, Set.has 7 s, Set.to_list (Set.remove 2 s))
+let () = println (Set.union s t, Set.intersection s t, Set.difference s t, Set.is_subset (Set.from_list [1]) s, Set.is_subset t s)
+let () = println (s == Set.from_list [1, 2, 3], s == t, s < t, Set.empty == Set.remove 1 (Set.from_list [1]), Set.fold (+) 0 t)
+let a = Map.from_list [(1, "a"), (2, "b"), (3, "c"), (4, "d")]
+let b = Map.from_list [(4, "d"), (3, "c"), (2, "b"), (1, "a")]
+let () = println (a == b, a < b, b < a, a == Map.insert 1 "z" b)
+let () = println (a < Map.insert 1 "z" b, a != b)
+let () = println ([a] == [b], (1, Some a) == (1, Some b), contains a [b], compare a b)
+let () = println (Map.from_list [((1, true), 1.5)] == Map.from_list [((1, true), 1.5)], Map.empty < a, Set.from_list [Set.from_list ["q", "p"], Set.empty])
+let xs = Array.from_list [3, 1, 2]
+let () = { Array.sort xs; println xs; Array.sort_by (fn a -> fn b -> compare b a) xs; println xs }
+let ps = Array.from_list [(2, "a"), (1, "b"), (2, "c"), (1, "d")]
+let () = { Array.sort_by (fn (a, _) -> fn (b, _) -> compare a b) ps; println ps }
+let () = Random.seed 42
+let () = println (map (fn _ -> Random.int 100) [1 ... 10], Random.float (), Random.shuffle [1 ... 10], Random.choice ["a", "b", "c"], Random.choice (filter (fn x -> x > 1) [1]))
+let () = { Random.seed (0 - 5); println (Random.int 4000000000000000000, Random.int 1, Random.shuffle ["x"]) }
+|}
+      (Prints {|(Set [1, 2, 3], 3, true, false, [1, 3])
+(Set [1, 2, 3, 5], Set [2, 3], Set [1], true, false)
+(true, false, true, true, 10)
+(true, false, false, false)
+(true, false)
+(true, true, true, EQ)
+(true, true, Set [Set [], Set [p, q]])
+Array [1, 2, 3]
+Array [3, 2, 1]
+Array [(1, b), (1, d), (2, a), (2, c)]
+([6, 45, 29, 82, 25, 31, 62, 54, 2, 87], 0.20490183179877552, [9, 7, 6, 3, 5, 2, 1, 10, 8, 4], Some a, None)
+(817656034014462257, 0, [x])
+|});
+    case "folders, variables and the clock"
+{|let () = println (run_command "mkdir" ["-p", "d/empty"], map (fn n -> write_file ("d/" ^ n) "") ["b", "a", ".h", "Z"])
+let () = println (list_dir "d", list_dir "d/empty", list_dir "nope", list_dir "main.forge", list_dir "")
+let () = println (get_env "HOME" != None, get_env "FORGE_HAS_NO_SUCH_NAME", get_env "A=B", get_env "")
+let xs = Array.from_list [3, 2, 1]
+let t0 = now ()
+let () = println (t0 > 1700000000.0, now () >= t0)
+let g = Array.get
+let put = Array.set
+let () = { let u = Array.make 2 "s"; put u 0 "t"; put xs 1 9; println (g xs 1, g u 0, map (Array.get xs) [0, 1]) }
+|}
+      (Prints {|(0, [true, true, true, true])
+(Some [.h, Z, a, b, empty], Some [], None, None, None)
+(true, None, None, None)
+(true, true)
+(9, t, [3, 9])
+|});
+    case "another module Array"
+{|mod Array where
+  let get a b = a + b
+end
+let () = println (Array.get 1 2)
+|}
+      (Prints "3\n");
+    case "an index, with its line"
+{|let xs = Array.make 2 0
+
+let f i =
+  let a = 1 in
+  a +
+    Array.get xs i
+let () = println (f 1)
+let () = println (f 7)
+|}
+      (Stops ({|1
+|}, "main.forge:6: runtime error: no index 7 in an array of length 2"));
+    case "an index, in a longer block"
+{|let xs = Array.make 2 0
+let () = {
+  println 1;
+  Array.set xs
+    9 5
+}
+|}
+      (Stops ({|1
+|}, "main.forge:4: runtime error: no index 9 in an array of length 2"));
+    case "an index, in a macro"
+{|macro_rules! at where
+  ($a:expr, $i:expr) => Array.get $a $i
+end
+let () = println 1
+let () = println (at!(Array.make 1 1, 3))
+|}
+      (Stops ({|1
+|}, "main.forge:5: runtime error: no index 3 in an array of length 1"));
+    case "an index, after use"
+{|use Array
+let xs = Array.make 2 0
+let () = println (get xs 5)
+|}
+      (Stops ({||}, "runtime error: no index 5 in an array of length 2"));
+    case "a random number below nothing"
+{|let () = println "x"
+let () = println (Random.int 0)
+|}
+      (Stops ({|x
+|}, "runtime error: Random.int needs a number above 0, not 0"));
   ]
 
 let references =
@@ -1156,5 +1261,6 @@ let () =
            "library" >::: library;
            "references" >::: references;
            "arrays" >::: arrays;
+           "more library" >::: more_library;
            "missing semicolons" >::: missing_semicolons;
          ])

@@ -130,6 +130,10 @@ standard input, output and error. The result is its exit status: 127 if it
 cannot be started, and 128 more than the signal's number if a signal stopped it.
 \sig{args}{Unit -> List<String>} The arguments given to the program.
 \sig{exit}{Int -> Unit} Stop the program with an exit status, from 0 to 255.
+\sig{get_env}{String -> Option<String>} The value of an environment variable.
+\sig{list_dir}{String -> Option<List<String>>} The names of the files and folders
+in a folder, sorted, or \tc{None} if it cannot be read.
+\sig{now}{Unit -> Float} The time, in seconds since the start of 1970.
 \end{siglist}
 \forgeexample{builtins-io}
 
@@ -259,7 +263,29 @@ the value of a key to what a function makes of the old one, or of \tc{None}.
 \sig{Map.map_values}{(a -> b) -> Map<k, a> -> Map<k, b>} Apply a function to every value.
 \sig{Map.fold}{(a -> k -> v -> a) -> a -> Map<k, v> -> a} Combine the entries, in the order of the keys.
 \end{siglist}
+Maps are equal if they have the same entries, however they were made; \tc{<}
+compares their entries in order, as lists.
 \forgeexample{library-map}
+
+\subsection{Set}
+\label{sec:set}
+\index{Set@\texttt{Set}}
+A \tc{Set<a>} holds different values of type \tc{a}, which must have an
+\tc{Ord} instance. It is a map without values, so the same is true of its
+speed, and a set never changes either.
+\begin{siglist}
+\sig{Set.empty}{Set<a>} The set without elements.
+\sig{Set.from_list}{Ord a => List<a> -> Set<a>} The different elements of a list.
+\sig{Set.to_list}{Set<a> -> List<a>} The elements, in order.
+\sig{Set.has}{Ord a => a -> Set<a> -> Bool} Whether a value is in the set.
+\sig{Set.insert, Set.remove}{Ord a => a -> Set<a> -> Set<a>} The set with, or without, a value.
+\sig{Set.size}{Set<a> -> Int} The number of elements.
+\sig{Set.union, Set.intersection}{Ord a => Set<a> -> Set<a> -> Set<a>} What is in either set, or in both.
+\sig{Set.difference}{Ord a => Set<a> -> Set<a> -> Set<a>} What is in the first set but not in the second.
+\sig{Set.is_subset}{Ord a => Set<a> -> Set<a> -> Bool} Whether the second set has everything in the first.
+\sig{Set.fold}{(b -> a -> b) -> b -> Set<a> -> b} Combine the elements, in order.
+\end{siglist}
+\forgeexample{library-set}
 
 \subsection{Array}
 \label{sec:array}
@@ -281,12 +307,30 @@ does not have, and a negative length, are run-time errors.
 \sig{Array.map}{(a -> b) -> Array<a> -> Array<b>} A new array, of what a function makes of each element.
 \sig{Array.fold}{(b -> a -> b) -> b -> Array<a> -> b} Combine the elements from the first to the last.
 \sig{Array.for_each}{(a -> Unit) -> Array<a> -> Unit} Call a function with each element.
+\sig{Array.sort}{Ord a => Array<a> -> Unit} Put the elements in order, in the same array.
+\sig{Array.sort_by}{(a -> a -> Ordering) -> Array<a> -> Unit} The same, in the
+order of a function. Equal elements stay in the order they had.
 \end{siglist}
 \tc{==} and \tc{<} compare the elements in order, as for lists.
 In native code the elements are next to each other in memory, numbers and
 tuples included.
 
 \forgeexample{library-array}
+
+\subsection{Random numbers}
+\label{sec:random}
+\index{Random@\texttt{Random}}
+The numbers differ from run to run. After \tc{Random.seed} they depend only on
+the seed, and are the same in the interpreter and in native code. They are not
+for secrets: who sees some of them can compute the others.
+\begin{siglist}
+\sig{Random.seed}{Int -> Unit} Start again from a number.
+\sig{Random.int}{Int -> Int} \tc{Random.int n} is from 0 to \tc{n - 1}; a run-time error if \tc{n} is less than 1.
+\sig{Random.float}{Unit -> Float} From 0 to 1, without 1.
+\sig{Random.choice}{List<a> -> Option<a>} An element of a list, or \tc{None} if it is empty.
+\sig{Random.shuffle}{List<a> -> List<a>} The elements of a list in another order.
+\end{siglist}
+\forgeexample{library-random}
 
 \subsection{Primitive comparisons}
 The functions \tc{int_eq}, \tc{float_eq}, \tc{char_eq}, \tc{str_eq},

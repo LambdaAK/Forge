@@ -172,8 +172,14 @@ let runtime_externs : (string * (ty list * ty)) list =
     ("ls_write_file", ([ String; String ], I64));
     ("ls_append_file", ([ String; String ], I64));
     ("ls_run_command", ([ String; List String ], I64));
+    ("ls_now", ([], F64));
+    ("ls_get_env", ([ String ], List String));
+    ("ls_list_dir", ([ String ], List (List String)));
+    ("ls_random_seed", ([ I64 ], I64));
+    ("ls_random_int", ([ I64 ], I64));
+    ("ls_random_float", ([], F64));
     ("ls_array_make", ([ I64; RawPtr; I64; I64 ], RawPtr));
-    ("ls_array_slot", ([ RawPtr; I64; I64 ], RawPtr));
+    ("ls_array_slot", ([ RawPtr; I64; I64; String ], RawPtr));
     ("ls_ordering_of_cmp", ([ I64 ], RawPtr));
     ("ls_idiv", ([ I64; I64; String ], I64));
     ("ls_imod", ([ I64; I64; String ], I64));

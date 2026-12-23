@@ -1,0 +1,6 @@
+let a = Set.from_list [3, 1, 2, 3]
+let b = Set.insert 5 (Set.remove 1 a)
+
+let () = println (a, b, Set.size a, Set.has 5 a)
+let () = println (Set.union a b, Set.intersection a b, Set.difference a b)
+let () = println (a == Set.from_list [1, 2, 3], Set.to_list b)
