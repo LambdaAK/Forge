@@ -1,0 +1,44 @@
+// Prints the types of the definitions of programs, and the warnings:
+//   forge build selfhost/types_of.forge -o types && ./types prelude/prelude.forge FILE...
+
+import "traits.forge"
+import "types.forge"
+import "core.forge"
+import "check.forge"
+
+// The type with the fields of its records in the order of their names: which
+// comes first depends on how the type was found.
+let rec in_order t =
+  case known t do
+  | MCon (n, ts) -> MCon (n, map in_order ts)
+  | MFun (a, b) -> MFun (in_order a, in_order b)
+  | MTuple ts -> MTuple (map in_order ts)
+  | MApp (f, ts) -> MApp (f, map in_order ts)
+  | MRecord (fs, row) -> MRecord (sort_by (fn (a, _) -> fn (b, _) -> compare a b) (map (fn (n, t) -> (n, in_order t)) fs), row)
+  | t -> t
+
+let scheme_text (s : Scheme) =
+  case written_types (in_order s.body :: map (fn (_, t) -> t) s.needs) do
+  | body :: needs ->
+      let needs = sort (zip_with (fn (c, _) -> fn t -> node c [type_text t]) s.needs needs) in
+      node "type" (type_text body :: needs)
+  | [] -> ""
+
+let print_types prelude file = {
+  println ("== " ^ file);
+  let program = load_program prelude file;
+  let each line (checked : Checked) = {
+    for_each (fn w -> println ("warning: " ^ w)) checked.warnings;
+    if line < file_size then ()
+    else for_each println (sort (map (fn (n, s) -> place line ^ " " ^ n ^ " " ^ scheme_text s) checked.names))
+  };
+  (if !problem == None then check_program program each else ());
+  case !problem do
+  | Some message -> println ("error: " ^ message)
+  | None -> ()
+}
+
+let () =
+  case args () do
+  | prelude_file :: rest -> let prelude = load_prelude prelude_file in for_each (print_types prelude) rest
+  | [] -> println "usage: types PRELUDE FILE..."

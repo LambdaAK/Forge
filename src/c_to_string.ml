@@ -222,10 +222,6 @@ let rec string_of_expr : c_expr -> string = function
   | EUnit -> "()"
   | EId (id, _) -> id
   | ENil -> "[]"
-  | EBlock parts ->
-      let part = function Defn d -> string_of_defn d | Expr e -> string_of_expr e in
-      let shown = if parts = [] then [ string_of_expr EUnit ] else List.map part parts in
-      "{\n" ^ String.concat "\n" shown ^ "\n}"
   | EFunction (pat, t_opt, body) ->
       "fn " ^ string_of_pat pat
       ^ format_type_annotation t_opt

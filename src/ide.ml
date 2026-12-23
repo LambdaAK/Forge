@@ -578,23 +578,6 @@ let analyze ~(src_path : string) ~(source : string) : string =
         | ERecordUpdate (r, fs) ->
             walk scope r;
             List.iter (fun (_, x) -> walk scope x) fs
-        | EBlock parts ->
-            ignore
-              (List.fold_left
-                 (fun sc part ->
-                   match part with
-                   | Expr x ->
-                       walk sc x;
-                       sc
-                   | Defn (CDefn (p, _, _, x, _, _)) ->
-                       walk sc x;
-                       bind ~kind:"variable" sc p (fun b -> if b == p then ty_of_node x else "")
-                   | Defn (CDefnRec (p, _, _, x, _, _)) ->
-                       let sc' = bind ~kind:"variable" sc p (fun b -> if b == p then ty_of_node x else "") in
-                       walk sc' x;
-                       sc'
-                   | Defn _ -> sc)
-                 scope parts)
       in
       (* Top-level binders. *)
       let top_binders = ref [] in

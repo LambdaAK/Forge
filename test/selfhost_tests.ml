@@ -209,19 +209,227 @@ let trees (source : string) : string =
       Printf.sprintf "error, line %d: %s\n" line message
   | defns -> String.concat "" (List.map (fun d -> defn_line d ^ "\n") defns)
 
+(* The core tree as [selfhost/core.forge] prints it. *)
+
+module Core = struct
+  open Language.Cexpr
+
+  let rec ty = function
+    | IntType -> "Int"
+    | FloatType -> "Float"
+    | BoolType -> "Bool"
+    | StringType -> "String"
+    | CharType -> "Char"
+    | UnitType -> "Unit"
+    | TypeVar v -> written v
+    | TypeName n | CTypeApp (n, []) -> n
+    | CTypeApp (n, ts) -> node n (List.map ty ts)
+    | CListType t -> node "List" [ ty t ]
+    | TCtorApp (v, ts) -> node (written v) (List.map ty ts)
+    | FunctionType (a, b) -> node "->" [ ty a; ty b ]
+    | VectorType ts -> node "tuple" (List.map ty ts)
+    | RecordType fs -> node "record" (List.map (fun (n, t) -> node n [ ty t ]) fs)
+    | FixedPoint _ -> "?"
+
+  (* ["$written(a)"] *)
+  and written v =
+    if Language.Cexpr.is_internal_metavar_name v then "'_"
+    else if String.starts_with ~prefix:"$written(" v then "'" ^ String.sub v 9 (String.length v - 10) else v
+
+  let scheme = function Mono t -> ty t | _ -> "?"
+
+  let rec pat p =
+    match Language.Loc.where_pat p with
+    | "" -> bare_pat p
+    | w -> node ("@" ^ quoted w) [ bare_pat p ]
+
+  and bare_pat = function
+    | CIdPat n -> n
+    | CWildcardPat -> "_"
+    | CUnitPat -> "()"
+    | CIntPat n -> number n
+    | CCharPat c -> node "char" [ quoted (String.make 1 c) ]
+    | CStringPat s -> quoted s
+    | CBoolPat b -> node "bool" [ string_of_bool b ]
+    | CNilPat -> "nil"
+    | CConsPat (p, q) -> node "::" [ pat p; pat q ]
+    | CVectorPat ps -> node "tuple" (List.map pat ps)
+    | CRecordPat fs -> node "record" (List.map (fun (n, p) -> node n [ pat p ]) fs)
+    | CVariantPat (n, p) -> node "constructor" [ n; maybe pat p ]
+
+  let constraints cs = listed (fun (n, t) -> node n [ ty t ]) cs
+
+  let rec expr = function
+    | EInt n -> number n
+    | EFloat f -> node "float" [ Lex.string_of_forge_float f ]
+    | EBool b -> node "bool" [ string_of_bool b ]
+    | EChar c -> node "char" [ quoted (String.make 1 c) ]
+    | EString s -> quoted s
+    | EUnit -> "()"
+    | ENil -> "nil"
+    | EId (n, _) -> n
+    | EApp (f, x) -> node "apply" [ expr f; expr x ]
+    | EBop (op, a, b) ->
+        let at op w = op ^ "@" ^ quoted w in
+        let op =
+          match op with
+          | CPlus -> "+" | CMinus -> "-" | CMul -> "*" | CDiv w -> at "/" w | CMod w -> at "%" w
+          | CEQ -> "==" | CNE -> "!=" | CLT -> "<" | CGT -> ">" | CLE -> "<=" | CGE -> ">="
+          | CAnd -> "&&" | COr -> "||" | CCons -> "::" | CConcat -> "^"
+        in
+        node op [ expr a; expr b ]
+    | EVector es -> node "tuple" (List.map expr es)
+    | EListEnumeration (a, b) -> node "range" [ expr a; expr b ]
+    | EListComprehension (e, gs) -> node "comprehension" [ expr e; arms gs ]
+    | ERecordLit fs -> node "record" [ fields fs ]
+    | ERecordUpdate (e, fs) -> node "update" [ expr e; fields fs ]
+    | EFieldAccess (e, n) -> node "field" [ expr e; n ]
+    | EFunction (p, t, e) -> node "fn" [ pat p; maybe scheme t; expr e ]
+    | ETernary (a, b, c) -> node "if" [ expr a; expr b; expr c ]
+    | ESwitch (e, l, w) -> node "case" [ quoted w; expr e; arms l ]
+    | EBind (p, t, e, body, result) -> node "let" [ pat p; maybe scheme t; expr e; expr body; maybe scheme result ]
+    | EBindRec (p, t, e, body, result) -> node "letrec" [ listed bind [ (p, t, e, result, 0) ]; expr body ]
+    | EBindMutRec (bs, body) -> node "letrec" [ listed bind bs; expr body ]
+
+  and bind (p, t, e, result, _) = node "bind" [ pat p; maybe scheme t; expr e; maybe scheme result ]
+  and arms l = listed (fun (p, e) -> node "arm" [ pat p; expr e ]) l
+  and fields fs = listed (fun (n, e) -> node n [ expr e ]) fs
+
+  and defn d =
+    let binding (p, cs, t, e, result, n) =
+      [ pat p; constraints cs; maybe scheme t; expr e; maybe scheme result; number n ]
+    in
+    let sum (n, ps, cs) = node "sum" [ n; listed Fun.id ps; listed (fun (c, t) -> node c [ maybe scheme t ]) cs ] in
+    match d with
+    | CDefn (p, cs, t, e, r, n) -> node "def" (binding (p, cs, t, e, r, n))
+    | CDefnRec (p, cs, t, e, r, n) -> node "defrec" [ node "bind" (binding (p, cs, t, e, r, n)) ]
+    | CDefnMutRec bs -> node "defrec" (List.map (fun b -> node "bind" (binding b)) bs)
+    | CClassDecl (n, ps, ms, ds) ->
+        node "trait"
+          [ n; String.concat "," ps; constraints (List.map (fun (m, t, _) -> (m, t)) ms);
+            listed (fun (n, e) -> node n [ expr e ]) ds ]
+    | CTypeAlias (n, ps, t) -> node "type" [ n; listed Fun.id ps; ty t ]
+    | CSumType (n, ps, cs) -> sum (n, ps, cs)
+    | CSumTypeRec (n, ps, cs) -> node "sumrec" [ sum (n, ps, cs) ]
+    | CSumTypeRecMutRec ss -> node "sumrec" (List.map sum ss)
+
+  (** What [f] says of the program in [file], or why it has none. *)
+  let front_end (file : string) (f : Language.Compile_pipeline.front -> string) : string =
+    Language.Condense.annot_counter := 0;
+    match Language.Compile_pipeline.front_end file with
+    | exception Language.Diag.Located (f, l, message) ->
+        Printf.sprintf "error: %s:%d: %s\n" f l (Language.Diag.clean message)
+    | exception Failure message -> Printf.sprintf "error: %s\n" (Language.Diag.clean message)
+    | front -> f front
+
+  (** Where [d] starts: the file and the line. *)
+  let position (front : Language.Compile_pipeline.front) d : string * string =
+    match Language.Loc.CDefnTbl.find_opt Language.Loc.c_defns d with
+    | None -> ("?", "?")
+    | Some l ->
+        let f, line = Language.Compile_pipeline.source_line ~file:front.file ~prefix_lines:front.prefix_lines l in
+        (f, Printf.sprintf "%s:%d" f line)
+
+  (** The definitions of the program in [file], after those of the prelude. *)
+  let program (file : string) : string =
+    front_end file (fun front ->
+        List.filter_map
+          (fun d ->
+            let f, place = position front d in
+            if String.equal f Language.Loc.prelude_file then None else Some (node (quoted place) [ defn d ] ^ "\n"))
+          front.condensed
+        |> String.concat "")
+
+  (** A scheme as [selfhost/types_of.forge] prints it, with its variables named
+      in the order they appear. *)
+  let scheme_text (s : c_type) : string =
+    let names = Hashtbl.create 8 in
+    let name v =
+      match Hashtbl.find_opt names v with
+      | Some n -> n
+      | None ->
+          let i = Hashtbl.length names in
+          let n = String.make 1 (Char.chr (97 + (i mod 26))) ^ if i < 26 then "" else string_of_int (i / 26) in
+          Hashtbl.add names v n;
+          n
+    in
+    let rec ty = function
+      | IntType -> "Int"
+      | FloatType -> "Float"
+      | BoolType -> "Bool"
+      | StringType -> "String"
+      | CharType -> "Char"
+      | UnitType -> "Unit"
+      | TypeVar v -> "'" ^ name v
+      | TypeName n | CTypeApp (n, []) -> n
+      | CTypeApp (n, ts) -> node n (all ts)
+      | CListType t -> node "List" [ ty t ]
+      | TCtorApp (v, ts) ->
+          let v = "'" ^ name v in
+          node v (all ts)
+      | FunctionType (a, b) -> node "->" (all [ a; b ])
+      | VectorType ts -> node "tuple" (all ts)
+      | RecordType fs ->
+          let fs = List.filter (fun (n, _) -> not (String.equal n row_field)) fs in
+          let fs = List.sort (fun (a, _) (b, _) -> compare a b) fs in
+          node "record" (List.rev (List.fold_left (fun acc (n, t) -> node n [ ty t ] :: acc) [] fs))
+      | FixedPoint (_, t) -> ty t
+    and all ts = List.rev (List.fold_left (fun acc t -> ty t :: acc) [] ts) in
+    let rec parts needs = function
+      | PolyType (_, s) -> parts needs s
+      | Constrained (ps, s) -> parts (needs @ ps) s
+      | Mono t -> (t, needs)
+    in
+    let t, needs = parts [] s in
+    let body = ty t in
+    let needs = List.fold_left (fun acc (c, t) -> node c [ ty t ] :: acc) [] needs in
+    node "type" (body :: List.sort compare needs)
+
+  (** The types of the definitions of the program in [file], with the warnings
+      about them, up to the first error. *)
+  let types (file : string) : string =
+    front_end file (fun front ->
+        let out = Buffer.create 256 in
+        let line fmt = Printf.bprintf out (fmt ^^ "\n") in
+        let rec go env types ctors = function
+          | [] -> ()
+          | d :: rest -> (
+              let f, place = position front d in
+              match
+                Language.Exhaustiveness.generate_defn_checked ~warn:(line "warning: %s") env types ctors d
+              with
+              | Ok (names, new_types, new_ctors) ->
+                  if not (String.equal f Language.Loc.prelude_file) then
+                    List.map (fun (n, s) -> Printf.sprintf "%s %s %s" place n (scheme_text s)) names
+                    |> List.sort compare |> List.iter (line "%s");
+                  go (names @ env) (new_types @ types) (new_ctors @ ctors) rest
+              | Error e ->
+                  let said = Language.Compile_pipeline.defn_type_error front d e in
+                  let said = List.hd (String.split_on_char '\n' said) in
+                  let from = "type error" in
+                  let rec find i = if String.sub said i (String.length from) = from then i else find (i + 1) in
+                  let i = find 0 in
+                  line "error: %s: %s" place (String.sub said i (String.length said - i)))
+        in
+        go (Language.Build_env.build_full_static_env ()) [] [] front.condensed;
+        Buffer.contents out)
+end
+
 let root = repo ()
 let selfhost file = Filename.concat (Filename.concat root "selfhost") file
 
 (** Runs a part of the compiler on the files, all at once, and compares. *)
-let compare_on ?(stage = tokens) (prog : string) (args : string list) (files : string list) : unit =
+let compare_on ?(stage = tokens) ?of_file ?(same = String.equal) (prog : string) (args : string list) (files : string list) : unit =
+  let output = match of_file with Some f -> f | None -> fun f -> stage (read_file f) in
   let r = run_process ~timeout:60.0 prog (args @ files) in
-  let expected = String.concat "" (List.map (fun f -> "== " ^ f ^ "\n" ^ stage (read_file f)) files) in
+  let expected = String.concat "" (List.map (fun f -> "== " ^ f ^ "\n" ^ output f) files) in
   assert_equal ~printer:string_of_status (Exited 0) r.status;
   if not (String.equal expected r.out) then
     (* The first line that differs, with the file it is in *)
     let rec go file a b =
       match (a, b) with
-      | x :: a, y :: b when String.equal x y -> go (if String.starts_with ~prefix:"== " x then x else file) a b
+      | x :: a, y :: b when same x y -> go (if String.starts_with ~prefix:"== " x then x else file) a b
+      | [], [] -> ()
       | x :: _, y :: _ -> assert_failure (Printf.sprintf "%s\nOCaml: %s\nForge: %s" file x y)
       | _ -> assert_failure (file ^ ": one has more tokens")
     in
@@ -236,6 +444,9 @@ let build (main : string) : string Lazy.t = lazy (
 
 let lex_exe = build "lex.forge"
 let parse_exe = build "parse.forge"
+let simple_exe = build "simple.forge"
+let types_exe = build "types_of.forge"
+let prelude = Filename.concat root "prelude/prelude.forge"
 
 let rec forge_files (dir : string) : string list =
   Sys.readdir dir |> Array.to_list |> List.sort compare
@@ -250,7 +461,24 @@ let sources =
   lazy
     (List.concat_map
        (fun d -> forge_files (Filename.concat root d))
-       [ "selfhost"; "prelude"; "programs"; "examples"; "projects"; "documentation/examples"; "test" ])
+       [ "selfhost"; "prelude"; "programs"; "examples"; "projects"; "documentation/examples"; "test" ]
+    |> List.filter (fun f -> not (String.equal (Filename.basename (Filename.dirname f)) "compiler_cases")))
+
+(** The programs of [test/compiler_cases], whose files also have the expected
+    output. *)
+let cases =
+  lazy
+    (List.filter_map
+       (fun f ->
+         let text = read_file f and mark = "\nSource:\n" in
+         let n = String.length mark in
+         let rec find i =
+           if i + n > String.length text then None
+           else if String.sub text i n = mark then Some (String.sub text (i + n) (String.length text - i - n))
+           else find (i + 1)
+         in
+         find 0)
+       (forge_files (Filename.concat root "test/compiler_cases")))
 
 let with_files (sources : string list) (f : string list -> unit) : unit =
   with_tmpdir (fun dir ->
@@ -337,6 +565,159 @@ let odd_programs =
     "let x = " ^ String.concat "" (List.init 40 (fun _ -> "[(")) ^ "1";
   ]
 
+(** For the type checker. *)
+let type_programs =
+  [
+    (* let and generalisation *)
+    "let id x = x let a = (id 1, id \"s\")"; "let f x = let g y = (x, y) in (g 1, g \"s\")"; "let f x = let y = x in (y 1, y \"s\")"; "let f = fn g -> (g 1, g \"s\")";
+    "let f x = let g = fn y -> x in g"; "let f x = let (a, b) = (fn y -> y, x) in (a 1, a \"s\", b)"; "let k x y = x let s f g x = f x (g x) let i = s k k"; "let f x = x x";
+    "let rec f x = f x"; "let rec f x = f (f x)"; "let rec f x = if x == 0 then 1 else f (x - 1)"; "let rec f x = f"; "let rec f x = (f, x)"; "let y f = f (y f)";
+    "let rec f x = x and g y = f y let z = (f 1, f \"a\", g true)"; "let rec f x : Int = g x and g y = f y"; "let rec even n = if n == 0 then true else odd (n - 1) and odd n = if n == 0 then false else even (n - 1)";
+    "let rec (a, b) = (1, \"s\") and f x = a + x"; "let f () = let rec g x = h x and h y = y in (g 1, h \"s\")"; "let f () = let rec g x = h x and h y = g y in (g 1, h \"s\")"; "let f z = let rec g x = (z, x) in (g 1, g true)"; "let rec (a, b) = (1, \"s\") let c = (a + 1, b)"; "let rec Some x = Some 3 let y = x + 1"; "let rec 0 = 1"; "let rec Some x = Some \"s\" and f y = x + 1"; "let rec Some x = Some \"s\" let f y = x + 1"; "let rec _ = 1"; "let rec (f, g) = (fn x -> g x, fn y -> y) let y = (f 1, g true)"; "let rec 0 n = n";
+    "let (a, b) = (fn x -> x, []) let c = (a 1, a true, 1 :: b, \"s\" :: b)"; "let [a, b] = [1, 2]"; "let {x: a} = {x: 1, y: 2}"; "let Some f = Some (fn x -> x) let y = (f 1, f true)"; "let (a, a) = (1, 2)"; "let _ = 1 let _ = true";
+    (* written types *)
+    "let (f : a -> a) = fn x -> x let y = (f 1, f true)"; "let (f : a -> a) = fn x -> x + 1"; "let (f : a -> b) = fn x -> x"; "let f (x : a) (y : a) = x let z = f 1 true"; "let f (x : a) = let g (y : a) = y in g 1"; "let f ((x, y) : (a, b)) = let g (z : a) = z in g 1"; "let f (x : a) = let g (y : a) = y in (g 1, g true)"; "let f (x : a) = let g (y : b) = y in (g 1, g true)";
+    "let f x = let (g : a -> a) = fn y -> y in let (h : a -> Int) = fn z -> z + 1 in (g true, h 1)"; "let f (x : a) = let (g : a -> a) = fn y -> y in (g x, g x)"; "let f () = let (g : a -> a) = fn y -> y in fn (x : a) -> let y = x in (y, g 1, g true)";
+    "let f () = let g (y : a) = y in fn (z : a) -> let h = z in (h + 1, h ^ \"s\")"; "let f () = let g (y : a) = y in fn (z : a) -> let h = fn w -> z in (g 1, h 1, h true)"; "let f x : Int -> Int = fn y -> x + y"; "let f () = let g x : Int -> Int = fn y -> x + y in g 1 2"; "let f () = { let g x y : [Int] = [x, y]; g 1 2 }"; "let f x : Int = \"s\""; "let f x y : Int = x"; "let (f : Int -> Int) x : Int = x"; "let f () = let rec g (x : Int) y : Int = g y x in g";
+    "let x : Nope = 1"; "let x : Nope<Int> = 1"; "let x : Option = None"; "let x : Option<Int, Int> = None"; "let x : List<Int> = [1] let y : [Int] = x"; "let x : List = []"; "let f (x : f<Int>) = x let y = (f (Some 1), f [1])"; "let f (x : f<a>) (y : f<b>) = x let z = f [1] (Some 1)";
+    (* declared types *)
+    "type P<a> = (a, a) let x : P<Int> = (1, 2) let y : P<Int> = (1, true)"; "type F<a, b> = a -> b let f : F<Int, Int> = fn x -> x"; "type A = B type B = Int"; "type A = [A]"; "type A<a> = b"; "type A<a, a> = a"; "type A = | A of b"; "type A = | A of A";
+    "type A = | A of Nope"; "type A<a> = | A of B<a> type B<a> = | B of a"; "type rec A<a> = | A of B<a> and B<b> = | B of A<b> | E of b"; "type rec T<a> = | L | N of (T<a>, a, T<a>) let rec size t = case t do | L -> 0 | N (l, _, r) -> size l + 1 + size r let x = size (N (L, 1, L))";
+    "type rec N<a> = | N of N<[a]> | E let x = N (N E)"; "type T = | A of (Int -> a)"; "type W<f> = | W of f<Int> let x = case W [1] do | W l -> l let y = W (Some 1) let g (W o) = case o do | Some n -> n | None -> 0"; "type R = {x: Int, y: Bool} let f (r : R) = r.x let z = f {x: 1, y: true} let w = f {x: 1}";
+    "type P<a> = {a: a} let f (r : P<Int>) = r.a + 1"; "type A<a> = | A of a type B = A<Int> let x : B = A true"; "type T = | A let f x = case x do | A y -> y"; "type T = | A of Int let f x = case x do | A -> 1"; "let f x = case x do | Nope -> 1";
+    (* records *)
+    "let f r = r.x + 1 let a = (f {x: 1}, f {x: 2, y: true})"; "let f r = {r with x = 1} let a = f {x: 2, y: 3} let b = f {y: 3}"; "let f r s = if true then r else {s with x = r.y}"; "let f r = (r.x, r.y.z)"; "let f {x: x, y: (a, b)} = x + a"; "let r = {x: 1, x: 2}"; "let f {x: a, x: b} = a";
+    "let f r = let g s = s.x + r.y in g r"; "let f a b = [a, b, {x: 1, y: 2}]"; "let f a = [{a with x = 1}, {x: 1}]"; "let f a b = (a.x, b.y, [a, b])"; "let f a = (a.x, [a, {y: 1}])"; "let l = [{x: 1, y: 2}, {y: 1, x: 2}]"; "let f r = {x: r}.x.y"; "let f r = {r with x = r}"; "let f g = g {x: 1} + g {x: 1, y: 2}";
+    (* operators, lists, blocks *)
+    "let x = 1 + 1.5"; "let x = 1.5 +. 2.5"; "let x = \"a\" ^ 1"; "let x = 1 :: [true]"; "let x = [1, true]"; "let x = [1 ... true]"; "let x = [a + b | a <- [1, 2], b <- [a, 3]]"; "let f x = [x | x <- x]"; "let x = [y | y <- [y]]"; "let x = [a | Some a <- [Some 1, None]]"; "let x = [a | a <- Some 1]";
+    "let x = 1 == true"; "let x = (fn y -> y) == (fn y -> y)"; "let x = 1 < 2 && 3"; "let x = if 1 then 2 else 3"; "let x = if true then 2 else \"s\""; "let x = { 1; true; \"s\" }"; "let x = { let a = 1; a := 2 }"; "let x = 1 2"; "let x = nope"; "let x = (+) 1 let y = (::) 1 [] let z = (==) 1 true"; "let x = map (fn y -> y + 1) [\"s\"]"; "let x = -\"s\"";
+    (* traits *)
+    "let f x = show x"; "let f x y = (show x, x == y, compare x y)"; "let x = show (fn y -> y)"; "let x = show [fn y -> y + 1]"; "let f x = show [x]"; "let f x = show (x, fn y -> y)"; "let x = show []"; "let x = show (Some None)"; "let f x = let g y = show y ^ show x in g 1 ^ g true"; "let f x = let y = show x in x";
+    "let f [Show a] (x : a) = show x ^ show 1 let y = f \"s\""; "let f [Nope a] (x : a) = x"; "let f [Show Int] x = x"; "let f [Eq a] (x : a) = x let y = f (fn z -> z)"; "let f [Show b] x = x"; "let f [Functor f] (x : f<Int>) = x let y = f (Some 1) let z = f (fn w -> w)"; "let f x = fmap (fn y -> y + 1) x let a = f (Some 1)"; "let x = fmap (fn y -> y) 1";
+    "trait T<a> where val x : a end let y = x"; "trait T<a> where val x : a end impl T for Int where x = 1 end let y = x + 1 let z = x ^ \"s\""; "trait T<a> where val m : a -> b -> b end impl T for Int where m x y = y end let z = (m 1 2, m 1 true)"; "trait T<a> where val m : a -> b -> b end impl T for Int where m x y = x end";
+    "trait T<a> where val m : a -> Nope end"; "trait T<a> where val m : a -> Option end"; "trait T<a> where val m : a -> Int end impl T for Nope where m x = 1 end"; "trait T<a> where val m : a -> Int end impl T for [Int] where m x = 1 end let f x = m [x] let y = f 1 let z = f true"; "trait T<a> where val m : a -> Int end impl T for (Int, b) requires Show<b> where m (x, y) = str_length (show y) end let a = m (1, 2) let b = m (1, fn x -> x)";
+    "trait T<a> where val m : a -> Int end impl T for [a] requires T<a> where m l = case l do | [] -> 0 | x :: r -> m x + m r end impl T for Int where m x = x end let a = m [[1]] let b = m [[true]]"; "trait T<a> where val m : a -> Int end impl T for {x: Int} where m r = r.x end let a = m {x: 1} let b = m {y: 1}"; "trait T<a> where val m : a -> Int end impl T for {x: a} where m r = 1 end let f r = r.x + m r";
+    "trait C<f<_>> where val m : f<Int> -> Int end impl C for Option where m o = case o do | [] -> 0 end"; "trait C<f> where val m : f<a> -> a end impl C for List where m l = list_head l end let x = m [1] + 1 let y = m (Some 1)"; "type E<a, b> = | L of a | R of b trait C<f> where val m : f<a> -> f<a> end impl C for E<e> where m x = x end let a = m (L 1) let f x = case m x do | R y -> y | L z -> 0";
+    "let f gen = let p = fmap (fn x -> x) (gen 1) in (case p do | Some n -> n | None -> 0) + (case p do | n :: _ -> n | [] -> 0)"; "let f o = case o do | Some x -> Some (show x) | None -> None let y = f (Some 1)"; "let f m k = bind m (fn x -> pure (k x))"; "let f x = Map.insert x 1 Map.empty let y = f (fn z -> z)";
+    (* references *)
+    "let r = ref []"; "let (r : Ref<[Int]>) = ref []"; "let r = ref 1 let f () = r := 2"; "let f () = ref []"; "let f () = let r = ref [] in { r := [1]; r := [true] }"; "let f () = let mk = fn x -> ref x in (mk 1, mk true)"; "let f () = let (a, r) = (fn x -> x, ref []) in (a 1, a true)"; "let g = let r = ref [] in fn x -> r";
+    "let r = Some (ref [])"; "let r = list_nth [ref 1] 0"; "let mk x = ref x let r = mk []"; "trait T<a> where val m : a -> Ref<[b]> end impl T for Int where m x = ref [] end let r = m 1"; "trait T<a> where val m : a -> a end impl T for Int where m x = x end let f = m 1"; "let c = let n = ref 0 in fn () -> { n := !n + 1; !n }"; "let f = map ref let r = f []"; "let g = fn () -> ref [] let r = g ()";
+    (* cases that miss values, or have arms for nothing *)
+    "let f x = case x do | true -> 1"; "let f x = case x do | true -> 1 | false -> 2 | _ -> 3"; "let f x = case x do | 1 -> 1 | 2 -> 2"; "let f x = case x do | 1 -> 1 | 1 -> 2 | _ -> 3"; "let f x = case x do | \"a\\n\\\"b\\\\\" -> 1 | \"a\\n\\\"b\\\\\" -> 2 | _ -> 3"; "let f x = case x do | 'a' -> 1 | 'a' -> 2 | '\\'' -> 3 | '\\'' -> 4 | '\"' -> 1 | '\"' -> 2 | _ -> 3";
+    "let f x = case x do | [] -> 1"; "let f x = case x do | [a] -> 1 | [] -> 2"; "let f x = case x do | [] -> 1 | _ :: [] -> 2 | _ :: _ :: [] -> 3"; "let f x = case x do | (true, _) -> 1 | (_, false) -> 2"; "let f x = case x do | (Some a, []) -> 1 | (None, _ :: _) -> 2"; "let f x = case x do | Some (Some 1) -> 1 | None -> 2"; "let f x = case x do | {a: true} -> 1"; "let f x = case x do | {a: true, b: Some _} -> 1 | {b: None} -> 2";
+    "let f (r : {a: Bool, b: Int}) = case r do | {a: true} -> 1"; "let f x = case x do | a when a > 1 -> 1"; "let f x = case x do | a when a > 1 -> 1 | a -> 2 | b -> 3"; "let f x = case x do | Some a when a -> 1 | Some _ -> 2 | None -> 3"; "let f x = case [] do | [] -> 1"; "let f x = case () do | () -> 1"; "let f x = case x do | () -> 1 | () -> 2"; "let f x = case x do | (a, b) -> 1 | _ -> 2";
+    "type T = | A | B of T | C of (Int, T) let f x = case x do | A -> 1 | B (B _) -> 2 | C (1, _) -> 3"; "type T<a> = | A of a | B let f x = case x do | A (Some 1) -> 1 | B -> 2 let g x = case x do | A true -> 1 | B -> 2 | A false -> 3"; "let f x = case x do | Some y -> case y do | true -> 1"; "let f x = case (case x do | 1 -> true) do | true -> 1"; "let f x = (case x do | 1 | 2 | 1 -> 1 | _ -> 2)"; "let f x y = case (x, y) do | (LT, LT) -> 1 | (EQ, _) -> 2";
+  ]
+
+(** [source] with some names in the place of others, so that most programs
+    still parse, and few are right. *)
+let rewired (state : Random.State.t) (source : string) : string =
+  let is_name c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || c = '.' in
+  let keywords =
+    [ "let"; "rec"; "in"; "fn"; "if"; "then"; "else"; "case"; "do"; "when"; "end"; "where"; "type"; "of"; "and"; "with";
+      "trait"; "impl"; "for"; "val"; "requires"; "mod"; "use"; "import" ]
+  in
+  let rec split i acc =
+    if i >= String.length source then List.rev acc
+    else
+      let kind = is_name source.[i] in
+      let j = ref i in
+      while !j < String.length source && is_name source.[!j] = kind do incr j done;
+      split !j (String.sub source i (!j - i) :: acc)
+  in
+  let parts = Array.of_list (split 0 []) in
+  let names =
+    List.filter (fun i -> is_name parts.(i).[0] && not (List.mem parts.(i) keywords)) (List.init (Array.length parts) Fun.id)
+    |> Array.of_list
+  in
+  let pick () = names.(Random.State.int state (Array.length names)) in
+  if Array.length names > 1 then
+    for _ = 0 to Random.State.int state 2 do
+      parts.(pick ()) <- parts.(pick ())
+    done;
+  String.concat "" (Array.to_list parts)
+
+(** Whether two lines say the same. The compilers find the errors of one
+    definition in another order, so which types do not match can differ; and
+    when [first] is false, which error comes first. *)
+let same_types ~(first : bool) (x : string) (y : string) : bool =
+  let cut text s =
+    let n = String.length text in
+    let rec find i =
+      if i + n > String.length s then None else if String.sub s i n = text then Some (String.sub s 0 (i + n)) else find (i + 1)
+    in
+    find 0
+  in
+  let rest s = if first then cut "cannot match" s else cut ": type error" s in
+  String.equal x y || (String.starts_with ~prefix:"error: " x && rest x <> None && rest x = rest y)
+
+(** Files that import each other, with their names. *)
+let import_files =
+  [
+    ("self.forge", "import \"self.forge\"\nlet x = 1"); ("a.forge", "let a = 1\nimport \"b\"\nlet a2 = b"); ("b.forge", "let b = 2");
+    ("ring1.forge", "import \"ring2.forge\""); ("ring2.forge", "import \"ring1.forge\"");
+    ("twice.forge", "import \"a\"\nimport \"./b.forge\"\nimport \"sub/../b\"\nlet c = a + b");
+    ("sub/up.forge", "import \"../b.forge\"\nlet f x = case x do | 1 -> b / 2"); ("deep.forge", "import \"sub/up.forge\"\nlet y = f b");
+    ("in_mod.forge", "mod M where\n  import \"b\"\n  let c = b\nend\nlet z = M.b + M.c"); ("sub.forge", "import \"sub\"");
+    ("bad.forge", "let x = 1\n\nlet y = = 2"); ("uses_bad.forge", "\nimport \"bad\""); ("bad2.forge", "let s = \"abc"); ("uses_bad2.forge", "import \"bad2\"");
+    ("bad3.forge", "\nlet f x =\n  case x do | A y | B -> y"); ("uses_bad3.forge", "import \"bad3\""); ("missing.forge", "\n\nimport \"sub/nope\"");
+    ("types.forge", "type T = | X"); ("types2.forge", "import \"types\"\ntype T = | Y");
+  ]
+
+(** For what comes after the parser: modules, traits, patterns, blocks. *)
+let core_programs =
+  [
+    (* modules *)
+    "mod M where let x = 1 let y = x end let z = M.x"; "mod A where mod B where let x = 1 end let y = B.x end let z = A.B.x + A.y";
+    "mod A where let x = 1 end mod B where let x = 2 end use A use B let y = x";
+    "mod A where let x = 1 end use A let x = 2 let y = x"; "use Nope"; "mod A where use B end mod B where let x = 1 end";
+    "mod A where let x = 1 mod B where let y = x end end use A.B let z = y"; "mod A where mod B where let y = 1 end end use A let z = B.y";
+    "mod M where type T = | X | Y of Int let f t = case t do | X -> 0 | Y n -> n end let a = M.f (M.Y 3)";
+    "mod M where type T = | X of Int end use M let f (X n) = n let b : M.T = X 1 let c : T = X 1";
+    "mod M where let (+++) a b = a + b let x = 1 +++ 2 end use M let y = 3 +++ 4 let f (+++) = 1 +++ 2";
+    "mod M where let r = {a: {b: 1}} end let x = M.r.a.b let y = let M = {r: 2} in M.r"; "let M = {x: 1} let y = M.x";
+    "mod M where let rec f n = g n and g n = f n end let x = M.f"; "mod M where let (a, b) = (1, 2) end let x = M.a + M.b";
+    "mod Map where let get = 1 end let x = Map.get"; "let get = 1 let x = Map.get"; "use Map let x = insert 1 2 empty";
+    "mod M where trait T<a> where val m : a -> Int end impl T for Int where m x = x end end let a = M.m 1 use M let b = m 2";
+    "mod M where trait T<a> where val m : a -> Int end end impl M.T for Int where m x = x end let f <M.T a> x = M.m x";
+    "let f x = { mod M where let y = 1 end; x }"; "let f x = { use Map; x }"; "let f x = { let y = x; type T = | A; let z = y; z }";
+    "mod M where let x = 1 end mod M where let y = 2 end let z = M.x + M.y"; "mod M where let f x = [x | x <- [x], y <- [x]] end";
+    (* types *)
+    "type Option<a> = | None | Some of a let x = Some 1"; "type Option<a> = | Nothing | Some of a let x = Some 1"; "type Option = Int let x : Option = 1";
+    "type T = | A | A"; "type T = | A type T = | B"; "type T = Int type T = Int"; "type rec A = | X of B and B = | Y of A and A = | Z";
+    "type P<a, b> = (a, b) let f : P<Int, [a]> -> f<a> = f"; "type T<a> = {x : a, y : [a]} let f (r : T<Int>) = r.x"; "let x : List<Int> = [] let y : list<Int> = []";
+    "type rec List<a> = | [] | (::) of (a, List<a>)"; "mod M where type U = Int type V = [U] end let x : M.V = [1]";
+    (* patterns *)
+    "let f o = case o do | Some (x : Int) -> x | None -> 0"; "let f (a, (b : Int)) = b"; "let g = fn (Some (x : Int)) -> x"; "let (a, (b : Int)) = (1, 2)";
+    "let f l = case l do | 1 | 2 -> 0 | (1 | 3, x) -> x"; "let f l = case l do | (A x | B x) :: ([] | [_]) -> x | _ -> 0"; "let f l = case l do | Some x | None -> 1";
+    "let f l = case l do | {a: 1 | 2, b: (3 | 4)} -> 1 | _ -> 2"; "let f (1 | 2) = 3"; "let f o = case o do | Some ([x] : [Int]) -> x"; "let f o = case o do | (x : Int) | x -> x";
+    "let l = [x | (x : Int) <- [1], (Some (y : Int), z) <- []]"; "let f x = { let (a, (b : Int)) = x; let rec (g : Int -> Int) = fn y -> y; g b }";
+    "let f x = let rec (a, (b : Int)) = x in b"; "let f x = case x do | y when y > 1 -> 2 | Some z when z | None -> 3"; "let f [a, b] = a let g (x :: xs) = x let h \"s\" = 1 let i 'c' = 2 let j true = 1";
+    (* expressions *)
+    "let x = -1 let y = -1.5 let z = -0.0 let w = - -1 let v = -(1 + 2) let u = 3 - -4"; "let x = [1, 2] ++ [] let y = 1 |> f |> g let z = \"a\" ^ \"b\" let q = 7 / 2 % 3";
+    "let x = { 1; 2; () } let y = { let a = 1; let b = 2 } let z = {}"; "let rec x = 1 let rec y = y let rec (a, b) = (b, a)"; "let rec f = g f and g = fn x -> f"; "let f = let rec x = x + 1 in x"; "let rec x = [x | x <- [1]]"; "let rec x = [y | y <- [x]]"; "let rec x = { let x = 1; x }"; "let rec x = case 1 do | x -> x";
+    "let f = let rec x = 1 in x let g = let rec x = fn y -> x y in x let h = let rec a = 1 and b = fn x -> a in b"; "let f x : Int = x let g (x : Int) y : [Int] = [x, y]";
+    "let f r = {r with a = 1, b = r.b} let g = {a: 1, b: {c: 2}}.b.c"; "let x = [1 ... 5] let y = [a + b | a <- [1 ... 2], b <- [a ... 3]]"; "let f = fn _ -> fn () -> 1 let _ = f";
+    "let x = if true then 1 else if false then 2 else 3 let y = !z + 1 let w = z := 2"; "let (f : a -> String) <Show a, Eq a> = fn x -> show x"; "let f [Show a, Eq a] x = show x"; "let (f : a -> a) <Nope a> = fn x -> x";
+    (* traits *)
+    "trait T<a> where val x : a end trait T<a> where val y : a end"; "trait T<a, b> where val x : a end"; "trait T<a> where val x : a val x : a end"; "trait T<a> where val x : a let y = 1 end";
+    "trait T<a> requires Nope<a> where val x : a end"; "trait T<a> requires Show<b> where val x : a end"; "trait T<f> where val x : f<a> -> f<a, b> end"; "trait T<f<_, _>> where val x : f<a> end";
+    "trait T<a> where val x : a -> a let x = fn y -> y end impl T for Int where end impl T for Bool where x b = not b end"; "trait T<a> where val x : a end impl T for Int where end";
+    "trait T<a> where val x : a end impl T for Int where x = 1\n y = 2 end"; "trait T<a> where val x : a end impl T for Int where x = 1\n x = 2 end"; "impl Nope for Int where end";
+    "trait T<a> where val x : a end impl T for Int where x = 1 end impl T for Int where x = 2 end"; "type I = Int trait T<a> where val x : a end impl T for Int where x = 1 end impl T for I where x = 2 end";
+    "trait T<a> where val x : a -> Int end impl T for [a] requires T<a> where x l = case l do | [] -> 0 | y :: _ -> x y end"; "trait T<a> where val x : a -> Int end impl T for (Int, a -> b) where x _ = 1 end impl T for {b : Int, a : Bool} where x _ = 1 end";
+    "trait T<a> where val f : a -> Int val g : a -> Int end impl T for Int where f x = g x\n g x = 1 end impl T for Bool where f x = g x\n g x = f x end";
+    "trait T<a> where val f : a val g : a val h : a -> a end impl T for Int where f = g\n g = 1\n h x = f + (let f = 2 in f) end"; "trait T<a> where val f : a -> a end impl T for Int where f x = x end impl T for [b] where f x = x end";
+    "trait C<f> where val m : f<a> -> Int end impl C for Option where m _ = 1 end impl C for List where m _ = 2 end impl C for [u] where m _ = 3 end"; "trait C<f> where val m : f<a> -> Int end impl C for Int where m _ = 1 end";
+    "type E<a, b> = | L of a | R of b trait C<f> where val m : f<a> -> Int end impl C for E where m _ = 1 end"; "type E<a, b> = | L of a | R of b trait C<f> where val m : f<a> -> Int end impl C for E<Int> where m _ = 1 end";
+    "trait D<f<_, _>> where val m : f<a, b> -> Int end impl D for [u] where m _ = 1 end impl D for Map where m _ = 1 end"; "trait A<a> where val x : a end trait B<a> requires A<a> where val y : a end impl B for Int where x = 1\n y = 2 end";
+    "trait A<a> where val x : a end trait B<a> requires A<a> where val y : a end impl B for Int where y = 2 end"; "impl Show for Nope where show x = \"\" end impl Eq for (Int -> Int) where eq a b = true end";
+    "impl Show for (a, b, c) requires Show<a>, Nope<b> where show x = \"\" end"; "trait T<a> where val (+++) : a -> a -> a end impl T for Int where (+++) a b = a + b end let x = 1 +++ 2";
+    "let x = { trait T<a> where val x : a end; 1 }"; "let x = { impl Show for Int where show x = \"\" end; 1 }";
+    (* imports *)
+    "import \"nope\""; "import \"./a/../nope.forge\""; "import \"t0.forge\""; "import \"t0\" import \"t0.forge\" let x = 1"; "mod M where import \"t1.forge\" end let y = M.x";
+  ]
+
 (** Tokens put together at random. *)
 let random_program (state : Random.State.t) : string =
   let pieces =
@@ -380,9 +761,25 @@ let random_seed = match Sys.getenv_opt "FORGE_FUZZ_SEED" with Some s -> int_of_s
 let () =
   let native_on files = compare_on (Lazy.force lex_exe) [] files in
   let parse_on files = compare_on ~stage:trees (Lazy.force parse_exe) [] files in
+  let simplify_on files = compare_on ~of_file:Core.program (Lazy.force simple_exe) [ prelude ] files in
+  let types_on ?(first = true) files = compare_on ~same:(same_types ~first) ~of_file:Core.types (Lazy.force types_exe) [ prelude ] files in
+  let plain source = not (contains source "macro_rules" || contains source "!") in
+  (* The self-hosted compiler has no macros yet. *)
+  let rec without_macros file =
+    let source = read_file file in
+    let import line =
+      match String.split_on_char '"' (String.trim line) with
+      | "import " :: path :: _ ->
+          let path = Filename.concat (Filename.dirname file) path in
+          List.for_all (fun f -> (not (Sys.file_exists f)) || without_macros f) [ path; path ^ ".forge" ]
+      | _ -> true
+    in
+    (not (contains source "macro_rules")) && List.for_all import (String.split_on_char '\n' source)
+  in
   run_test_tt_main
     ("self-hosted compiler"
     >::: [
+           ("lexer: cases" >:: fun _ -> with_files (List.filter plain (Lazy.force cases)) native_on);
            ("lexer: every program" >:: fun _ -> native_on (Lazy.force sources));
            ("lexer: odd texts" >:: fun _ -> with_files odd native_on);
            ( "lexer: random texts" >:: fun _ ->
@@ -390,6 +787,31 @@ let () =
              with_files (List.init 3000 (fun _ -> random_text state)) native_on );
            ( "lexer: interpreted" >:: fun _ ->
              with_files odd (compare_on (bin_exe "interpreter") [ selfhost "lex.forge" ]) );
+           ("types: cases" >:: fun _ -> with_files (List.filter plain (Lazy.force cases)) types_on);
+           ("types: every program" >:: fun _ -> types_on (List.filter without_macros (Lazy.force sources)));
+           ( "types: odd programs" >:: fun _ -> with_files (List.filter plain (odd_programs @ core_programs)) types_on );
+           ("types: type programs" >:: fun _ -> with_files type_programs types_on);
+           ( "types: rewired programs" >:: fun _ ->
+             let state = Random.State.make [| random_seed |] in
+             let small = List.filter (fun s -> String.length s < 3000 && plain s) (Lazy.force cases @ List.map read_file (Lazy.force sources)) in
+             with_files (List.map (rewired state) small) (types_on ~first:false) );
+           ("core: cases" >:: fun _ -> with_files (List.filter plain (Lazy.force cases)) simplify_on);
+           ("core: every program" >:: fun _ -> simplify_on (List.filter without_macros (Lazy.force sources)));
+           ( "core: odd programs" >:: fun _ -> with_files (List.filter plain (odd_programs @ core_programs)) simplify_on );
+           ( "core: damaged programs" >:: fun _ ->
+             let state = Random.State.make [| random_seed |] in
+             let small = List.filter (fun s -> String.length s < 3000 && plain s) (List.map read_file (Lazy.force sources)) in
+             with_files (List.map (damaged state) small) simplify_on );
+           ( "core: imports" >:: fun _ ->
+             with_tmpdir (fun dir ->
+                 let write (name, text) =
+                   let file = Filename.concat dir name in
+                   if not (Sys.file_exists (Filename.dirname file)) then Sys.mkdir (Filename.dirname file) 0o755;
+                   write_file file text;
+                   file
+                 in
+                 simplify_on (List.map write import_files)) );
+           ("parser: cases" >:: fun _ -> with_files (List.filter plain (Lazy.force cases)) parse_on);
            ("parser: every program" >:: fun _ -> parse_on (Lazy.force sources));
            ("parser: odd programs" >:: fun _ -> with_files odd_programs parse_on);
            ( "parser: random programs" >:: fun _ ->
