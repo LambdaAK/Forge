@@ -15,7 +15,22 @@ import "exhaustive.forge"
 // its types
 type Checked = {env : Env, names : List<(String, Scheme)>, warnings : List<String>, typed : Option<TypedDefn>}
 
+// The number of each constructor, by its type and name. Two types with one name
+// are the same here, so what both have has one number: that of the last.
+let (constructor_numbers : Ref<Map<String, Int>>) = ref Map.empty
+let (constructors_of : Ref<Map<String, List<String>>>) = ref Map.empty
+
+let number_constructors (n, _, cs) = {
+  let names = map (fn (c, _) -> c) cs;
+  let before = with_default [] (Map.get n !constructors_of);
+  let every = names ++ filter (fn c -> not (contains c names)) before;
+  constructors_of := Map.insert n every !constructors_of;
+  for_each (fn (i, c) -> constructor_numbers := Map.insert (n ^ "." ^ c) i !constructor_numbers)
+    (zip [0 ... list_length every - 1] every)
+}
+
 let start_env (program : CoreProgram) : Env =
+  let _ = { constructor_numbers := Map.empty; constructors_of := Map.empty } in
   let nothing = {values: Map.empty, types: Map.empty, trait_names: [], instances: program.instances, makers: []} in
   // The builtins mention Ordering, which the prelude declares.
   let env = {nothing with types = Map.insert "Ordering" ([], Constructors []) Map.empty} in
@@ -50,6 +65,7 @@ let declare_sums (env : Env) sums : Checked =
   let sum (n, params, cs) = {
     distinct_parameters n params;
     let whole = TCon (n, map TVar params);
+    number_constructors (n, params, cs);
     let constructor (c, payload) =
       case payload do
       | None -> (c, n ^ "." ^ c, scheme_of env params [] whole)
