@@ -446,6 +446,7 @@ let lex_exe = build "lex.forge"
 let parse_exe = build "parse.forge"
 let simple_exe = build "simple.forge"
 let types_exe = build "types_of.forge"
+let compile_exe = build "compile.forge"
 let prelude = Filename.concat root "prelude/prelude.forge"
 
 let rec forge_files (dir : string) : string list =
@@ -489,6 +490,80 @@ let with_files (sources : string list) (f : string list -> unit) : unit =
              write_file file s;
              file)
            sources))
+
+(** Compiles the programs with the compiler written in Forge, and runs them:
+    they must do what they do in the interpreter, or else when the compiler in
+    OCaml has compiled them. *)
+let compiled_on (files : string list) : unit =
+  let run dir prog args = run_process ~timeout:60.0 ~cwd:dir prog args in
+  let one file =
+    let build prog args =
+      with_tmpdir (fun dir ->
+          let exe = Filename.concat dir "program" in
+          let r = run_process ~timeout:60.0 prog (args exe) in
+          match r.status with Exited 0 -> Ok (run dir exe []) | _ -> Error r)
+    in
+    let same a b = a.status = b.status && String.equal a.out b.out && String.equal a.err b.err in
+    let native () = build (bin_exe "forge") (fun exe -> [ "build"; file; "-o"; exe ]) in
+    let differ what got = assert_failure (Printf.sprintf "%s: %s\nForge: %s\n%s" file what (describe got) (read_file file)) in
+    match build (Lazy.force compile_exe) (fun exe -> [ root; file; exe ]) with
+    | Error r when contains r.err "no macros yet" -> ()
+    | Error r -> (
+        match native () with
+        | Error _ when r.status = Exited 1 && String.starts_with ~prefix:"error: " r.err -> ()
+        | Error _ -> differ "not a clean error" r
+        | Ok _ -> differ "OCaml compiles it" r)
+    | Ok r ->
+        let interpreted = with_tmpdir (fun dir -> run dir (bin_exe "forge") [ "run"; file ]) in
+        if not (same r interpreted) then
+          match native () with
+          | Ok o when same r o -> ()
+          | Ok o -> differ ("OCaml: " ^ describe o) r
+          | Error o -> differ ("OCaml refuses it: " ^ describe o) r
+  in
+  List.iter one files
+
+(** Programs about what the back end decides. *)
+let back_end_programs =
+  [
+    (* which impl is used *)
+    "trait T<a> where val m : a -> String end\nimpl T for [a] where m x = \"any\" end\nlet f x = m [x]\nlet g [T [a]] (x : a) = m [x]\nlet h x = m x\n\
+     impl T for [Int] where m x = \"ints\" end\nlet () = println (f 1 ^ g 1 ^ h [1] ^ m [\"s\"])";
+    "trait D<a> where val def : a end\nimpl D for Int where def = { print \"[int]\"; 3 } end\nimpl D for [a] requires D<a> where def = { print \"[list]\"; [def] } end\n\
+     let () = println \"start\"\nlet (x : [Int]) = def\nlet (y : [Int]) = def\nlet () = println (x ++ y)";
+    "let () = println (show [])\nlet () = println ([] == [])\nlet f () = show []\nlet () = println (f ())";
+    (* values used at several types *)
+    "let g = { print \"hi \"; fn x -> x }\nlet () = println \"one\"\nlet () = println (g 1)";
+    "let g = { print \"hi \"; fn x -> x }\nlet () = println (g 1)\nlet () = println (g \"a\")";
+    "let (a, b) = ([], None)\nlet () = println (1 :: a, \"s\" :: a, b == Some 2)\nlet () = let (f, n) = (fn x -> [x], 2) in println (f 1, f \"a\", n)";
+    "let comp f g = fn x -> f (g x)\nlet i = comp (fn x -> x) (fn x -> x)\nlet () = println (i 1, i \"a\")\nlet f u = let (h, (k, m)) = (i, (comp i i, 2)) in (h 1, k \"a\", k 2, m)\nlet () = println (f ())";
+    "let c = ref 0\nlet pairs = map (fn x -> (x, !c))\nlet () = println (pairs [1], pairs [\"s\"])";
+    "let h (_ : Int) = 1\nlet () = println (h 3)"; "let Some z = None\nlet () = println 1"; "let pair = (fn x -> x, fn x -> (x, x))\nlet () = let (f, g) = pair in println (f 1, f \"a\", g 1.5)";
+    "let () = let twice f x = f (f x) in let rec go n x = if n == 0 then x else go (n - 1) (twice (fn y -> y) x) in println (go 3 1, go 2 \"a\")";
+    (* what functions use from around them *)
+    "let make a b =\n let rec even n = if n == 0 then a else odd (n - 1) and odd n = if n == 0 then b else even (n - 1) in\n (even, fn n -> odd (n + 1))\n\
+     let () = let (e, o) = make \"even\" \"odd\" in println (e 4, e 5, o 4, map e [1, 2])";
+    "let f a b c = a + b * c\nlet () = { let g = f 1; let h = g 2; println (h 3, (g 4) 5, map (f 1 2) [1, 2], zip_with (f 1) [1] [2]) }";
+    "let () = { let t s x = { print s; x }; println ((t \"f\" (fn x -> fn y -> x + y)) (t \"1\" 1) (t \"2\" 2)) }";
+    "let rec count n = if n == 0 then \"done\" else count (n - 1)\nlet rec a n = if n == 0 then \"done\" else b (n - 1) and b n = a n\nlet () = println (count 1000000, a 1000000)";
+    "let f (Some x) y = x + y\nlet g = f None\nlet () = println \"before\"\nlet () = println (g 1)";
+    "let () = println (map Some [1], map (int_to_str) [1], zip_with (+) [1] [2], (reduce_left (^) \"\") [\"a\", \"b\"], (Some |> fn f -> f 1))";
+    (* comparisons *)
+    "let n = 0.0 /. 0.0\nlet p x = println (show x)\nlet () = { p (n == n); p (n < 1.0); p (n > 1.0); p (n != n); p ([n] == [n]); p ((n, 1) < (1.0, 1)); p (n <= n); p ((n, 1) == (n, 1)); p (0.0 == -0.0); p (compare n 1.0) }";
+    "type rec T = | Leaf | Node of (T, Int, T)\nlet () = println (Node (Leaf, 1, Leaf) < Node (Leaf, 2, Leaf), Leaf < Node (Leaf, 0, Leaf), [[1], [2]] > [[1], [1, 5]], {b: 1, a: \"x\"} < {a: \"y\", b: 0}, true > false, () == (), 'a' < 'b')";
+    "let () = println ((fn x -> x) == (fn x -> x))"; "let () = println (Some (fn x -> x) == None)";
+    (* types and constructors with the same names *)
+    "type A = | Named of (String, Int) | Other\nlet f x = case x do | Named (n, _) -> n | Other -> \"other\"\nlet a = Named (\"a\", 1)\ntype B = | Zero | Other | Named of String\n\
+     let g x = case x do | Named n -> n | Zero -> \"zero\" | Other -> \"OTHER\"\nlet () = println (f a ^ g (Named \"b\") ^ g Other)";
+    "type Option<a> = | Some of a | None\nlet () = println (Some 3, find (fn x -> x > 1) [1, 2], Some 1 < None)";
+    (* numbers and texts *)
+    "let () = println [0.1, 1.5, 1e300, 1e-300, 5e-324, 2.2250738585072014e-308, 1e999, -0.0, 123456789.123, 4503599627370497.5]";
+    "let () = { println (7 / -2, -7 % 3, 4611686018427387903 + 1); println (\"a\\0b\\t\\\"\\\\ \xc3\xa9\" ^ \"%\"); println (str_length \"a\\0b\"); println (1 / 0) }";
+    "let f x = case x do | \"a\" -> 1 | \"\" -> 2 | _ -> 3\nlet g x = case x do | (1, _) | (_, 1) -> \"one\" | (a, b) when a == b -> \"same\" | _ -> \"no\"\nlet () = println (map f [\"a\", \"\", \"b\"], map g [(1, 2), (2, 1), (3, 3), (3, 4)])";
+    "let () = println ([(x, y) | x <- [1 ... 3], y <- [x ... 3], true <- [x != y]], [3 ... 1], [x | Some x <- [Some 1, None, Some 2]])";
+    "let r = {a: 1, b: \"x\", c: {d: 2.5}}\nlet f r = {r with a = r.a + 1}\nlet () = println (f r, r.c.d, (f {a: 1, z: 0}).z)";
+    "let r = ref 0\nlet u = ref ()\nlet () = { r := !r + 1; u := (); for_each (fn x -> r := !r + x) [1, 2, 3]; println (!r, !u) }";
+  ]
 
 let odd =
   [
@@ -777,6 +852,10 @@ let () =
     in
     (not (contains source "macro_rules")) && List.for_all import (String.split_on_char '\n' source)
   in
+  (* Several tests, which can run at the same time *)
+  let in_parts f l =
+    List.init 8 (fun k -> string_of_int k >:: fun _ -> f (List.filteri (fun i _ -> i mod 8 = k) l))
+  in
   run_test_tt_main
     ("self-hosted compiler"
     >::: [
@@ -788,6 +867,9 @@ let () =
              with_files (List.init 3000 (fun _ -> random_text state)) native_on );
            ( "lexer: interpreted" >:: fun _ ->
              with_files odd (compare_on (bin_exe "interpreter") [ selfhost "lex.forge" ]) );
+           ("compiled: back end programs" >:: fun _ -> with_files back_end_programs compiled_on);
+           "compiled: every program" >::: in_parts compiled_on (List.filter without_macros (Lazy.force sources));
+           "compiled: cases" >::: in_parts (fun l -> with_files l compiled_on) (Lazy.force cases);
            ("types: cases" >:: fun _ -> with_files (List.filter plain (Lazy.force cases)) types_on);
            ("types: every program" >:: fun _ -> types_on (List.filter without_macros (Lazy.force sources)));
            ( "types: odd programs" >:: fun _ -> with_files (List.filter plain (odd_programs @ core_programs)) types_on );
