@@ -451,3 +451,363 @@ let match_all around p v = {
   let no () = { (if !label == "" then label := failure (place_of p) else ()); !label };
   match_with around p v no
 }
+
+// ---------------------------------------------------------------------------
+// Expressions
+
+// What e uses of the names around it
+let rec used_in around (Typed_ (_, s)) (found : Map<String, Mono>) =
+  case s do
+  | YName (n, _) ->
+      (case Map.get n around do
+      | Some (Computed (_, t)) -> Map.insert n t found
+      | Some (Code f) -> reduce_left (fn m -> fn (n, t) -> Map.insert n t m) found f.captures
+      | None -> found)
+  | _ -> reduce_left (fn found -> fn e -> used_in around e found) found (inner_parts s)
+
+let rec with_parameters (Typed_ (t, s)) =
+  case s do
+  | YFunction (p, e) -> let (ps, body) = with_parameters e in (p :: ps, body)
+  | _ -> ([], Typed_ (t, s))
+
+let known_function symbol captures e : KnownFunction =
+  let (ps, body) = with_parameters e in
+  {symbol: symbol, captures: captures, takes: map type_of_pattern ps, gives: type_of_typed body}
+
+// The function and its arguments, each with its type
+let applied e =
+  let rec go e args = case e do | Typed_ (_, YApply (f, x)) -> go f (x :: args) | _ -> (e, args) in
+  go e []
+
+// The value of e. next: the block for when no arm of the case can be this one.
+// last: whether it is the result of the function, to be returned here.
+let rec value around next last (Typed_ (t, s)) =
+  let go = value around next false in
+  let done v = returns last t v in
+  let place_text at = string_constant (error_text at "division by zero") in
+  case s do
+  | YInt n -> done (int_to_str n)
+  | YFloat f -> done (double_bits f)
+  | YBool b -> done (if b then "true" else "false")
+  | YString s -> done (string_constant s)
+  | YUnit -> done "0"
+  | YNil -> done "null"
+  | YNothing | YMethod _ -> done "zeroinitializer"
+  | YNextArm -> { jump next; start (new_label ()); done "zeroinitializer" }
+  | YName _ | YGlobal _ | YPrimitive _ | YConstructor _ | YApply _ -> call_or_name around next last (Typed_ (t, s))
+  | YOp ("&&", a, b, _) -> value around next last (Typed_ (t, YIf (a, b, Typed_ (t, YBool false))))
+  | YOp ("||", a, b, _) -> value around next last (Typed_ (t, YIf (a, Typed_ (t, YBool true), b)))
+  | YOp (op, a, b, at) ->
+      let operands = type_of_typed a in
+      let a = go a in
+      let b = go b in
+      let arithmetic name = set (name ^ " i64 " ^ a ^ ", " ^ b) in
+      let checked name = set ("call i64 @ls_" ^ name ^ "(i64 " ^ a ^ ", i64 " ^ b ^ ", i8* " ^ place_text at ^ ")") in
+      done (case op do
+        | "+" -> arithmetic "add"
+        | "-" -> arithmetic "sub"
+        | "*" -> arithmetic "mul"
+        | "/" -> checked "idiv"
+        | "%" -> checked "imod"
+        | "^" -> set ("call i8* @ls_str_concat(i8* " ^ a ^ ", i8* " ^ b ^ ")")
+        | "::" -> new_cell operands a b
+        | _ -> compared op operands a b)
+  | YTuple es -> let (_, v) = packed (map (fn e -> let v = go e in (llvm (type_of_typed e), v)) es) in done v
+  | YRecord fs ->
+      let values = map (fn (n, e) -> let v = go e in (n, (llvm (type_of_typed e), v))) fs in
+      let part_of (n, _) = case find (fn (m, _) -> m == n) values do | Some (_, v) -> v | None -> ("i8", "0") in
+      let (_, v) = packed (map part_of (field_types t)) in
+      done v
+  | YUpdate (e, fs) ->
+      let whole = go e in
+      let change v (n, e) =
+        let x = go e in
+        set ("insertvalue " ^ llvm t ^ " " ^ v ^ ", " ^ with_type (type_of_typed e) x ^ ", " ^ int_to_str (field_number n t))
+      in
+      done (reduce_left change whole fs)
+  | YField (e, n) -> let v = go e in done (part (llvm (type_of_typed e)) v (field_number n (type_of_typed e)))
+  | YFunction _ -> done (lambda around (Typed_ (t, s)))
+  | YIf (a, b, Typed_ (_, YNextArm)) -> { continue_if (go a) next; value around next last b }
+  | YIf (a, b, c) -> {
+      let yes = new_label ();
+      let no = new_label ();
+      branch (go a) yes no;
+      start yes;
+      let x = value around next last b;
+      let from_x = !here;
+      if last then { start no; value around next last c }
+      else {
+        let after = new_label ();
+        jump after;
+        start no;
+        let y = value around next last c;
+        let from_y = !here;
+        jump after;
+        start after;
+        if is_unit t then "0" else phi (llvm t) [(from_x, x), (from_y, y)]
+      }
+    }
+  | YCase (e, arms, at) -> {
+      let v = go e;
+      let after = new_label ();
+      let arm (p, e) = {
+        let next = new_label ();
+        let inside = match_with around p v (fn () -> next);
+        let x = value inside next last e;
+        let from = !here;
+        (if last then () else jump after);
+        start next;
+        (from, x)
+      };
+      let results = map arm arms;
+      jump (failure at);
+      if last then ""
+      else { start after; if is_unit t then "0" else phi (llvm t) results }
+    }
+  | YLet (p, _, e, body) -> { let v = go e; value (match_all around p v) next last body }
+  | YLetRec (group, body) -> value (local_group around group) next last body
+  | YRange (a, b) -> {
+      let a = go a;
+      let b = go b;
+      let before = !here;
+      let k = number ();
+      let more = new_label ();
+      let after = new_label ();
+      jump ("range." ^ k);
+      start ("range." ^ k);
+      let i = set ("phi i64 [ " ^ b ^ ", %" ^ before ^ " ], [ %i." ^ k ^ ", %" ^ more ^ " ]");
+      let l = set ("phi i8* [ null, %" ^ before ^ " ], [ %l." ^ k ^ ", %" ^ more ^ " ]");
+      branch (set ("icmp slt i64 " ^ i ^ ", " ^ a)) after more;
+      start more;
+      let longer = new_cell int_m i l;
+      emit ("%l." ^ k ^ " = bitcast i8* " ^ longer ^ " to i8*");
+      emit ("%i." ^ k ^ " = sub i64 " ^ i ^ ", 1");
+      jump ("range." ^ k);
+      start after;
+      done l
+    }
+  | YComprehension (e, gs) -> {
+      let u = type_of_typed e;
+      // The results so far, the last first, are in found.
+      let rec loops around gs found =
+        case gs do
+        | [] -> new_cell u (value around next false e) found
+        | (p, source) :: rest ->
+            let l = value around next false source in
+            each_element (type_of_pattern p) l found (fn x -> fn found -> {
+              let skip = new_label ();
+              let after = new_label ();
+              let inside = match_with around p x (fn () -> skip);
+              let more = loops inside rest found;
+              let from = !here;
+              jump after;
+              start skip;
+              jump after;
+              start after;
+              phi "i8*" [(from, more), (skip, found)]
+            });
+      let backwards = loops around gs "null";
+      done (each_element u backwards "null" (new_cell u))
+    }
+
+// A loop over the list l. each: what an element x makes of the list so far.
+and each_element t l first each = {
+  let before = !here;
+  let k = number ();
+  let more = new_label ();
+  let after = new_label ();
+  jump ("loop." ^ k);
+  start ("loop." ^ k);
+  let left = set ("phi i8* [ " ^ l ^ ", %" ^ before ^ " ], [ %left." ^ k ^ ", %again." ^ k ^ " ]");
+  let found = set ("phi i8* [ " ^ first ^ ", %" ^ before ^ " ], [ %found." ^ k ^ ", %again." ^ k ^ " ]");
+  branch (set ("icmp eq i8* " ^ left ^ ", null")) after more;
+  start more;
+  let c = loaded (cell t) left;
+  let made = each (part (cell t) c 0) found;
+  jump ("again." ^ k);
+  start ("again." ^ k);
+  emit ("%left." ^ k ^ " = extractvalue " ^ cell t ^ " " ^ c ^ ", 1");
+  emit ("%found." ^ k ^ " = bitcast i8* " ^ made ^ " to i8*");
+  jump ("loop." ^ k);
+  start after;
+  found
+}
+
+// A name or a call
+and call_or_name around next last whole = {
+  let t = type_of_typed whole;
+  let (head, args) = applied whole;
+  let Typed_ (head_type, shape) = head;
+  let go = value around next false;
+  // The function value f of type u with the arguments: each is computed after
+  // the call with those before it.
+  let rec apply f u args =
+    case args do
+    | [] -> returns last t f
+    | e :: rest ->
+        let x = go e in
+        let v = call_value (last && rest == []) f u x in
+        apply v (drop_types 1 u) rest;
+  // The first arguments complete a call; make does it, given if it is the last.
+  let complete count make = {
+    let values = map go (take count args);
+    let rest = drop count args;
+    let v = make (last && rest == []) values;
+    apply v (drop_types count head_type) rest
+  };
+  let known (f : KnownFunction) =
+    let captured = map (fn (n, u) -> (llvm u, captured_value around n)) f.captures in
+    let count = list_length f.takes in
+    if list_length args >= count then
+      complete count (fn is_last -> fn values ->
+        let all_of_it = captured ++ zip_with (fn u -> fn v -> (llvm u, v)) f.takes values in
+        call_code is_last f.symbol (join ", " (map (fn (u, v) -> u ^ " " ^ v) all_of_it)) f.gives)
+    else
+      let values = zip_with (fn u -> fn e -> let v = go e in (llvm u, v)) (take (list_length args) f.takes) args in
+      returns last t (function_value f (list_length args) (captured ++ values))
+  in
+  case shape do
+  | YName (n, _) ->
+      (case Map.get n around do
+      | Some (Code f) -> known f
+      | Some (Computed (v, _)) -> apply v head_type args
+      | None -> fail ("internal: no value for " ^ n) "")
+  | YGlobal n ->
+      (case Map.get n !top_functions do
+      | Some f -> known f
+      | None ->
+          let v = set ("load " ^ llvm head_type ^ ", " ^ llvm head_type ^ "* " ^ symbol_of "value." n) in
+          apply v head_type args)
+  | YConstructor which ->
+      (case (head_type, args) do
+      | (MFun (from, _), [x]) -> let v = go x in returns last t (variant which (Some (from, v)))
+      | (MFun (from, to), _) -> known (small_function ("constructor " ^ which) [from] to (fn vs -> variant which (Some (from, list_head vs))))
+      | _ -> returns last t (variant which None))
+  | YPrimitive n ->
+      let count = primitive_arity n in
+      let rec types k u = if k == 0 then [] else case u do | MFun (a, b) -> a :: types (k - 1) b | _ -> [] in
+      let takes = types count head_type in
+      let gives = drop_types count head_type in
+      if list_length args >= count then complete count (fn _ -> fn values -> primitive n takes values gives)
+      else known (small_function ("primitive " ^ n) takes gives (fn vs -> primitive n takes vs gives))
+  | YFunction (p, body) when (case args do | [_] -> true | _ -> false) -> {
+      let x = go (list_head args);
+      value (match_all around p x) next last body
+    }
+  | _ -> let f = go head in apply f head_type args
+}
+
+// The function whose result make writes, given its arguments
+and small_function name takes gives make : KnownFunction =
+  let symbol =
+    once (name ^ " " ^ type_key (function_type takes gives)) (fn note -> {
+      let symbol = note ("@small." ^ number ());
+      let names = map (fn i -> "%x" ^ int_to_str i) [1 ... list_length takes];
+      define_function ("define internal " ^ returned gives ^ " " ^ symbol ^ "(" ^ join ", " (zip_with with_type takes names) ^ ")")
+        (fn () -> { returns true gives (make names); () });
+      symbol
+    })
+  in
+  {symbol: symbol, captures: [], takes: takes, gives: gives}
+
+and captured_value around n =
+  case Map.get n around do
+  | Some (Computed (v, _)) -> v
+  | _ -> fail ("internal: no value for " ^ n) ""
+
+and lambda around e = {
+  let f = known_function ("@lambda." ^ number ()) (Map.to_list (used_in around e Map.empty)) e;
+  write_function around f e;
+  function_value f 0 (map (fn (n, u) -> (llvm u, captured_value around n)) f.captures)
+}
+
+and local_group around group = {
+  let used = reduce_left (fn found -> fn (_, _, e) -> used_in around e found) Map.empty group;
+  let captures = Map.to_list used;
+  let known (n, _, e) = {
+    (if is_function e then () else fail ("`let rec " ^ list_head (split "." n) ^ "` must define a function") ());
+    (n, known_function (symbol_of "local." (n ^ "." ^ number ())) captures e)
+  };
+  let functions = map known group;
+  let inside = reduce_left (fn m -> fn (n, f) -> Map.insert n (Code f) m) around functions;
+  for_each (fn ((_, f), (_, _, e)) -> write_function inside f e) (zip functions group);
+  inside
+}
+
+and write_function around (f : KnownFunction) e = {
+  let (ps, body) = with_parameters e;
+  let captured = zip_with (fn i -> fn (n, t) -> (n, t, "%c" ^ int_to_str i)) [1 ... list_length f.captures] f.captures;
+  let given = zip_with (fn i -> fn p -> (p, "%x" ^ int_to_str i)) [1 ... list_length ps] ps;
+  let inside = reduce_left (fn m -> fn (n, t, v) -> Map.insert n (Computed (v, t)) m) around captured;
+  let parameters =
+    map (fn (_, t, v) -> with_type t v) captured ++ map (fn (p, v) -> with_type (type_of_pattern p) v) given;
+  define_function ("define internal " ^ returned f.gives ^ " " ^ f.symbol ^ "(" ^ join ", " parameters ^ ")") (fn () -> {
+    let inside = reduce_left (fn m -> fn (p, v) -> match_all m p v) inside given;
+    value inside "" true body;
+    ()
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Programs
+
+let declarations = join "\n" [
+  "declare void @ls_print(i8*)",
+  "declare i64 @ls_eprint(i8*)",
+  "declare i64 @ls_exit(i64)",
+  "declare i8* @ls_args()",
+  "declare i8* @ls_read_line()",
+  "declare i8* @ls_read_file(i8*)",
+  "declare i8* @ls_str_to_float(i8*)",
+  "declare i64 @ls_write_file(i8*, i8*)",
+  "declare i64 @ls_append_file(i8*, i8*)",
+  "declare i64 @ls_run_command(i8*, i8*)",
+  "declare void @ls_abort(i8*)",
+  "declare i8* @ls_int_to_str(i64)",
+  "declare i64 @ls_idiv(i64, i64, i8*)",
+  "declare i64 @ls_imod(i64, i64, i8*)",
+  "declare i64 @ls_cmp_float(double, double)",
+  "declare i64 @ls_compare_float(double, double)",
+  "declare i64 @ls_str_length(i8*)",
+  "declare i8* @ls_str_slice(i8*, i64, i64)",
+  "declare i8* @ls_string_to_list(i8*)",
+  "declare double @ls_int_to_float(i64)",
+  "declare i64 @ls_int_to_char(i64)",
+  "declare i8* @ls_list_to_string(i8*)",
+  "declare double @ls_sqrt(double)",
+  "declare double @ls_exp(double)",
+  "declare double @ls_log(double)",
+  "declare i64 @ls_float_to_int(double)",
+  "declare i8* @ls_float_to_str(double)",
+  "declare i8* @ls_char_to_str(i64)",
+  "declare i8* @ls_ordering_of_cmp(i64)",
+  "declare void @ls_compare_functions()",
+  "declare i8* @ls_str_concat(i8*, i8*)",
+  "declare i32 @ls_str_cmp(i8*, i8*)",
+  "declare i8* @ls_malloc(i64)",
+  ""
+]
+
+let program_text (p : Copies) = {
+  chunks := []; counter := 0; made_once := Map.empty;
+  let known = map (fn (n, e) -> (n, known_function (symbol_of "function." n) [] e, e)) p.functions;
+  top_functions := Map.from_list (map (fn (n, f, _) -> (n, f)) known);
+  for_each (fn (_, f, e) -> write_function Map.empty f e) known;
+  define_function "define i32 @ls_program_main()" (fn () -> {
+    let compute (s : Computing) = {
+      let v = value Map.empty "" false s.value;
+      let names = match_all Map.empty s.pattern v;
+      let keep (n, t) = {
+        let place = symbol_of "value." n;
+        chunks := (place ^ " = internal global " ^ llvm t ^ " zeroinitializer\n") :: !chunks;
+        case Map.get n names do
+        | Some (Computed (v, _)) -> emit ("store " ^ with_type t v ^ ", " ^ llvm t ^ "* " ^ place)
+        | _ -> ()
+      };
+      for_each keep (names_of s.pattern)
+    };
+    for_each compute p.steps;
+    emit "ret i32 0"
+  });
+  declarations ^ join "\n" (reverse !chunks)
+}
