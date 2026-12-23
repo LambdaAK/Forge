@@ -36,7 +36,7 @@ let show_tests =
     ok "show Option None" (ps "show (list_head [None, Some 1])") "None\n";
     ok "show tuple" (ps "show (1, true)") "(1, true)\n";
     ok "show triple" (ps "show (1, \"a\", 'c')") "(1, a, c)\n";
-    ok "show nested option" (ps "show (Some (Some 2))") "Some Some 2\n";
+    ok "show nested option" (ps "show (Some (Some 2))") "Some (Some 2)\n";
     ok "show Float" (ps "show 2.5") "2.5\n";
     ok "show integral Float" (ps "show 3.0") "3.0\n";
     ok "show list of options" (ps "show [Some 1, None]") "[Some 1, None]\n";

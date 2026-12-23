@@ -77,6 +77,7 @@ of the fixed operators that share its first character.
 \toprule
 \textbf{Operators} & \textbf{Associativity} & \textbf{Meaning} \\
 \midrule
+\tc{:=} & right & assignment (\S\ref{sec:references}) \\
 \tc{|>} & left & pipeline: \tc{x |> f} is \tc{f x} \\
 \tc{::} & right & cons \\
 \tc{||} & right & or (short-circuit) \\
@@ -85,7 +86,7 @@ of the fixed operators that share its first character.
 \tc{+ - ^} & left & addition, subtraction, string concatenation; custom operators starting with \tc{+}, \tc{-} or \tc{^} \\
 \tc{* / \%} & left & multiplication, division, remainder; custom operators starting with \tc{*}, \tc{/} or \tc{\%} \\
 application \tc{f x} & left & \\
-\tc{-e}, \tc{e.field} & & negation, field access \\
+\tc{-e}, \tc{!e}, \tc{e.field} & & negation, contents of a reference, field access \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -140,6 +141,24 @@ the block, a statement is evaluated for its effect, and the block's value is
 that of its last part (\fc|()| if that is a definition).
 
 \forgeexample{expr-blocks}
+
+\section{References}
+\label{sec:references}
+\index{references}\index{assignment}\index{mutable state}
+A \emph{reference} is a place that holds a value which can be replaced:
+\fc|ref x| makes one that holds \fc|x|, \fc|!r| is what \fc|r| holds, and
+\fc|r := e| makes it hold the value of \fc|e|. References are values like any other: they can be
+passed to functions, returned, and stored in data, and every copy is the same place. Everything else in Forge is
+immutable.
+
+\forgeexample{expr-references}
+
+The right side of \fc|:=| is a whole expression. \fc|!r.x| is
+\fc|(!r).x|, the field of a record that \fc|r| holds; write \fc|!(s.r)| for
+the contents of a reference in a field. There must be no name directly before
+the \fc|!|: \fc|f !r| applies \fc|f|, and \fc|f!(r)| calls a macro. Comparing references
+compares what they hold. A reference has a single type
+(\S\ref{sec:inference}).
 
 \section{Pipelines}
 \index{pipeline}

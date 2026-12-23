@@ -20,6 +20,7 @@ definition applies from that point on, and the prelude keeps using its own.
 \tc{type rec List<a> = | [] | (::) of (a, List<a>)} & lists, written \tc{[1, 2]} and \tc{1 :: []} \\
 \tc{type Option<a> = | None | Some of a} & an optional value \\
 \tc{type Ordering = | LT | EQ | GT} & the result of \tc{compare} \\
+\tc{Ref<a>} & a reference, made by \tc{ref} (\S\ref{sec:references}) \\
 \tc{Map<k, v>} & a map from ordered keys to values (\S\ref{sec:map}) \\
 \bottomrule
 \end{tabularx}
@@ -34,7 +35,7 @@ definition applies from that point on, and the prelude keeps using its own.
 \toprule
 \textbf{Trait} & \textbf{Methods} & \textbf{Instances} \\
 \midrule
-\tc{Show<a>} & \tc{show : a -> String} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, \tc{Ordering}, \tc{List<a>}, \tc{Option<a>}, tuples of 2 to 5 \\
+\tc{Show<a>} & \tc{show : a -> String} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, \tc{Ordering}, \tc{List<a>}, \tc{Option<a>}, \tc{Ref<a>}, tuples of 2 to 5 \\
 \tc{Eq<a>} & \tc{(==)}, \tc{(!=)} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, \tc{Ordering}, pairs, triples, \tc{List<a>}, \tc{Option<a>} \\
 \tc{Ord<a>} (requires \tc{Eq}) & \tc{compare}, \tc{(<)}, \tc{(<=)}, \tc{(>)}, \tc{(>=)} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, pairs, triples, \tc{List<a>}, \tc{Option<a>} \\
 \tc{Semigroup<a>} & \tc{mappend}, \tc{(++)} & \tc{String}, \tc{List<a>}, \tc{Option<a>} \\
@@ -55,7 +56,7 @@ has no instances of it.
 \begin{siglist}
 \sig{show}{Show a => a -> String} The textual form of a value. Strings and
 characters are shown as they are (without quotes); lists as
-\tc{[1, 2, 3]}; options as \tc{Some 1} and \tc{None}; tuples as
+\tc{[1, 2, 3]}; options as \tc{Some 1}, \tc{Some (Some 1)} and \tc{None}; tuples as
 \tc{(1, a)}; floats in their shortest form that reads back (\tc{0.1},
 \tc{3.0}).
 \sig{println}{Show a => a -> Unit} Prints \tc{show x} and a newline.
@@ -122,12 +123,26 @@ or \tc{None} at its end.
 \sig{write_file, append_file}{String -> String -> Bool} \tc{write_file path text}
 replaces the contents of a file, \tc{append_file} adds to them; \tc{false} if
 the file cannot be written.
+\sig{run_command}{String -> List<String> -> Int} \tc{run_command program arguments}
+runs a program and waits for it. The arguments are passed as they are,
+without a shell; the program is looked for on the \tc{PATH}, and shares the
+standard input, output and error. The result is its exit status: 127 if it
+cannot be started, and 128 more than the signal's number if a signal stopped it.
 \sig{args}{Unit -> List<String>} The arguments given to the program.
 \sig{exit}{Int -> Unit} Stop the program with an exit status, from 0 to 255.
 \end{siglist}
 \forgeexample{builtins-io}
 
 \forgeexample{builtins-files}
+
+\forgeexample{builtins-commands}
+
+\subsection{References}
+\begin{siglist}
+\sig{ref}{a -> Ref<a>} A new reference that holds the value.
+\sig{(!)}{Ref<a> -> a} What the reference holds.
+\sig{(:=)}{Ref<a> -> a -> Unit} Replace what it holds.
+\end{siglist}
 
 \subsection{Numbers and conversions}
 \begin{siglist}

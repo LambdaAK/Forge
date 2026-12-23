@@ -191,13 +191,14 @@
     },
     "builtins": {
       "name": "support.function.builtin.forge",
-      "match": "\\b(print|println|eprint|eprintln|read_line|read_lines|read_file|write_file|append_file|args|exit|show|int_to_str|int_to_float|float_to_int|float_to_str|char_to_str|string_to_list|str_length|str_slice|list_length|list_head|list_tail|list_nth|map|filter|reduce_left|reduce_right|tuple_fst|tuple_snd|not|sqrt|exp|log|compare|fmap|pure|ap|bind|mappend|empty|aempty)\\b"
+      "match": "\\b(print|println|eprint|eprintln|read_line|read_lines|read_file|write_file|append_file|run_command|ref|args|exit|show|int_to_str|int_to_float|float_to_int|float_to_str|char_to_str|string_to_list|str_length|str_slice|list_length|list_head|list_tail|list_nth|map|filter|reduce_left|reduce_right|tuple_fst|tuple_snd|not|sqrt|exp|log|compare|fmap|pure|ap|bind|mappend|empty|aempty)\\b"
     },
     "operators": {
       "patterns": [
         { "name": "keyword.operator.arrow.forge", "match": "->|<-|=>" },
         { "name": "keyword.operator.pipeline.forge", "match": "\\|>" },
         { "name": "keyword.operator.cons.forge", "match": "::" },
+        { "name": "keyword.operator.assignment.forge", "match": ":=" },
         { "name": "keyword.operator.range.forge", "match": "\\.\\.\\." },
         { "name": "keyword.operator.logical.forge", "match": "&&|\\|\\|" },
         { "name": "keyword.operator.float.forge", "match": "[-+*/]\\." },

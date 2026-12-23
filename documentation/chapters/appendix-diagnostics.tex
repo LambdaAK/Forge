@@ -85,6 +85,7 @@ not be made equal.
 \tc{Unknown constructor in pattern: C} & a pattern uses an undeclared constructor \\
 \tc{... cannot match A with B} & a value of type \tc{B} is used where \tc{A} is needed \\
 \tc{No instance `C` for type T} & a trait method or constrained function used at a type without an \tc{impl} \\
+\tc{the type T is not fully known, ...} & a top-level definition that makes a reference, whose type has a type variable: annotate it (\S\ref{sec:inference}) \\
 \tc{the variable `x` is bound twice in the same pattern} & a pattern that binds a name twice \\
 \bottomrule
 \end{tabularx}

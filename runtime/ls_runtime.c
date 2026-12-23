@@ -8,6 +8,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
+#include <errno.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #define GC_THREADS
 #include <gc.h>
 
@@ -479,6 +482,36 @@ static int64_t ls_write(const ls_str *path, const ls_str *s, const char *mode) {
 
 int64_t ls_write_file(const ls_str *path, const ls_str *s) { return ls_write(path, s, "wb"); }
 int64_t ls_append_file(const ls_str *path, const ls_str *s) { return ls_write(path, s, "ab"); }
+
+extern char **environ;
+
+/** Run a program, found on the PATH, and wait for it. Its exit status: 127 if
+    it cannot be started, and 128 more than the signal that stopped it. */
+int64_t ls_run_command(const ls_str *program, const ls_string_cell *args) {
+  size_t n = 1;
+  int valid = program->len > 0 && strlen(program->bytes) == (size_t)program->len;
+  for (const ls_string_cell *a = args; a; a = a->tail, n++)
+    valid = valid && strlen(a->head->bytes) == (size_t)a->head->len;
+  fflush(stdout);
+  if (!valid)
+    return 127;
+  char **argv = GC_MALLOC((n + 1) * sizeof *argv);
+  if (!argv)
+    ls_runtime_error("out of memory");
+  argv[0] = (char *)program->bytes;
+  n = 1;
+  for (const ls_string_cell *a = args; a; a = a->tail)
+    argv[n++] = (char *)a->head->bytes;
+  argv[n] = NULL;
+  pid_t pid;
+  int status;
+  if (posix_spawnp(&pid, program->bytes, NULL, NULL, argv, environ) != 0)
+    return 127;
+  while (waitpid(pid, &status, 0) < 0)
+    if (errno != EINTR)
+      return 127;
+  return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+}
 
 typedef struct ls_float_cell {
   double head;
