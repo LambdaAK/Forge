@@ -234,7 +234,7 @@ let program_files () =
       |> List.map (fun f -> Filename.concat d f)
     else []
   in
-  in_dir "programs" @ in_dir "examples" @ in_dir "test/diff_cases"
+  in_dir "test/programs" @ in_dir "examples" @ in_dir "test/diff_cases"
 
 let test_program rel =
   rel >:: fun _ ->

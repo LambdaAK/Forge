@@ -1,6 +1,6 @@
 # textkit: a command-line text toolkit in Forge
 
-Forge programs can only print. They can't read stdin, files or arguments. So
+When this was written, Forge programs could only print, so
 textkit simulates a whole command line. An in-memory filesystem holds five
 embedded files: a 20-row CSV, a server log, a poem, a small source file and a
 word list. A small shell tokenizes command strings, parses them into
@@ -93,9 +93,9 @@ exit status is 0.
 | `result.forge` | `Error`, `Res` (Functor, Applicative, Monad), the `Report` trait, the `ensure!` macro, `Result.traverse` |
 | `strings.forge` | `Chars` (character classes and case, via tables) and `Str` (split, join, trim, pad, replace, parse_int, ...) |
 | `lists.forge` | `Lists`: take, drop, zip, merge sort, runs, assoc, ... |
-| `bugs/` | small reproductions of the problems found while writing this |
+| `test/fixed/textkit/` | small reproductions of the problems found while writing this |
 
-There are about 1,240 lines of Forge, not counting `bugs/`.
+There are about 1,240 lines of Forge, not counting `test/fixed/textkit/`.
 
 ## Forge features exercised
 
@@ -134,10 +134,10 @@ There are about 1,240 lines of Forge, not counting `bugs/`.
 - **Other:** `Option`, `Ordering` and `compare` (merge sort, BST insert),
   and Float arithmetic with `sqrt` (in `stats`).
 
-## Problems found (`bugs/`)
+## Problems found (`test/fixed/textkit/`)
 
 **Status: all fixed.** Every problem below has been fixed in Forge since; each
-file in `bugs/` now runs correctly in both back ends (the comments in the
+file in `test/fixed/textkit/` now runs correctly in both back ends (the comments in the
 files keep the original report), and the workarounds described here are no
 longer needed.
 

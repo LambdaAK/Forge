@@ -41,7 +41,7 @@ mod Sched where
   // Non-preemptive scheduling: whenever the CPU is free, run the waiting job
   // with the smallest key to completion. (The loop is a top-level function
   // taking `key`: as a local closure it crashes natively, see
-  // bugs/07-native-segfault-local-rec-closure.forge.)
+  // test/fixed/systems/07-native-segfault-local-rec-closure.forge.)
   let rec np_loop key t pending acc =
     case pending do
     | [] -> List.rev acc

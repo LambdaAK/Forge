@@ -6,7 +6,7 @@ import "data.forge"
 type Confusion = | Confusion of List<List<Int>>
 
 // (The samples are written as a record type rather than `Sample`: a type
-// alias in a trait signature is not expanded, see bugs/01.)
+// alias in a trait signature is not expanded, see test/fixed/learn/01.)
 // Anything that can label a feature vector. `accuracy` and `confusion`
 // have default definitions in terms of `predict`; `describe` is overridden
 // by some instances only.

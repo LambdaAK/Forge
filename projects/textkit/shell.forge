@@ -148,7 +148,7 @@ mod Shell where
   // The closest command name, if it is close enough to be a plausible typo.
   let suggest name =
     let scored = map (fn t -> (distance name t.name, t.name)) tools in
-    // (compare has no instance for pairs: see bugs/02-no-ord-for-tuples.forge)
+    // (compare has no instance for pairs: see test/fixed/textkit/02-no-ord-for-tuples.forge)
     let by_score (d1, n1) (d2, n2) = if d1 == d2 then compare n1 n2 else compare d1 d2 in
     case list_sort_by by_score scored do
     | (d, best) :: _ -> if d <= 2 then Some best else None

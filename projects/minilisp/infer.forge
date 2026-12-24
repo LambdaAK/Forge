@@ -7,7 +7,7 @@ type Outcome<a> = | Done of (a, St) | Failure of String
 type Infer<a> = | Infer of (St -> Outcome<a>)
 
 // The verdict on one expression; declared outside HM so that it can be
-// matched on (bugs/05-qualified-constructor-pattern.forge).
+// matched on (test/fixed/minilisp/05-qualified-constructor-pattern.forge).
 type Verdict = | Typed of (Ty, Int) | Ill of String
 
 let run_infer m st = case m do | Infer f -> f st

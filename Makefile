@@ -16,10 +16,10 @@ uninstall:
 
 .PHONY: build install uninstall
 
-# Run a program with the interpreter: make run [FILE=path] (default: programs/minimal.forge).
+# Run a program with the interpreter: make run [FILE=path] (default: examples/hello.forge).
 run:
 	dune build bin/interpreter.exe
-	dune exec ./bin/interpreter.exe "$(or $(FILE),programs/minimal.forge)"
+	dune exec ./bin/interpreter.exe "$(or $(FILE),examples/hello.forge)"
 
 suite:
 	dune build test/test.exe
@@ -68,14 +68,14 @@ parsetest:
 	dune build bin/parse_file.exe
 	dune exec ./bin/parse_file.exe "$(FILE)"
 
-# Print Min_ir for a Forge source file (example: make dump-ir FILE=programs/minimal.forge)
+# Print Min_ir for a Forge source file (example: make dump-ir FILE=examples/hello.forge)
 dump-ir:
 	@if [ -z "$(FILE)" ]; then echo "Usage: make dump-ir FILE=path/to/file.forge"; exit 1; fi
 	dune build bin/dump_min_ir.exe
 	dune exec ./bin/dump_min_ir.exe "$(FILE)"
 
 # Compile .forge: writes <basename>.mir (Min IR), .ll, .s next to the source, plus the executable (default a.out).
-# Example: make compile-forge FILE=programs/minimal.forge OUT=./mybin
+# Example: make compile-forge FILE=examples/hello.forge OUT=./mybin
 compile-forge:
 	@if [ -z "$(FILE)" ]; then echo "Usage: make compile-forge FILE=path/to/file.forge [OUT=name]"; exit 1; fi
 	dune build bin/compile_forge.exe

@@ -88,11 +88,11 @@ function ExamplesPage() {
 
       <h2>Run Existing Programs in the Repo</h2>
       <p>
-        These live under <code className="inline-code">programs/</code>. After{' '}
+        These live under <code className="inline-code">examples/</code>. After{' '}
         <code className="inline-code">docker build -t forge:local .</code> from the
         repo root, you can either run the copy inside the image (paths under{' '}
-        <code className="inline-code">/opt/forge/programs/</code>) or mount your
-        checkout and use <code className="inline-code">/work/programs/…</code> as
+        <code className="inline-code">/opt/forge/examples/</code>) or mount your
+        checkout and use <code className="inline-code">/work/examples/…</code> as
         in the table below.
       </p>
       <div className="table-scroll">
@@ -107,51 +107,51 @@ function ExamplesPage() {
           <tbody>
             <tr>
               <td>
-                <code className="inline-code">programs/minimal.forge</code>
+                <code className="inline-code">examples/hello.forge</code>
               </td>
-              <td>Small baseline sanity program</td>
+              <td>The smallest program</td>
               <td>
                 <code className="inline-code">
                   docker run --rm -v &quot;$PWD&quot;:/work -w /work forge:local run
-                  /work/programs/minimal.forge
+                  /work/examples/hello.forge
                 </code>
               </td>
             </tr>
             <tr>
               <td>
-                <code className="inline-code">programs/record_update.forge</code>
+                <code className="inline-code">examples/records.forge</code>
               </td>
               <td>Record access and immutable update</td>
               <td>
                 <code className="inline-code">
                   docker run --rm -v &quot;$PWD&quot;:/work -w /work forge:local run
-                  /work/programs/record_update.forge
+                  /work/examples/records.forge
                 </code>
               </td>
             </tr>
             <tr>
               <td>
                 <code className="inline-code">
-                  programs/red_black_tree_example.forge
+                  examples/red_black_tree.forge
                 </code>
               </td>
               <td>Larger recursive ADT program</td>
               <td>
                 <code className="inline-code">
                   docker run --rm -v &quot;$PWD&quot;:/work -w /work forge:local run
-                  /work/programs/red_black_tree_example.forge
+                  /work/examples/red_black_tree.forge
                 </code>
               </td>
             </tr>
             <tr>
               <td>
-                <code className="inline-code">programs/test.forge</code>
+                <code className="inline-code">examples/macros.forge</code>
               </td>
-              <td>Macro rules sample</td>
+              <td>Macros</td>
               <td>
                 <code className="inline-code">
                   docker run --rm -v &quot;$PWD&quot;:/work -w /work forge:local run
-                  /work/programs/test.forge
+                  /work/examples/macros.forge
                 </code>
               </td>
             </tr>
@@ -161,8 +161,8 @@ function ExamplesPage() {
 
       <div className="callout">
         <strong>Tip:</strong> after the image exists, run{' '}
-        <code className="inline-code">minimal.forge</code> and{' '}
-        <code className="inline-code">test.forge</code> from the table above (from
+        <code className="inline-code">hello.forge</code> and{' '}
+        <code className="inline-code">macros.forge</code> from the table above (from
         the repo root) to see core language and macros without rebuilding for each
         edit.
       </div>

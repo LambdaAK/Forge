@@ -197,7 +197,7 @@ mod Exec where
        | Some (a, m2) -> { m2 with pc = a }
        | None -> fault m "return with empty stack")
     | Push r ->
-      // The value gets its own `let`: see bugs/06-record-update-method-call-in-let.forge.
+      // The value gets its own `let`: see test/fixed/systems/06-record-update-method-call-in-let.forge.
       let v = get m r in
       let m2 = push m v in
       (case m2.status do | Running -> next m2 | _ -> m2)

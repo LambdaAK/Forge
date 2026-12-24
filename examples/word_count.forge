@@ -1,0 +1,21 @@
+// Counts the words in the files given, or in a short text if there are none:
+//   forge run examples/word_count.forge README.md
+let sample = "the cat and the dog and the bird"
+
+let text_of path = case read_file path do
+  | Some text -> text
+  | None -> { eprintln ("cannot read " ^ path); "" }
+
+let text = case args () do
+  | [] -> sample
+  | paths -> join "\n" (map text_of paths)
+
+let count counts word = Map.update word (fn n -> with_default 0 n + 1) counts
+
+let counts = Map.to_list (reduce_left count Map.empty (words (to_lower text)))
+
+// The most frequent first; words with the same count stay in order.
+let () =
+  sort_by (fn (_, a) -> fn (_, b) -> compare b a) counts
+  |> take 10
+  |> for_each (fn (word, n) -> println (show n ^ "  " ^ word))

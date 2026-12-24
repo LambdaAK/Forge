@@ -33,7 +33,7 @@ is needed:\index{Docker}
 \begin{shellpanel}
 \begin{lstlisting}
 $ docker build -t forge:local .
-$ docker run --rm forge:local run /opt/forge/programs/minimal.forge
+$ docker run --rm forge:local run /opt/forge/examples/hello.forge
 3
 $ docker run --rm -it forge:local repl
 $ docker run --rm -v "$PWD":/work -w /work forge:local build hello.forge

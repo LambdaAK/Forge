@@ -123,7 +123,7 @@ impl Show for Stmt where
 end
 
 // Func is a record type; an `impl Show for Func` is accepted but never found
-// (bugs/01-impl-for-record-alias.forge), so it is a plain function.
+// (test/fixed/tinyc/01-impl-for-record-alias.forge), so it is a plain function.
 let show_func (f : Func) =
     "fn " ^ f.name ^ "(" ^ Util.join ", " [x ^ ": " ^ show t | (x, t) <- f.params] ^ "): "
     ^ show f.ret ^ " " ^ show_block 0 f.body

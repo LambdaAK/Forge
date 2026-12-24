@@ -47,7 +47,6 @@ RUN apt-get update \
 
 WORKDIR /work
 
-COPY --from=builder /opt/forge/programs /opt/forge/programs
 COPY --from=builder /opt/forge/examples /opt/forge/examples
 COPY --from=builder /opt/forge/_build/default/bin/forge.exe /usr/local/bin/forge
 

@@ -463,7 +463,7 @@ let sources =
   lazy
     (List.concat_map
        (fun d -> forge_files (Filename.concat root d))
-       [ "selfhost"; "prelude"; "programs"; "examples"; "projects"; "documentation/examples"; "test" ]
+       [ "selfhost"; "prelude"; "examples"; "projects"; "documentation/examples"; "test" ]
     |> List.filter (fun f -> not (String.equal (Filename.basename (Filename.dirname f)) "compiler_cases")))
 
 (** The programs of [test/compiler_cases], whose files also have the expected

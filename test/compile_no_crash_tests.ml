@@ -45,7 +45,7 @@ let repo_root_for_paths () : string =
       | None -> Sys.getcwd ())
 
 let programs_test_path () : string =
-  Filename.concat (repo_root_for_paths ()) "programs/test.forge"
+  Filename.concat (repo_root_for_paths ()) "test/programs/test.forge"
 
 let interpreter_exe_path () : string =
   let root = repo_root_for_paths () in

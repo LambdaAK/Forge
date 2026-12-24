@@ -5,7 +5,7 @@ import "util.forge"
 // Values and lexical environments refer to each other (closures capture an
 // environment, environments hold values), so they are declared together.
 // A closure's fields live in an anonymous record: a named record type cannot
-// be part of a `type rec` group (bugs/01-rec-record-type.forge).
+// be part of a `type rec` group (test/fixed/minilisp/01-rec-record-type.forge).
 type rec Value =
   | Num of Int
   | Sym of String
@@ -29,7 +29,7 @@ type LispError =
   | UserError of (String, List<Value>)
 
 // The result of anything that can fail. The error type is fixed here because
-// `impl Functor for Result<e>` is rejected (bugs/02-functor-partial-application.forge).
+// `impl Functor for Result<e>` is rejected (test/fixed/minilisp/02-functor-partial-application.forge).
 type Res<a> = | Ok of a | Err of LispError
 
 impl Functor for Res where

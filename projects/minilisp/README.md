@@ -43,7 +43,7 @@ A Forge stress test made of two programs:
 | `infer.forge` | the `Infer` monad, `HM`: unification, instantiation, generalisation, inference |
 | `main.forge` | runs both parts |
 | `main.out` | the expected output (both back ends) |
-| `bugs/` | minimal programs for the problems found (see below) |
+| `test/fixed/minilisp/` | minimal programs for the problems found (see below) |
 
 ## Running
 
@@ -91,10 +91,10 @@ benchmark: about 0.3 ms for each `filter` step of the Lisp program. The native b
   pipelines `|>`, blocks with statements, `let ... in`, `Option`, comprehensions, ranges, and
   recursion several thousand levels deep in both back ends
 
-## Problems found (`bugs/`)
+## Problems found (`test/fixed/minilisp/`)
 
 **Status: all fixed.** Every problem below has been fixed in Forge since; each
-file in `bugs/` now runs correctly in both back ends (the comments in the
+file in `test/fixed/minilisp/` now runs correctly in both back ends (the comments in the
 files keep the original report), and the workarounds described here are no
 longer needed.
 

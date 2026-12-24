@@ -83,6 +83,30 @@ let test_example (file : string) : test =
       assert_equal ~printer:(fun s -> s) ~msg:(base ^ ": output before a compile error") "" expected_out;
       check_stderr (base ^ " (native compiler)") expected_err (strip_dir dir (c.out ^ c.err))
 
+(** The samples of the README and the guide that are followed by their output:
+    a block marked [ocaml], for its colours, then one marked [text]. *)
+let samples (file : string) : test list =
+  let lines = String.split_on_char '\n' (read_file (Filename.concat (repo ()) file)) in
+  let rec block acc = function
+    | "```" :: rest -> (String.concat "" (List.rev_map (fun l -> l ^ "\n") acc), rest)
+    | l :: rest -> block (l :: acc) rest
+    | [] -> failwith (file ^ ": a block is not closed")
+  in
+  let rec go line = function
+    | "```ocaml" :: rest -> (
+        let n = List.length rest in
+        let code, rest = block [] rest in
+        let next = line + 1 + n - List.length rest in
+        match rest with
+        | "```text" :: rest' ->
+            let expected, _ = block [] rest' in
+            ((Printf.sprintf "%s:%d" file line >:: fun _ -> assert_both ~expected file code)) :: go next rest
+        | _ -> go next rest)
+    | _ :: rest -> go (line + 1) rest
+    | [] -> []
+  in
+  go 1 lines
+
 let suite =
   let files =
     Sys.readdir (examples_dir ())
@@ -90,6 +114,8 @@ let suite =
     |> List.filter (fun f -> Filename.check_suffix f ".forge")
     |> List.sort compare
   in
-  "manual" >::: List.map test_example files
+  "manual"
+  >::: List.map test_example files
+       @ [ "README" >::: samples "README.md"; "guide" >::: samples "documentation/guide.md" ]
 
 let () = run_test_tt_main suite
