@@ -78,8 +78,9 @@ type_atom     ::= "int" | "float" | "bool" | "string" | "char" | "unit"
 
 type_defn     ::= "type" id type_params? "=" type
                | "type" id type_params? "=" constructor+
-               | "type" "rec" sum_type ("and" sum_type)*
-                 (each may end with "deriving" "Show")`;
+               | "type" "rec"? sum_type ("and" sum_type)*
+                 (each may end with "deriving" trait ("," trait)*,
+                  where trait is "Show", "Eq" or "Ord")`;
 
 const macroGrammar = `macro_defn   ::= "macro_rules" "!" id "where" macro_arm+ "end"
 macro_arm    ::= matcher "=>" transcriber [";" | ","]

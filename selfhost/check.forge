@@ -177,8 +177,8 @@ let define (env : Env) recursive bindings : Checked = {
   let warnings =
     if !problem != None then []
     else
-      let in_order = sort_by (fn (a, _, _) -> fn (b, _, _) -> compare a b) !cases in
-      map (fn w -> title ^ w) (flat_map (case_warnings env) in_order);
+      let in_order = sort_by (fn (a, _, _, _) -> fn (b, _, _, _) -> compare a b) !cases in
+      flat_map (fn (_, t, arms, at) -> map (fn w -> at ^ ": " ^ title ^ w) (case_warnings env t arms)) in_order;
   let maker (n, (e : Entry)) =
     if e.making == MakesNone || not (is_instance n) then []
     else

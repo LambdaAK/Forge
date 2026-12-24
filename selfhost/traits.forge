@@ -58,13 +58,6 @@ let rec expand_aliases (aliases : Map<String, (List<String>, Type_)>) t =
   | THead (n, ts) -> THead (n, map go ts)
   | TVar _ -> t
 
-let rec has_variables t =
-  case t do
-  | TVar _ | THead _ -> true
-  | TCon (_, ts) | TTuple ts -> any has_variables ts
-  | TFun (a, b) -> has_variables a || has_variables b
-  | TRecord fs -> any (fn (_, t) -> has_variables t) fs
-
 // How many types the variable v is given in each of its uses f<a, b>
 let rec uses_of v t =
   case t do
@@ -102,38 +95,6 @@ let inner_method trait_name method =
     else let n = char_to_int c in "_" ^ hex (n / 16) ^ hex (n % 16)
   in
   "__forge_tc_" ^ trait_name ^ "_" ^ join "" (map char (string_to_list method))
-
-// ---------------------------------------------------------------------------
-// Replacing names in core expressions
-
-let rec replace_names subs e =
-  let go = replace_names subs in
-  let without ps = let names = flat_map bound_names ps in filter (fn (n, _) -> not (contains n names)) subs in
-  let under ps = replace_names (without ps) in
-  case e do
-  | XName n -> (case find (fn (m, _) -> m == n) subs do | Some (_, e) -> e | None -> e)
-  | XApply (a, b) -> XApply (go a, go b)
-  | XOp (op, a, b, w) -> XOp (op, go a, go b, w)
-  | XTuple es -> XTuple (map go es)
-  | XRange (a, b) -> XRange (go a, go b)
-  | XComprehension (e, gs) ->
-      let rec generators ps acc gs =
-        case gs do
-        | [] -> XComprehension (under ps e, reverse acc)
-        | (p, source) :: rest -> generators (p :: ps) ((p, under ps source) :: acc) rest
-      in
-      generators [] [] gs
-  | XRecord fs -> XRecord (map (fn (n, e) -> (n, go e)) fs)
-  | XUpdate (e, fs) -> XUpdate (go e, map (fn (n, e) -> (n, go e)) fs)
-  | XField (e, n) -> XField (go e, n)
-  | XFunction (p, t, e) -> XFunction (p, t, under [p] e)
-  | XIf (a, b, c) -> XIf (go a, go b, go c)
-  | XCase (e, arms, w) -> XCase (go e, map (fn (p, e) -> (p, under [p] e)) arms, w)
-  | XLet (p, t, e, body, result) -> XLet (p, t, go e, under [p] body, result)
-  | XLetRec (bs, body) ->
-      let go = under (map (fn (p, _, _, _, _) -> p) bs) in
-      XLetRec (map (fn (p, t, e, result, n) -> (p, t, go e, result, n)) bs, go body)
-  | _ -> e
 
 // ---------------------------------------------------------------------------
 // trait
@@ -244,16 +205,25 @@ let rec method_type v takes head t =
   | TTuple ts -> TTuple (map go ts)
   | TRecord fs -> TRecord (map (fn (n, t) -> (n, go t)) fs)
 
-// methods: those of the instance, each with its type and value. A method can
-// use the others, so they are defined in an order that allows it, or else
-// together.
+// t with other names for its variables, those of method m
+let rec own_variables m t =
+  let go = own_variables m in
+  case t do
+  | TVar n -> TVar (n ^ " of " ^ m)
+  | THead (n, ts) -> THead (n ^ " of " ^ m, map go ts)
+  | TCon (n, ts) -> TCon (n, map go ts)
+  | TFun (a, b) -> TFun (go a, go b)
+  | TTuple ts -> TTuple (map go ts)
+  | TRecord fs -> TRecord (map (fn (n, t) -> (n, go t)) fs)
+
+// methods: those of the instance, each with its type and value. A method that
+// uses the name of one, its own or another, means the trait's method, at any
+// type: compare of a field in an impl of Ord. It can be the instance's, so they
+// are defined in an order that allows it, or else together.
 let record_of trait_name (methods : List<(String, Type_, Core)>) =
   let names = map (fn (m, _, _) -> m) methods in
   let inner = inner_method trait_name in
   let made (m, t, e) =
-    // A method that uses its own name means the trait's method.
-    let others = filter (fn k -> k != m) names in
-    let e = replace_names (map (fn k -> (k, XName (inner k))) others) e in
     let e =
       case (t, e) do
       | (TFun (from, _), XFunction (PName x, None, XName y)) when x == y -> XFunction (PName x, Some from, XName y)
@@ -263,7 +233,7 @@ let record_of trait_name (methods : List<(String, Type_, Core)>) =
   in
   let methods = map made methods in
   let record = XRecord (map (fn m -> (m, XName (inner m))) names) in
-  let needs (m, _, e) = filter (fn k -> k != m && uses_free (fn n -> n == inner k) [] e) names in
+  let needs (m, _, e) = filter (fn k -> k != m && uses_free (fn n -> n == k) [] e) names in
   let rec order done left =
     case find (fn m -> all (fn k -> contains k done) (needs m)) left do
     | Some (m, t, e) -> 
@@ -273,15 +243,15 @@ let record_of trait_name (methods : List<(String, Type_, Core)>) =
     | None -> if left == [] then Some [] else None
   in
   let bind (m, t, e) rest =
-    // Without the type, a recursive method would be more general than it is.
-    let t = if has_variables t then None else Some t in
+    // Without the type, a method could be more general than it is.
+    let t = Some (own_variables m t) in
     case e do
     | XFunction _ -> XLetRec ([(PName (inner m), t, e, None, 0)], rest)
     | _ -> XLet (PName (inner m), t, e, rest, None)
   in
   case order [] methods do
   | Some l -> reduce_right bind l record
-  | None -> XLetRec (map (fn (m, _, e) -> (PName (inner m), None, e, None, 0)) methods, record)
+  | None -> XLetRec (map (fn (m, t, e) -> (PName (inner m), Some (own_variables m t), e, None, 0)) methods, record)
 
 let add_impl line (n, head, needs, given) (state : State) =
   case Map.get n state.traits do
@@ -346,6 +316,13 @@ let check_types declared d =
     | _ -> []
   in
   let add declared (n, wrong) = {
+    // Written in a type, color is a type variable.
+    let own = list_head (reverse (split "." n));
+    let first = str_slice own 0 1;
+    if first >= "a" && first <= "z" then
+      fail ("a type's name must start with an upper-case letter: write `" ^ to_upper first
+        ^ str_slice own 1 (str_length own - 1) ^ "`, not `" ^ own ^ "`") ()
+    else ();
     if contains n declared then fail ("type " ^ n ^ " is already defined") () else ();
     case wrong do | Some message -> fail message () | None -> ();
     n :: declared

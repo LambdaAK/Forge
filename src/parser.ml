@@ -516,11 +516,7 @@ end = struct
 
     let id_or_variant_pat_parser : sub_pat parser =
       (* next token should be id *)
-      let* id =
-        expect_token_get_data (function
-          | Id id -> Some id
-          | _ -> None)
-      in
+      let* id = expect_token_get_data constructor_name in
 
       (* Check if it starts with uppercase - if so, it's a constructor *)
       if is_uppercase_first id then
@@ -528,9 +524,10 @@ end = struct
         let* rest =
           parse_several
             (let* () = expect_token Dot in
-             expect_token_get_data (function
-               | Id s when is_uppercase_first s -> Some s
-               | _ -> None))
+             expect_token_get_data (fun t ->
+                 match constructor_name t with
+                 | Some s when is_uppercase_first s -> Some s
+                 | _ -> None))
         in
         let id = String.concat "." (id :: rest) in
         (* Try to parse an optional payload pattern *)
@@ -974,11 +971,7 @@ end = struct
   and field_access_parser () : factor parser =
     let rec parse_field_accesses pos base_factor =
       let* () = expect_token Dot in
-      let* field_name =
-        expect_token_get_data (function
-          | Id id -> Some id
-          | _ -> None)
-      in
+      let* field_name = expect_token_get_data constructor_name in
       let new_factor = FieldAccess (base_factor, field_name, pos) in
       (* Try to parse more field accesses *)
       parse_field_accesses pos new_factor <|> return new_factor
@@ -1048,6 +1041,20 @@ end = struct
             in
             Some (FactorUnderApplication (Opposite f), rest')
         | None -> None)
+    | (Fn | If | Case) :: _ -> (
+        (* [m >>= fn x -> e], [1 + if c then a else b]: such an operand goes on
+           as far as it can. An expression that starts so is not read here. *)
+        match ExprParser.expr_parser tokens with
+        | Some (e, rest) -> Some (FactorUnderApplication (ParenFactor e), rest)
+        | None -> None)
+    | LBrace :: _ -> (
+        (* A record, or a block: [ok && { set x; true }] *)
+        match app_factor_parser tokens with
+        | Some _ as record -> record
+        | None -> (
+            match ExprParser.block_parser tokens with
+            | Some (e, rest) -> Some (FactorUnderApplication (ParenFactor e), rest)
+            | None -> None))
     | _ -> app_factor_parser tokens
 
   let factor_parser : term parser =
@@ -1180,6 +1187,7 @@ end
 
 and ExprParser : sig
   val expr_parser : expr parser
+  val block_parser : expr parser
   val pat_and_type_annotation_parser : (pat * compound_type option) parser
 end = struct
   let remembered : expr parser -> expr parser = remember ()
@@ -1376,6 +1384,12 @@ end = struct
 
   (* [r := e] is [(:=) r e] *)
   and assignment_parser () : expr parser =
+   fun tokens ->
+    match tokens with
+    | (Fn | If | Case) :: _ -> None
+    | _ -> operators_parser () tokens
+
+  and operators_parser () : expr parser =
     let* left = cons_expr_parser in
     let* assigns = check_tokens Assign in
     if not assigns then return left
@@ -1388,6 +1402,7 @@ end = struct
               (Application (FactorUnderApplication (Id ":="), ParenFactor left), ParenFactor right)))
 
   let expr_parser : expr parser = expr_parser ()
+  let block_parser : expr parser = remember () (block_parser ())
 end
 
 and FactorTypeParser : sig
@@ -1941,11 +1956,7 @@ end = struct
      in
      return ("(::)", payload_type))
     <|>
-    (let* name =
-      expect_token_get_data (function
-        | Id s -> Some s
-        | _ -> None)
-    in
+    (let* name = expect_token_get_data constructor_name in
     (* Check if constructor name starts with uppercase *)
     let () =
       if
@@ -2298,11 +2309,19 @@ end = struct
 
   and defns_parser : defn list parser =
    fun tokens ->
-    let result =
-      (rec_group_with_records_parser ()
+    let read =
+      rec_group_with_records_parser ()
       <|> let* d = defn_parser in
-          return [ d ])
-        tokens
+          return [ d ]
+    in
+    let result =
+      match (tokens, read tokens) with
+      (* [type A = ... and B = ...] is [type rec A = ... and B = ...]. *)
+      | Type :: (Id _ :: _ as rest), (Some (_, And :: _) as first) -> (
+          match read (Type :: Rec :: rest) with
+          | Some _ as group -> group
+          | None -> first)
+      | _, result -> result
     in
     (match result with
     | Some (ds, _) when !Loc.enabled ->

@@ -193,7 +193,7 @@ let rec unmatched env rows types =
               Some ((case missing do | Some (c, us) -> Made (c, anything us) | None -> Anything) :: ps)
 
 // The warnings for one case
-let case_warnings env (_, t, arms) = {
+let case_warnings env t arms = {
   let rec each before arms =
     case arms do
     | [] ->

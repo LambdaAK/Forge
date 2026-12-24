@@ -243,7 +243,8 @@ let rec witness (cx : ctx) (rows : pat list list) (tys : mono_type list) : pat l
 (* Programs                                                                 *)
 (* ------------------------------------------------------------------------ *)
 
-type warning = { offset : int option; message : string }
+(** [where] is the file and line, or [""] when they are not known. *)
+type warning = { offset : int option; where : string; message : string }
 
 (** Byte offset of the first located identifier in [e]. *)
 let rec first_offset (e : c_expr) : int option =
@@ -268,7 +269,8 @@ let rec first_offset (e : c_expr) : int option =
 let check_defn (cx : ctx) (d : c_defn) : warning list =
   let sol = Mono.solution !T.last_defn_equations in
   let warnings = ref [] in
-  let check_switch (node : c_expr) (scr : c_expr) (brs : c_switch_branch list) =
+  let check_switch (node : c_expr) (scr : c_expr) (brs : c_switch_branch list) (w : string) =
+    let where = if String.starts_with ~prefix:"in " w then "" else w in
     let t =
       match T.NodeTbl.find_opt T.node_types scr with
       | Some t when scr <> ENil && scr <> EUnit -> Mono.resolve sol t
@@ -282,7 +284,7 @@ let check_defn (cx : ctx) (d : c_defn) : warning list =
     (* An arm with a guard may not take the values its pattern matches. *)
     let sure arms = List.filter_map (fun (row, g) -> if g then None else Some row) arms in
     let offset = first_offset node in
-    let add message = warnings := { offset; message } :: !warnings in
+    let add message = warnings := { offset; where; message } :: !warnings in
     List.iteri
       (fun i (row, _) ->
         let before = sure (List.filteri (fun j _ -> j < i) arms) in
@@ -296,8 +298,8 @@ let check_defn (cx : ctx) (d : c_defn) : warning list =
   in
   let rec walk (e : c_expr) : unit =
     match e with
-    | ESwitch (s, brs, _) ->
-        check_switch e s brs;
+    | ESwitch (s, brs, w) ->
+        check_switch e s brs w;
         walk s;
         List.iter (fun (_, b) -> walk b) brs
     | EId _ | EInt _ | EFloat _ | EBool _ | EString _ | EChar _ | EUnit | ENil -> ()
@@ -353,6 +355,8 @@ let generate_defn_checked ~(warn : string -> unit) (static_env : static_env)
         | CDefn (CIdPat x, _, _, _, _, _) | CDefnRec (CIdPat x, _, _, _, _, _) -> "in `" ^ x ^ "`: "
         | _ -> ""
       in
-      List.iter (fun w -> warn (where ^ w.message)) (check_defn cx d)
+      List.iter
+        (fun w -> warn ((if String.equal w.where "" then "" else w.where ^ ": ") ^ where ^ w.message))
+        (check_defn cx d)
   | T.Error _ -> ());
   r

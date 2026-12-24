@@ -1,0 +1,438 @@
+// A JSON toolkit: parser with positions, printers, paths, merge, diff, schema.
+
+type Json =
+  | JNull
+  | JBool of Bool
+  | JInt of Int
+  | JFloat of Float
+  | JString of String
+  | JArray of List<Json>
+  | JObject of List<(String, Json)>
+deriving Show
+
+impl Eq for Json where (==) a b = a == b end
+impl Ord for Json where compare a b = if a < b then LT else if a > b then GT else EQ end
+
+type Result<e, a> =
+  | Ok of a
+  | Error of e
+deriving Show
+
+type Pos = {line : Int, column : Int} deriving Show
+
+type ParseError = {at : Pos, message : String} deriving Show
+
+impl Functor for Result<e> where
+  fmap f r = case r do | Ok x -> Ok (f x) | Error e -> Error e
+end
+
+let and_then r f = case r do | Ok x -> f x | Error e -> Error e
+
+let is_ok r = case r do | Ok _ -> true | Error _ -> false
+
+let rec sequence rs = case rs do
+  | [] -> Ok []
+  | r :: rest -> and_then r (fn x -> and_then (sequence rest) (fn xs -> Ok (x :: xs)))
+
+// ---------------------------------------------------------------- the lexer
+
+type Token =
+  | TOpen
+  | TClose
+  | TOpenList
+  | TCloseList
+  | TComma
+  | TColon
+  | TString of String
+  | TInt of Int
+  | TFloat of Float
+  | TWord of String
+  | TEnd
+deriving Show
+
+type Spanned = {token : Token, pos : Pos}
+
+let advance (p : Pos) c : Pos = if c == '\n' then {line: p.line + 1, column: 1} else {p with column = p.column + 1}
+
+let hex_digit c =
+  if is_digit c then Some (char_to_int c - char_to_int '0')
+  else if c >= 'a' && c <= 'f' then Some (char_to_int c - char_to_int 'a' + 10)
+  else if c >= 'A' && c <= 'F' then Some (char_to_int c - char_to_int 'A' + 10)
+  else None
+
+let fail (pos : Pos) message = Error {at: pos, message: message}
+
+// UTF-8 encoding of a code point
+let utf8 n =
+  if n < 128 then [int_to_char n]
+  else if n < 2048 then [int_to_char (192 + n / 64), int_to_char (128 + n % 64)]
+  else if n < 65536 then [int_to_char (224 + n / 4096), int_to_char (128 + n / 64 % 64), int_to_char (128 + n % 64)]
+  else [int_to_char (240 + n / 262144), int_to_char (128 + n / 4096 % 64), int_to_char (128 + n / 64 % 64), int_to_char (128 + n % 64)]
+
+let rec read_hex pos n cs acc =
+  if n == 0 then Ok (acc, cs, pos)
+  else case cs do
+    | [] -> fail pos "unfinished \\u escape"
+    | c :: rest ->
+      (case hex_digit c do
+       | Some d -> read_hex (advance pos c) (n - 1) rest (acc * 16 + d)
+       | None -> fail pos ("bad hex digit " ^ show c))
+
+let rec lex_string start pos cs acc = case cs do
+  | [] -> fail start "unterminated string"
+  | '"' :: rest -> Ok (string_of_list (reverse acc), rest, advance pos '"')
+  | '\n' :: _ -> fail pos "newline in string"
+  | '\\' :: 'u' :: rest ->
+    let p = advance (advance pos '\\') 'u' in
+    and_then (read_hex p 4 rest 0) (fn (hi, rest, p) ->
+      case rest do
+      | '\\' :: 'u' :: more when hi >= 55296 && hi < 56320 ->
+        let p = advance (advance p '\\') 'u' in
+        and_then (read_hex p 4 more 0) (fn (lo, rest, p) ->
+          if lo >= 56320 && lo < 57344
+          then lex_string start p rest (reverse (utf8 (65536 + (hi - 55296) * 1024 + (lo - 56320))) ++ acc)
+          else fail p "bad surrogate pair")
+      | _ -> lex_string start p rest (reverse (utf8 hi) ++ acc))
+  | '\\' :: c :: rest ->
+    let p = advance (advance pos '\\') c in
+    let known = case c do
+      | 'n' -> Some '\n'
+      | 't' -> Some '\t'
+      | 'r' -> Some '\r'
+      | 'b' -> Some (int_to_char 8)
+      | 'f' -> Some (int_to_char 12)
+      | '"' | '\\' | '/' -> Some c
+      | _ -> None in
+    (case known do
+     | Some k -> lex_string start p rest (k :: acc)
+     | None -> fail pos ("unknown escape \\" ^ char_to_str c))
+  | c :: rest -> lex_string start (advance pos c) rest (c :: acc)
+
+let number_char c = is_digit c || contains c ['-', '+', '.', 'e', 'E']
+
+let lex_number (pos : Pos) cs =
+  let chars = take_while number_char cs in
+  let text = string_of_list chars in
+  let rest = drop_while number_char cs in
+  let next = {pos with column = pos.column + list_length chars} in
+  let floating = any (fn c -> c == '.' || c == 'e' || c == 'E') chars in
+  if floating then
+    (case str_to_float text do
+     | Some x -> Ok (TFloat x, rest, next)
+     | None -> fail pos ("bad number " ^ text))
+  else
+    (case str_to_int text do
+     | Some n -> Ok (TInt n, rest, next)
+     | None -> fail pos ("bad number " ^ text))
+
+let tokenize text =
+  let rec go pos cs acc = case cs do
+    | [] -> Ok (reverse ({token: TEnd, pos: pos} :: acc))
+    | c :: rest when is_space c -> go (advance pos c) rest acc
+    | '"' :: rest ->
+      and_then (lex_string pos (advance pos '"') rest []) (fn (s, rest, next) ->
+        go next rest ({token: TString s, pos: pos} :: acc))
+    | c :: rest ->
+      let simple = case c do
+        | '{' -> Some TOpen
+        | '}' -> Some TClose
+        | '[' -> Some TOpenList
+        | ']' -> Some TCloseList
+        | ',' -> Some TComma
+        | ':' -> Some TColon
+        | _ -> None in
+      (case simple do
+       | Some t -> go (advance pos c) rest ({token: t, pos: pos} :: acc)
+       | None ->
+         if c == '-' || is_digit c then
+           and_then (lex_number pos cs) (fn (t, rest, next) -> go next rest ({token: t, pos: pos} :: acc))
+         else if is_letter c then
+           let word = take_while is_letter cs in
+           go {pos with column = pos.column + list_length word} (drop_while is_letter cs)
+              ({token: TWord (string_of_list word), pos: pos} :: acc)
+         else fail pos ("unexpected character " ^ show c)) in
+  go {line: 1, column: 1} (string_to_list text) []
+
+// --------------------------------------------------------------- the parser
+
+let describe t = case t do
+  | TEnd -> "the end of the text"
+  | TString s -> "the string " ^ show s
+  | TInt n -> "the number " ^ show n
+  | TFloat x -> "the number " ^ show x
+  | TWord w -> "the word " ^ w
+  | TOpen -> "{"
+  | TClose -> "}"
+  | TOpenList -> "["
+  | TCloseList -> "]"
+  | TComma -> "a comma"
+  | TColon -> "a colon"
+
+let unexpected (ts : List<Spanned>) wanted = case ts do
+  | [] -> fail {line: 0, column: 0} ("expected " ^ wanted)
+  | t :: _ -> fail t.pos ("expected " ^ wanted ^ ", found " ^ describe t.token)
+
+let rec parse_value (ts : List<Spanned>) = case ts do
+  | {token: TString s} :: rest -> Ok (JString s, rest)
+  | {token: TInt n} :: rest -> Ok (JInt n, rest)
+  | {token: TFloat x} :: rest -> Ok (JFloat x, rest)
+  | {token: TWord "null"} :: rest -> Ok (JNull, rest)
+  | {token: TWord "true"} :: rest -> Ok (JBool true, rest)
+  | {token: TWord "false"} :: rest -> Ok (JBool false, rest)
+  | {token: TOpenList} :: {token: TCloseList} :: rest -> Ok (JArray [], rest)
+  | {token: TOpenList} :: rest -> parse_items rest []
+  | {token: TOpen} :: {token: TClose} :: rest -> Ok (JObject [], rest)
+  | {token: TOpen} :: rest -> parse_fields rest []
+  | _ -> unexpected ts "a value"
+and parse_items ts acc =
+  and_then (parse_value ts) (fn (v, rest) ->
+    case rest do
+    | {token: TComma} :: rest -> parse_items rest (v :: acc)
+    | {token: TCloseList} :: rest -> Ok (JArray (reverse (v :: acc)), rest)
+    | _ -> unexpected rest "a comma or ]")
+and parse_fields (ts : List<Spanned>) acc = case ts do
+  | {token: TString k, pos: p} :: {token: TColon} :: rest ->
+    if any (fn (k2, _) -> k2 == k) acc then fail p ("duplicate key " ^ show k)
+    else and_then (parse_value rest) (fn (v, rest) ->
+      case rest do
+      | {token: TComma} :: rest -> parse_fields rest ((k, v) :: acc)
+      | {token: TClose} :: rest -> Ok (JObject (reverse ((k, v) :: acc)), rest)
+      | _ -> unexpected rest "a comma or }")
+  | {token: TString _} :: rest -> unexpected rest "a colon"
+  | _ -> unexpected ts "a key"
+
+let parse text =
+  and_then (tokenize text) (fn ts ->
+    and_then (parse_value ts) (fn (v, rest) ->
+      case rest do
+      | [{token: TEnd}] -> Ok v
+      | _ -> unexpected rest "the end"))
+
+// --------------------------------------------------------------- printing
+
+let hex4 n =
+  let digit d = str_slice "0123456789abcdef" d 1 in
+  digit (n / 4096 % 16) ^ digit (n / 256 % 16) ^ digit (n / 16 % 16) ^ digit (n % 16)
+
+let quote s =
+  let escape c = case c do
+    | '"' -> "\\\""
+    | '\\' -> "\\\\"
+    | '\n' -> "\\n"
+    | '\t' -> "\\t"
+    | '\r' -> "\\r"
+    | _ -> if char_to_int c < 32 then "\\u" ^ hex4 (char_to_int c) else char_to_str c in
+  "\"" ^ join "" (map escape (string_to_list s)) ^ "\""
+
+let rec compact j = case j do
+  | JNull -> "null"
+  | JBool b -> if b then "true" else "false"
+  | JInt n -> int_to_str n
+  | JFloat x -> float_to_str x
+  | JString s -> quote s
+  | JArray js -> "[" ^ join "," (map compact js) ^ "]"
+  | JObject fields -> "{" ^ join "," [quote k ^ ":" ^ compact v | (k, v) <- fields] ^ "}"
+
+let spaces n = join "" (replicate n " ")
+
+let pretty j =
+  let rec go depth j = case j do
+    | JArray js when js != [] -> block depth "[" "]" (map (go (depth + 1)) js)
+    | JObject fields when fields != [] ->
+      block depth "{" "}" (map (fn (k, v) -> quote k ^ ": " ^ go (depth + 1) v) fields)
+    | _ -> compact j
+  and block depth l r items =
+    let inside = spaces (2 * (depth + 1)) in
+    l ^ "\n" ^ join ",\n" (map (fn i -> inside ^ i) items) ^ "\n" ^ spaces (2 * depth) ^ r in
+  go 0 j
+
+// ------------------------------------------------------------------ paths
+
+type Step =
+  | Key of String
+  | Index of Int
+  | Every
+deriving Show
+
+let rec lookup k fields = case fields do
+  | [] -> None
+  | (k2, v) :: rest -> if k == k2 then Some v else lookup k rest
+
+let rec nth n l = case l do
+  | [] -> None
+  | x :: rest -> if n == 0 then Some x else nth (n - 1) rest
+
+let parse_path text =
+  let step part =
+    if part == "*" then Every
+    else case str_to_int part do | Some n -> Index n | None -> Key part in
+  if text == "" then [] else map step (split "." text)
+
+let rec select path j = case (path, j) do
+  | ([], _) -> [j]
+  | (Key k :: rest, JObject fields) -> (case lookup k fields do | Some v -> select rest v | None -> [])
+  | (Index n :: rest, JArray js) ->
+    (case nth (if n < 0 then list_length js + n else n) js do | Some v -> select rest v | None -> [])
+  | (Every :: rest, JArray js) -> flat_map (select rest) js
+  | (Every :: rest, JObject fields) -> flat_map (fn (_, v) -> select rest v) fields
+  | _ -> []
+
+let rec change path f j = case (path, j) do
+  | ([], _) -> f j
+  | (Key k :: rest, JObject fields) ->
+    if any (fn (k2, _) -> k == k2) fields
+    then JObject (map (fn (k2, v) -> (k2, if k == k2 then change rest f v else v)) fields)
+    else JObject (fields ++ [(k, change rest f JNull)])
+  | (Key k :: rest, JNull) -> JObject [(k, change rest f JNull)]
+  | (Index n :: rest, JArray js) -> JArray (map (fn (i, v) -> if i == n then change rest f v else v) (enumerate js))
+  | (Every :: rest, JArray js) -> JArray (map (change rest f) js)
+  | (Every :: rest, JObject fields) -> JObject (map (fn (k, v) -> (k, change rest f v)) fields)
+  | _ -> j
+
+// ---------------------------------------------------------- merge and diff
+
+let rec merge a b = case (a, b) do
+  | (JObject xs, JObject ys) ->
+    let kept = map (fn (k, v) -> case lookup k ys do | Some w -> (k, merge v w) | None -> (k, v)) xs in
+    let added = filter (fn (k, _) -> lookup k xs == None) ys in
+    JObject (filter (fn (_, v) -> v != JNull) (kept ++ added))
+  | _ -> b
+
+type Change =
+  | Added of (String, Json)
+  | Removed of (String, Json)
+  | Changed of (String, Json, Json)
+deriving Show
+
+let diff a b =
+  let under path k = if path == "" then k else path ^ "." ^ k in
+  let rec go path a b =
+    if a == b then []
+    else case (a, b) do
+      | (JObject xs, JObject ys) ->
+        let gone = [Removed (under path k, v) | (k, v) <- xs, lookup k ys == None] in
+        let both = flat_map (fn (k, v) -> case lookup k ys do | Some w -> go (under path k) v w | None -> []) xs in
+        let fresh = [Added (under path k, v) | (k, v) <- ys, lookup k xs == None] in
+        gone ++ both ++ fresh
+      | (JArray xs, JArray ys) ->
+        let n = min (list_length xs) (list_length ys) in
+        let at i = under path (int_to_str i) in
+        let both = concat (zip_with (fn i -> fn (x, y) -> go (at i) x y) [0 ... n - 1] (zip xs ys)) in
+        let gone = map (fn (i, v) -> Removed (at (n + i), v)) (enumerate (drop n xs)) in
+        let fresh = map (fn (i, v) -> Added (at (n + i), v)) (enumerate (drop n ys)) in
+        both ++ gone ++ fresh
+      | _ -> [Changed (path, a, b)] in
+  go "" a b
+
+// ----------------------------------------------------------------- schema
+
+type rec Schema =
+  | AnyJson
+  | IntBetween of (Int, Int)
+  | Text
+  | Flag
+  | ListOf of Schema
+  | Shape of List<{name : String, required : Bool, schema : Schema}>
+  | OneOf of List<Schema>
+
+let must name schema = {name: name, required: true, schema: schema}
+let may name schema = {name: name, required: false, schema: schema}
+
+let rec check path schema j : List<String> =
+  let bad what = [path ^ ": expected " ^ what ^ ", got " ^ compact j] in
+  case (schema, j) do
+  | (AnyJson, _) -> []
+  | (IntBetween (lo, hi), JInt n) when n >= lo && n <= hi -> []
+  | (IntBetween (lo, hi), _) -> bad ("an integer from " ^ show lo ^ " to " ^ show hi)
+  | (Text, JString _) | (Flag, JBool _) -> []
+  | (Text, _) -> bad "text"
+  | (Flag, _) -> bad "true or false"
+  | (ListOf s, JArray js) -> flat_map (fn (i, x) -> check (path ^ "[" ^ show i ^ "]") s x) (enumerate js)
+  | (ListOf _, _) -> bad "a list"
+  | (Shape fields, JObject have) ->
+    let one f = case lookup f.name have do
+      | Some v -> check (path ^ "." ^ f.name) f.schema v
+      | None -> if f.required then [path ^ ": missing " ^ f.name] else [] in
+    let known = map (fn f -> f.name) fields in
+    flat_map one fields ++ [path ^ ": unknown field " ^ k | (k, _) <- have, not (contains k known)]
+  | (Shape _, _) -> bad "an object"
+  | (OneOf options, _) -> if any (fn s -> check path s j == []) options then [] else bad "one of the options"
+
+// ------------------------------------------------------------ statistics
+
+type Counts = {nulls : Int, bools : Int, numbers : Int, strings : Int, lists : Int, objects : Int, depth : Int}
+deriving Show
+
+let zero = {nulls: 0, bools: 0, numbers: 0, strings: 0, lists: 0, objects: 0, depth: 0}
+
+let count j =
+  let rec go depth (c : Counts) j : Counts =
+    let c = {c with depth = max depth c.depth} in
+    case j do
+    | JNull -> {c with nulls = c.nulls + 1}
+    | JBool _ -> {c with bools = c.bools + 1}
+    | JInt _ | JFloat _ -> {c with numbers = c.numbers + 1}
+    | JString _ -> {c with strings = c.strings + 1}
+    | JArray js -> reduce_left (go (depth + 1)) {c with lists = c.lists + 1} js
+    | JObject fs -> reduce_left (fn c -> fn (_, v) -> go (depth + 1) c v) {c with objects = c.objects + 1} fs in
+  go 1 zero j
+
+// ------------------------------------------------------------------ main
+
+let sample = "{
+  \"name\": \"Forge\",
+  \"version\": [0, 9, 1],
+  \"stable\": false,
+  \"owner\": {\"name\": \"A. Person\", \"tags\": [\"x\", \"y\\n\", \"\\u00e9\\u20ac\\ud83d\\ude00\"]},
+  \"ratio\": -12.5e-1,
+  \"none\": null,
+  \"deps\": [{\"id\": 1, \"ok\": true}, {\"id\": 2, \"ok\": false}, {\"id\": 30, \"ok\": true}]
+}"
+
+let report label r = case r do
+  | Ok x -> print (label ^ ": " ^ x ^ "\n")
+  | Error {at, message} -> print (label ^ ": line " ^ show at.line ^ ", column " ^ show at.column ^ ": " ^ message ^ "\n")
+
+let failures = [
+  "", "{", "[1, 2", "[1, 2,]", "{\"a\" 1}", "{\"a\": 1, \"a\": 2}", "\"abc", "nope", "[1, @]", "1 2",
+  "\"\\q\"", "\"\\u12g4\"", "-", "1.2.3", "{\"a\": tru}", "[\n\n  1,\n  }", "99999999999999999999"
+]
+
+let schema = Shape [
+  must "name" Text,
+  must "version" (ListOf (IntBetween (0, 5))),
+  must "stable" Flag,
+  may "owner" (Shape [must "name" Text, must "email" Text]),
+  may "ratio" AnyJson,
+  may "none" (OneOf [Text, Flag]),
+  must "license" Text
+]
+
+let unwrap r = case r do
+  | Ok x -> x
+  | Error (e : ParseError) -> { print ("cannot parse: " ^ e.message ^ "\n"); exit 1; JNull }
+
+let _ = {
+  let doc = unwrap (parse sample);
+  print (compact doc ^ "\n");
+  print (pretty doc ^ "\n");
+  println (parse (compact doc) == Ok doc);
+  println (parse (pretty doc) == Ok doc);
+  println doc;
+  for_each (fn t -> report (show t) (fmap compact (parse t))) failures;
+  let show_path p = print (p ^ " -> " ^ join " | " (map compact (select (parse_path p) doc)) ^ "\n");
+  for_each show_path ["name", "version.1", "version.-1", "deps.*.id", "owner.*", "deps.7.id", "", "*", "deps.*.nope"];
+  let bump j = case j do | JInt n -> JInt (n + 1) | JString s -> JString (to_upper s) | other -> other;
+  let doc2 = change (parse_path "deps.*.id") bump doc;
+  let doc2 = change (parse_path "owner.name") bump doc2;
+  let doc2 = change (parse_path "extra.deep.er") (fn _ -> JArray [JNull]) doc2;
+  for_each println (diff doc doc2);
+  let patch = unwrap (parse "{\"none\": 1, \"owner\": {\"tags\": null, \"age\": 40}, \"stable\": null}");
+  print (compact (merge doc patch) ^ "\n");
+  for_each (fn m -> print (m ^ "\n")) (check "$" schema doc);
+  println (count doc);
+  println (compare (JInt 3) (JFloat 1.0), compare (JArray [JInt 1]) (JArray [JInt 1, JInt 2]));
+  println (sort [JString "b", JInt 2, JNull, JObject [("k", JInt 1)], JInt 1, JString "a", JBool true]);
+  println (sequence (map parse ["1", "[]", "\"x\""]));
+  println (is_ok (sequence (map parse ["1", "[", "\"x\""])))
+}

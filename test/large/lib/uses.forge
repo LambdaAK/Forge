@@ -1,0 +1,4 @@
+import "shapes.forge"
+use Shapes
+let tick () = { shared := !shared + 1; !shared }
+let total xs = area xs

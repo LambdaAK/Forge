@@ -174,3 +174,10 @@ let kind_source k =
   | Id s | Relop s | Addop s | Mulop s | Logop s -> s
   | Bang -> "!"
   | _ -> kind_text k
+
+// The name of a constructor: it can be that of a basic type, as in | Int of Int
+let constructor_name k =
+  case k do
+  | Id s -> Some s
+  | IntegerType | BooleanType | StringType | CharType | UnitType | FloatType -> Some (kind_text k)
+  | _ -> None

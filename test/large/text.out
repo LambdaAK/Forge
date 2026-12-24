@@ -1,0 +1,46 @@
+/a+b/ on aab ab b aaab: [[aab], [ab], [aaab]]
+/(\w+)@(\w+)\.(com|org)/ on mail bob@site.com or eve@lab.org, not x@y.net: [[bob@site.com, bob, site, com], [eve@lab.org, eve, lab, org]]
+/[^aeiou ]{2,3}/ on strengths and rhythms: [[str], [ngt], [hs], [nd], [rhy], [thm]]
+/^(a|ab)(c|bcd)$/ on abcd: [[abcd, a, bcd]]
+/x*/ on axxb: [[], [xx], [], []]
+/(a*)*b/ on aaaaaaaaaaaaaaaaaac: []
+/[a-c\d]+/ on abc123xyz9: [[abc123], [9]]
+[Bad (Unclosed (), Bad (Unexpected )), Bad (Unexpected *), Bad (Unclosed [), Good (Seq [], [], 0)]
+Good (Alt (Seq [Char a], Seq [Repeat { node: OneOf { negated: true, ranges: [(b, d)] }, least: 2, most: None }, End]), [], 0)
+20-10, 4-3 and 5
+<h1>The <i>title</i></h1>
+<p>Some text with <b>bold</b>, <i>italics</i> and <code>a &lt; b</code> over two lines &amp; a <a href="http://x.org/?a=1">link</a>.</p>
+<hr>
+<h2>List</h2>
+<ul><li>one</li><li>two <b>three</b></li></ul>
+<pre>if a &lt; b &amp;&amp; c {
+}</pre>
+<p>last</p>
++ zero
+  one
+- two
+  three
+- four
++ four and a half
+  five
++ six
+(true, [Keep 1, Keep 2], [Add a])
+skipped: bad,line
+skipped: ann,lamp,x,3
+bob           $24.00
+eve        $2,099.98
+{ who: eve, item: desk, large, count: 2, price: 349.99 }
+{ who: bob, item: 3" ruler, count: 4, price: 2.25 }
+{ who: bob, item: pen, count: 10, price: 1.5 }
+{ who: eve, item: pen, count: 1000, price: 1.4 }
+[pen, pen, 3" ruler, desk, large]
+[, Zg==, Zm8=, Zm9v, Zm9vYmFy, TWFuIGlzIGRpc3Rpbmd1aXNoZWQ=]
+(Khoor, abc!, Hello, xyz!)
+[I, IV, IX, XIV, MCMXCIV, MMXXVI, MMMCMXCIX]
+[(a, 3), (b, 1), (c, 2), (d, 4)]
+|the quick brown fox |
+|jumps over the lazy |
+|dog and an          |
+|extraordinarily-long-word|
+|ends it             |
+[(the, 3), (and, 2), (bird, 1), (cat, 1), (dog, 1)]

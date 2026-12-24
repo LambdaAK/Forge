@@ -494,6 +494,9 @@ and method_ref (d : dict) (m : string) : c_expr =
               match e with
               | EBindRec (CIdPat l, _, e1, e2, _) | EBind (CIdPat l, _, e1, e2, _) ->
                   peel ((l, e1) :: acc) e2
+              | EBindMutRec (bs, e2) when List.for_all (fun (p, _, _, _, _) -> match p with CIdPat _ -> true | _ -> false) bs ->
+                  let local (p, _, e1, _, _) = match p with CIdPat l -> [ (l, e1) ] | _ -> [] in
+                  peel (List.rev_append (List.concat_map local bs) acc) e2
               | ERecordLit fs -> (List.rev acc, fs)
               | _ ->
                   unsupported

@@ -1,0 +1,50 @@
+set A1 Item
+set B1 Price
+set C1 Count
+set D1 Total
+set A2 Pen
+set B2 1.25
+set C2 12
+set D2 =B2*C2
+set A3 Book
+set B3 19.9
+set C3 3
+set D3 =B3*C3
+set D4 =SUM(D2:D3)
+set D5 =IF(D4>50, D4*0.9, D4)
+show
+set C2 100
+show
+stats
+formula D5
+formula D2
+formula Z1
+set E1 =E2+1
+set E2 =E3
+set E3 =E1
+show
+set E3 5
+show
+set F1 =1/0
+set F2 =F1+1
+set F3 =A2&"-"&A3
+set F4 =2^3^2-(-4)*2
+set F5 =average(B2:C3)
+set F6 =SQRT(0-1)
+set F7 =NOPE(1)
+set F8 =A2+1
+set F9 =max(B2:D5)-min(B2:D5)
+set G1 =1+
+set G1 =(A1
+set G2 ="open
+set A0 1
+show
+get F1
+get F8
+get Q50
+clear B2
+show
+bogus
+stats
+quit
+set A1 never

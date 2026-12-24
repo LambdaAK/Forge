@@ -1,0 +1,75 @@
+import "cell.forge"
+
+type Lexeme = | LNum of Float | LName of String | LStr of String | LSym of Char deriving Show, Eq
+
+let rec lexemes cs : Option<List<Lexeme>> = case cs do
+  | [] -> Some []
+  | c :: rest when is_space c -> lexemes rest
+  | '"' :: rest ->
+    let inside = take_while (fn c -> c != '"') rest in
+    (case drop_while (fn c -> c != '"') rest do
+     | _ :: rest -> fmap (fn ls -> LStr (string_of_list inside) :: ls) (lexemes rest)
+     | [] -> None)
+  | c :: _ when is_digit c || c == '.' ->
+    let part c = is_digit c || c == '.' in
+    str_to_float (string_of_list (take_while part cs)) >>= fn x ->
+      fmap (fn ls -> LNum x :: ls) (lexemes (drop_while part cs))
+  | c :: _ when is_letter c ->
+    let part c = is_letter c || is_digit c in
+    fmap (fn ls -> LName (string_of_list (take_while part cs)) :: ls) (lexemes (drop_while part cs))
+  | c :: rest when contains c (string_to_list "+-*/^(),:&=<>") -> fmap (fn ls -> LSym c :: ls) (lexemes rest)
+  | _ -> None
+
+let level c = case c do
+  | '=' | '<' | '>' -> Some 1
+  | '&' -> Some 2
+  | '+' | '-' -> Some 3
+  | '*' | '/' -> Some 4
+  | '^' -> Some 5
+  | _ -> None
+
+let rec expression least ls = primary ls >>= fn (left, ls) -> operators least left ls
+and operators least left ls = case ls do
+  | LSym c :: rest ->
+    (case level c do
+     | Some l when l >= least ->
+       expression (if c == '^' then l else l + 1) rest >>= fn (right, rest) -> operators least (Op (c, left, right)) rest
+     | _ -> Some (left, ls))
+  | _ -> Some (left, ls)
+and primary ls = case ls do
+  | LNum x :: rest -> Some (Number x, rest)
+  | LStr s :: rest -> Some (Text s, rest)
+  | LSym '-' :: rest -> primary rest >>= fn (e, rest) -> Some (Negative e, rest)
+  | LSym '(' :: rest -> expression 0 rest >>= fn (e, rest) -> (case rest do | LSym ')' :: rest -> Some (e, rest) | _ -> None)
+  | LName f :: LSym '(' :: LSym ')' :: rest -> Some (Apply {name: to_upper f, args: []}, rest)
+  | LName f :: LSym '(' :: rest -> fmap (fn (args, rest) -> (Apply {name: to_upper f, args: args}, rest)) (arguments rest)
+  | LName a :: LSym ':' :: LName b :: rest ->
+    Ref_.parse a >>= fn a -> Ref_.parse b >>= fn b -> Some (Range (a, b), rest)
+  | LName a :: rest -> fmap (fn r -> (Cell r, rest)) (Ref_.parse a)
+  | _ -> None
+and arguments ls = expression 0 ls >>= fn (e, ls) ->
+  case ls do
+  | LSym ',' :: rest -> fmap (fn (es, rest) -> (e :: es, rest)) (arguments rest)
+  | LSym ')' :: rest -> Some ([e], rest)
+  | _ -> None
+
+// What was typed in a cell: a formula, a number, or a text
+let read_cell text =
+  if starts_with "=" text then
+    case lexemes (list_tail (string_to_list text)) >>= expression 0 do
+    | Some (e, []) -> Some e
+    | _ -> None
+  else case str_to_float text do
+    | Some x -> Some (Number x)
+    | None -> Some (Text text)
+
+let inside (a : Ref_.T) (b : Ref_.T) : List<Ref_.T> =
+  [{column: c, row: r} | r <- [min a.row b.row ... max a.row b.row], c <- [min a.column b.column ... max a.column b.column]]
+
+let rec uses e = case e do
+  | Number _ | Text _ -> Set.empty
+  | Cell r -> Set.from_list [r]
+  | Range (a, b) -> Set.from_list (inside a b)
+  | Apply {args: args} -> reduce_left Set.union Set.empty (map uses args)
+  | Op (_, a, b) -> Set.union (uses a) (uses b)
+  | Negative a -> uses a

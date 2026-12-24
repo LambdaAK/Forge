@@ -1,0 +1,572 @@
+// A small imperative language: lexer, Pratt parser, checker, optimiser,
+// compiler to bytecode, and a stack machine.
+
+type Op = | Add | Sub | Mul | Div | Mod | Lt | Le | Eq_ | Ne | And_ | Or_ deriving Show
+
+type Expr =
+  | Num of Int
+  | Str of String
+  | Boolean of Bool
+  | Name of String
+  | Binary of (Op, Expr, Expr)
+  | Not of Expr
+  | Neg of Expr
+  | Call of (String, List<Expr>)
+  | ListLit of List<Expr>
+  | At of (Expr, Expr)
+deriving Show
+
+type Stmt =
+  | Let of (String, Expr)
+  | Assign of (String, Expr)
+  | Store of (String, Expr, Expr)
+  | If of (Expr, List<Stmt>, List<Stmt>)
+  | While of (Expr, List<Stmt>)
+  | Return of Expr
+  | Do of Expr
+  | Print of List<Expr>
+deriving Show
+
+type Function = {name : String, params : List<String>, body : List<Stmt>} deriving Show
+
+type Tok =
+  | KNum of Int
+  | KStr of String
+  | KName of String
+  | KWord of String
+  | KSym of String
+  | KEnd
+deriving Show
+
+let keywords = Set.from_list ["fun", "let", "if", "else", "while", "return", "print", "true", "false", "and", "or", "not"]
+
+let panic message = { print ("error: " ^ message ^ "\n"); exit 1 }
+
+mod Lexer where
+  let symbols2 = ["==", "!=", "<=", ">=", ":="]
+  let is_name_char c = is_letter c || is_digit c || c == '_'
+
+  let rec text cs acc = case cs do
+    | '"' :: rest -> Some (string_of_list (reverse acc), rest)
+    | c :: rest -> text rest (c :: acc)
+    | [] -> None
+
+  let rec tokens cs line acc = case cs do
+    | [] -> reverse ((KEnd, line) :: acc)
+    | '\n' :: rest -> tokens rest (line + 1) acc
+    | '#' :: rest -> tokens (drop_while (fn c -> c != '\n') rest) line acc
+    | '"' :: rest ->
+      (case text rest [] do
+       | Some (s, rest) -> tokens rest line ((KStr s, line) :: acc)
+       | None -> reverse ((KStr "unterminated", line) :: acc))
+    | c :: rest when is_space c -> tokens rest line acc
+    | c :: _ when is_digit c ->
+      let digits = take_while is_digit cs in
+      let n = reduce_left (fn n -> fn d -> n * 10 + (char_to_int d - 48)) 0 digits in
+      tokens (drop_while is_digit cs) line ((KNum n, line) :: acc)
+    | c :: _ when is_letter c || c == '_' ->
+      let word = string_of_list (take_while is_name_char cs) in
+      let t = if Set.has word keywords then KWord word else KName word in
+      tokens (drop_while is_name_char cs) line ((t, line) :: acc)
+    | a :: b :: rest when contains (string_of_list [a, b]) symbols2 ->
+      tokens rest line ((KSym (string_of_list [a, b]), line) :: acc)
+    | c :: rest -> tokens rest line ((KSym (char_to_str c), line) :: acc)
+
+  let run source = tokens (string_to_list source) 1 []
+end
+
+// The parser keeps the tokens in a reference.
+mod Parser where
+  type State = {toks : Ref<List<(Tok, Int)>>, errors : Ref<List<String>>}
+
+  let peek (st : State) = case !(st.toks) do | (t, _) :: _ -> t | [] -> KEnd
+  let line (st : State) = case !(st.toks) do | (_, l) :: _ -> l | [] -> 0
+  let skip (st : State) = case !(st.toks) do | _ :: next :: rest -> st.toks := next :: rest | _ -> ()
+
+  let complain (st : State) what =
+    st.errors := ("line " ^ show (line st) ^ ": expected " ^ what ^ ", found " ^ show (peek st)) :: !(st.errors)
+
+  let accept st t = if peek st == t then { skip st; true } else false
+  let expect st t = if accept st t then () else { complain st (show t); skip st }
+
+  let name st = case peek st do
+    | KName n -> { skip st; n }
+    | _ -> { complain st "a name"; skip st; "?" }
+
+  let binary t = case t do
+    | KWord "or" -> Some (1, Or_)
+    | KWord "and" -> Some (2, And_)
+    | KSym "==" -> Some (3, Eq_)
+    | KSym "!=" -> Some (3, Ne)
+    | KSym "<" -> Some (4, Lt)
+    | KSym "<=" -> Some (4, Le)
+    | KSym "+" -> Some (5, Add)
+    | KSym "-" -> Some (5, Sub)
+    | KSym "*" -> Some (6, Mul)
+    | KSym "/" -> Some (6, Div)
+    | KSym "%" -> Some (6, Mod)
+    | _ -> None
+
+  let rec expr st level =
+    let left = unary st in
+    climb st level left
+  and climb st level left = case binary (peek st) do
+    | Some (p, op) when p >= level -> {
+        skip st;
+        let right = expr st (p + 1);
+        climb st level (Binary (op, left, right))
+      }
+    | _ -> left
+  and unary st =
+    if accept st (KWord "not") then Not (unary st)
+    else if accept st (KSym "-") then Neg (unary st)
+    else postfix st (atom st)
+  and postfix st e =
+    if accept st (KSym "[") then {
+      let i = expr st 0;
+      expect st (KSym "]");
+      postfix st (At (e, i))
+    } else e
+  and atom st = case peek st do
+    | KNum n -> { skip st; Num n }
+    | KStr s -> { skip st; Str s }
+    | KWord "true" -> { skip st; Boolean true }
+    | KWord "false" -> { skip st; Boolean false }
+    | KSym "(" -> { skip st; let e = expr st 0; expect st (KSym ")"); e }
+    | KSym "[" -> { skip st; ListLit (list_until st "]") }
+    | KName n -> { skip st; if accept st (KSym "(") then Call (n, list_until st ")") else Name n }
+    | _ -> { complain st "an expression"; skip st; Num 0 }
+  and list_until st close =
+    if accept st (KSym close) then []
+    else {
+      let first = expr st 0;
+      if accept st (KSym ",") then first :: list_until st close
+      else { expect st (KSym close); [first] }
+    }
+
+  let rec block st = { expect st (KSym "{"); stmts st [] }
+  and stmts st acc =
+    if peek st == KEnd then { complain st "}"; reverse acc }
+    else if accept st (KSym "}") then reverse acc
+    else stmts st (stmt st :: acc)
+  and stmt st = case peek st do
+    | KWord "let" -> {
+        skip st;
+        let n = name st;
+        expect st (KSym ":=");
+        let e = expr st 0;
+        expect st (KSym ";");
+        Let (n, e)
+      }
+    | KWord "if" -> {
+        skip st;
+        let c = expr st 0;
+        let yes = block st;
+        let no = if accept st (KWord "else") then (if peek st == KWord "if" then [stmt st] else block st) else [];
+        If (c, yes, no)
+      }
+    | KWord "while" -> { skip st; let c = expr st 0; While (c, block st) }
+    | KWord "return" -> { skip st; let e = expr st 0; expect st (KSym ";"); Return e }
+    | KWord "print" -> { skip st; Print (list_until st ";") }
+    | _ -> {
+        let e = expr st 0;
+        if accept st (KSym ":=") then {
+          let v = expr st 0;
+          expect st (KSym ";");
+          case e do
+          | Name n -> Assign (n, v)
+          | At (Name n, i) -> Store (n, i, v)
+          | _ -> { complain st "something to assign to"; Do v }
+        } else { expect st (KSym ";"); Do e }
+      }
+
+  let function st = {
+    expect st (KWord "fun");
+    let n = name st;
+    expect st (KSym "(");
+    let args = list_until st ")";
+    let params = flat_map (fn e -> case e do | Name p -> [p] | _ -> []) args;
+    let body = block st;
+    {name: n, params: params, body: body}
+  }
+
+  let program tokens = {
+    let st = {toks: ref tokens, errors: ref []};
+    let rec go acc = if peek st == KEnd then reverse acc else go (function st :: acc);
+    let functions = go [];
+    (functions, reverse !(st.errors))
+  }
+end
+
+// ------------------------------------------------------------- optimiser
+
+let rec fold_expr e = case e do
+  | Binary (op, a, b) ->
+    (case (op, fold_expr a, fold_expr b) do
+     | (Add, Num x, Num y) -> Num (x + y)
+     | (Sub, Num x, Num y) -> Num (x - y)
+     | (Mul, Num x, Num y) -> Num (x * y)
+     | (Div, Num x, Num y) when y != 0 -> Num (x / y)
+     | (Mod, Num x, Num y) when y != 0 -> Num (x % y)
+     | (Lt, Num x, Num y) -> Boolean (x < y)
+     | (Le, Num x, Num y) -> Boolean (x <= y)
+     | (Add, Num 0, x) | (Add, x, Num 0) | (Mul, Num 1, x) | (Mul, x, Num 1) -> x
+     | (Add, Str x, Str y) -> Str (x ^ y)
+     | (And_, Boolean true, x) | (Or_, Boolean false, x) -> x
+     | (And_, Boolean false, _) -> Boolean false
+     | (Or_, Boolean true, _) -> Boolean true
+     | (op, a, b) -> Binary (op, a, b))
+  | Not e -> (case fold_expr e do | Boolean b -> Boolean (not b) | Not e -> e | e -> Not e)
+  | Neg e -> (case fold_expr e do | Num n -> Num (-n) | e -> Neg e)
+  | Call (f, args) -> Call (f, map fold_expr args)
+  | ListLit es -> ListLit (map fold_expr es)
+  | At (a, i) -> At (fold_expr a, fold_expr i)
+  | _ -> e
+
+let rec fold_stmts ss = flat_map fold_stmt ss
+and fold_stmt s = case s do
+  | If (c, yes, no) ->
+    (case fold_expr c do
+     | Boolean true -> fold_stmts yes
+     | Boolean false -> fold_stmts no
+     | c -> [If (c, fold_stmts yes, fold_stmts no)])
+  | While (c, body) -> (case fold_expr c do | Boolean false -> [] | c -> [While (c, fold_stmts body)])
+  | Let (n, e) -> [Let (n, fold_expr e)]
+  | Assign (n, e) -> [Assign (n, fold_expr e)]
+  | Store (n, i, e) -> [Store (n, fold_expr i, fold_expr e)]
+  | Return e -> [Return (fold_expr e)]
+  | Do e -> [Do (fold_expr e)]
+  | Print es -> [Print (map fold_expr es)]
+
+// -------------------------------------------------------------- compiler
+
+type Value =
+  | VInt of Int
+  | VStr of String
+  | VBool of Bool
+  | VList of Array<Value>
+  | VNil
+
+
+type Code =
+  | Push of Value
+  | Load of Int
+  | Save of Int
+  | Operate of Op
+  | Negate
+  | Invert
+  | Jump of Int
+  | JumpUnless of Int
+  | Invoke of (Int, Int)
+  | Builtin of (String, Int)
+  | MakeList of Int
+  | Fetch
+  | Put
+  | Drop
+  | Leave
+  | Write of Int
+  | Label of Int
+
+
+type Compiled = {title : String, arity : Int, slots : Int, code : Array<Code>}
+
+let rec render v = case v do
+  | VInt n -> show n
+  | VStr s -> s
+  | VBool b -> show b
+  | VList xs -> "[" ^ join ", " (map render (Array.to_list xs)) ^ "]"
+  | VNil -> "nil"
+
+impl Show for Value where
+  show v = render v
+end
+
+let show_code c = case c do
+  | Push v -> "push " ^ show v
+  | Load n -> "load " ^ show n
+  | Save n -> "save " ^ show n
+  | Operate op -> "op " ^ show op
+  | Negate -> "negate"
+  | Invert -> "invert"
+  | Jump n -> "jump " ^ show n
+  | JumpUnless n -> "unless " ^ show n
+  | Invoke (f, n) -> "invoke " ^ show f ^ "/" ^ show n
+  | Builtin (f, n) -> "builtin " ^ f ^ "/" ^ show n
+  | MakeList n -> "list " ^ show n
+  | Fetch -> "fetch"
+  | Put -> "put"
+  | Drop -> "drop"
+  | Leave -> "leave"
+  | Write n -> "write " ^ show n
+  | Label n -> "label " ^ show n
+
+let builtins = Map.from_list [("len", 1), ("str", 1), ("array", 2), ("push", 2)]
+
+let compile_all (functions : List<Function>) =
+  let errors = ref [] in
+  let numbered = Map.from_list (map (fn (i, (f : Function)) -> (f.name, (i, list_length f.params))) (enumerate functions)) in
+  let complain (f : Function) what = errors := (f.name ^ ": " ^ what) :: !errors in
+  let one (f : Function) =
+    let slots = ref (Map.from_list (map (fn (i, p) -> (p, i)) (enumerate f.params))) in
+    let labels = ref 0 in
+    let fresh () = { labels := !labels + 1; !labels } in
+    let out = ref [] in
+    let emit c = out := c :: !out in
+    let slot n = case Map.get n !slots do
+      | Some i -> i
+      | None -> { complain f ("unknown variable " ^ n); 0 } in
+    let rec expr e = case e do
+      | Num n -> emit (Push (VInt n))
+      | Str s -> emit (Push (VStr s))
+      | Boolean b -> emit (Push (VBool b))
+      | Name n -> emit (Load (slot n))
+      | Not e -> { expr e; emit Invert }
+      | Neg e -> { expr e; emit Negate }
+      | Binary (And_, a, b) -> short a b false
+      | Binary (Or_, a, b) -> short a b true
+      | Binary (op, a, b) -> { expr a; expr b; emit (Operate op) }
+      | ListLit es -> { for_each expr es; emit (MakeList (list_length es)) }
+      | At (a, i) -> { expr a; expr i; emit Fetch }
+      | Call (g, args) -> {
+          for_each expr args;
+          let n = list_length args;
+          case (Map.get g numbered, Map.get g builtins) do
+          | (Some (i, arity), _) ->
+            if arity == n then emit (Invoke (i, n)) else complain f (g ^ " takes " ^ show arity ^ " arguments, not " ^ show n)
+          | (None, Some arity) when arity == n -> emit (Builtin (g, n))
+          | _ -> complain f ("cannot call " ^ g ^ " with " ^ show n)
+        }
+    and short a b stop = {
+      let other = fresh ();
+      let done_ = fresh ();
+      expr a;
+      if stop then emit Invert else ();
+      emit (JumpUnless other);
+      expr b;
+      emit (Jump done_);
+      emit (Label other);
+      emit (Push (VBool stop));
+      emit (Label done_)
+    } in
+    let rec stmt s = case s do
+      | Let (n, e) -> {
+          expr e;
+          (if Map.has n !slots then () else slots := Map.insert n (Map.size !slots) !slots);
+          emit (Save (slot n))
+        }
+      | Assign (n, e) -> { expr e; emit (Save (slot n)) }
+      | Store (n, i, e) -> { emit (Load (slot n)); expr i; expr e; emit Put }
+      | If (c, yes, no) -> {
+          let l1 = fresh ();
+          let l2 = fresh ();
+          expr c;
+          emit (JumpUnless l1);
+          for_each stmt yes;
+          emit (Jump l2);
+          emit (Label l1);
+          for_each stmt no;
+          emit (Label l2)
+        }
+      | While (c, body) -> {
+          let top = fresh ();
+          let end_ = fresh ();
+          emit (Label top);
+          expr c;
+          emit (JumpUnless end_);
+          for_each stmt body;
+          emit (Jump top);
+          emit (Label end_)
+        }
+      | Return e -> { expr e; emit Leave }
+      | Do e -> { expr e; emit Drop }
+      | Print es -> { for_each expr es; emit (Write (list_length es)) } in
+    {
+      for_each stmt f.body;
+      emit (Push VNil);
+      emit Leave;
+      let code = reverse !out;
+      // labels become addresses
+      let rec place i cs m = case cs do
+        | [] -> m
+        | Label l :: rest -> place i rest (Map.insert l i m)
+        | _ :: rest -> place (i + 1) rest m;
+      let where_ = place 0 code Map.empty;
+      let target l = with_default (-1) (Map.get l where_);
+      let fix c = case c do
+        | Jump l -> [Jump (target l)]
+        | JumpUnless l -> [JumpUnless (target l)]
+        | Label _ -> []
+        | c -> [c];
+      {title: f.name, arity: list_length f.params, slots: Map.size !slots, code: Array.from_list (flat_map fix code)}
+    } in
+  let compiled = map one functions in
+  (Array.from_list compiled, reverse !errors)
+
+// --------------------------------------------------------------- machine
+
+type Outcome =
+  | Finished of Value
+  | Crashed of (String, String)
+deriving Show
+
+type Frame = {fn_ : Compiled, vars : Array<Value>, back : Int}
+
+let operate op a b = case (op, a, b) do
+  | (Add, VInt x, VInt y) -> Some (VInt (x + y))
+  | (Add, VStr x, VStr y) -> Some (VStr (x ^ y))
+  | (Add, VList x, VList y) -> Some (VList (Array.from_list (Array.to_list x ++ Array.to_list y)))
+  | (Sub, VInt x, VInt y) -> Some (VInt (x - y))
+  | (Mul, VInt x, VInt y) -> Some (VInt (x * y))
+  | (Div, VInt x, VInt y) when y != 0 -> Some (VInt (x / y))
+  | (Mod, VInt x, VInt y) when y != 0 -> Some (VInt (x % y))
+  | (Lt, VInt x, VInt y) -> Some (VBool (x < y))
+  | (Le, VInt x, VInt y) -> Some (VBool (x <= y))
+  | (Lt, VStr x, VStr y) -> Some (VBool (x < y))
+  | (Eq_, _, _) -> Some (VBool (a == b))
+  | (Ne, _, _) -> Some (VBool (a != b))
+  | _ -> None
+
+let call_builtin name args = case (name, args) do
+  | ("len", [VList xs]) -> Some (VInt (Array.length xs))
+  | ("len", [VStr s]) -> Some (VInt (str_length s))
+  | ("str", [v]) -> Some (VStr (show v))
+  | ("array", [VInt n, v]) when n >= 0 -> Some (VList (Array.make n v))
+  | ("push", [VList xs, v]) -> {
+      let n = Array.length xs;
+      Some (VList (Array.init (n + 1) (fn i -> if i < n then Array.get xs i else v)))
+    }
+  | _ -> None
+
+let run (program : Array<Compiled>) start limit =
+  let steps = ref 0 in
+  let rec take_args n stack acc = if n == 0 then (acc, stack) else case stack do
+    | v :: rest -> take_args (n - 1) rest (v :: acc)
+    | [] -> (acc, []) in
+  let enter (f : Compiled) args back = {
+    let vars = Array.make (max 1 f.slots) VNil;
+    for_each (fn (i, v) -> Array.set vars i v) (enumerate args);
+    {fn_: f, vars: vars, back: back}
+  } in
+  let rec go (frame : Frame) (frames : List<Frame>) pc stack = {
+    steps := !steps + 1;
+    let crash what = Crashed (frame.fn_.title, what);
+    if !steps > limit then crash "too many steps"
+    else case (Array.get frame.fn_.code pc, stack) do
+      | (Push v, _) -> go frame frames (pc + 1) (v :: stack)
+      | (Load i, _) -> go frame frames (pc + 1) (Array.get frame.vars i :: stack)
+      | (Save i, v :: rest) -> { Array.set frame.vars i v; go frame frames (pc + 1) rest }
+      | (Operate op, b :: a :: rest) ->
+        (case operate op a b do
+         | Some v -> go frame frames (pc + 1) (v :: rest)
+         | None -> crash ("cannot do " ^ show op ^ " on " ^ show a ^ " and " ^ show b))
+      | (Negate, VInt n :: rest) -> go frame frames (pc + 1) (VInt (0 - n) :: rest)
+      | (Invert, VBool b :: rest) -> go frame frames (pc + 1) (VBool (not b) :: rest)
+      | (Jump t, _) -> go frame frames t stack
+      | (JumpUnless t, VBool b :: rest) -> go frame frames (if b then pc + 1 else t) rest
+      | (Invoke (i, n), _) ->
+        let (args, rest) = take_args n stack [] in
+        if list_length frames > 5000 then crash "stack overflow"
+        else go (enter (Array.get program i) args (pc + 1)) (frame :: frames) 0 rest
+      | (Builtin (f, n), _) ->
+        let (args, rest) = take_args n stack [] in
+        (case call_builtin f args do
+         | Some v -> go frame frames (pc + 1) (v :: rest)
+         | None -> crash ("bad arguments for " ^ f))
+      | (MakeList n, _) ->
+        let (args, rest) = take_args n stack [] in
+        go frame frames (pc + 1) (VList (Array.from_list args) :: rest)
+      | (Fetch, VInt i :: VList xs :: rest) ->
+        if i < 0 || i >= Array.length xs then crash ("index " ^ show i ^ " of " ^ show (Array.length xs))
+        else go frame frames (pc + 1) (Array.get xs i :: rest)
+      | (Fetch, VInt i :: VStr s :: rest) -> go frame frames (pc + 1) (VStr (str_slice s i 1) :: rest)
+      | (Put, v :: VInt i :: VList xs :: rest) ->
+        if i < 0 || i >= Array.length xs then crash ("index " ^ show i)
+        else { Array.set xs i v; go frame frames (pc + 1) rest }
+      | (Drop, _ :: rest) -> go frame frames (pc + 1) rest
+      | (Write n, _) ->
+        let (args, rest) = take_args n stack [] in
+        { print (join " " (map show args) ^ "\n"); go frame frames (pc + 1) rest }
+      | (Leave, v :: rest) ->
+        (case frames do
+         | [] -> Finished v
+         | caller :: others -> go caller others frame.back (v :: rest))
+      | (c, _) -> crash ("bad stack for " ^ show_code c)
+  } in
+  let result = go (enter (Array.get program start) [] 0) [] 0 [] in
+  (result, !steps)
+
+// ------------------------------------------------------------------ main
+
+let execute title source optimise listing = {
+  print ("== " ^ title ^ "\n");
+  let (functions, errors) = Parser.program (Lexer.run source);
+  if errors != [] then for_each (fn e -> print (e ^ "\n")) errors
+  else {
+    let functions = if optimise then map (fn (f : Function) -> {f with body = fold_stmts f.body}) functions else functions;
+    let (program, errors) = compile_all functions;
+    if errors != [] then for_each (fn e -> print (e ^ "\n")) errors
+    else {
+      (if listing then Array.for_each (fn (c : Compiled) -> {
+        print (c.title ^ " (" ^ show c.arity ^ " of " ^ show c.slots ^ ")\n");
+        for_each (fn (i, c) -> print ("  " ^ show i ^ " " ^ show_code c ^ "\n")) (enumerate (Array.to_list c.code))
+      }) program else ());
+      let start = with_default 0 (find (fn i -> (Array.get program i).title == "main") [0 ... Array.length program - 1]);
+      let (result, steps) = run program start 3000000;
+      print (show result ^ " in " ^ show steps ^ " steps\n")
+    }
+  }
+}
+
+let basics = "
+fun fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+fun main() {
+  let i := 0;
+  while i < 15 { print i, fib(i); i := i + 1 + 0 * 7; }
+  print 2 + 3 * 4 - 10 / 3 % 2, -5 / 2, -5 % 3, not (1 < 2) or 3 <= 3;
+  if false { print \"never\"; } else if 1 < 2 { print \"always\" + \"!\"; }
+  return \"done\";
+}"
+
+let sorting = "
+# sort in place, then a sieve
+fun swap(xs, i, j) { let t := xs[i]; xs[i] := xs[j]; xs[j] := t; }
+fun part(xs, lo, hi) {
+  let p := xs[hi]; let i := lo; let j := lo;
+  while j < hi { if xs[j] < p { swap(xs, i, j); i := i + 1; } j := j + 1; }
+  swap(xs, i, hi);
+  return i;
+}
+fun quick(xs, lo, hi) { if lo < hi { let p := part(xs, lo, hi); quick(xs, lo, p - 1); quick(xs, p + 1, hi); } }
+fun main() {
+  let xs := array(200, 0);
+  let i := 0; let seed := 42;
+  while i < len(xs) { seed := (seed * 1103515245 + 12345) % 2147483648; xs[i] := seed % 1000; i := i + 1; }
+  quick(xs, 0, len(xs) - 1);
+  print xs;
+  let sieve := array(100, true); let primes := [];
+  i := 2;
+  while i < 100 {
+    if sieve[i] { primes := push(primes, i); let k := i * i; while k < 100 { sieve[k] := false; k := k + i; } }
+    i := i + 1;
+  }
+  print primes, len(primes), str(primes) + \"?\", primes == primes + [], \"abc\"[1];
+}"
+
+let broken = "fun main() { let := 3; if x { return 1 } }"
+let unknown = "fun f(a) { return a + b; } fun main() { return f(1, 2) + g(); }"
+let crashes = "fun f(x) { return x[3]; } fun main() { print f([1, 2, 3, 4]); return f([1]); }"
+let endless = "fun main() { while 1 < 2 { } }"
+let deep = "fun down(n) { if n == 0 { return 0; } return 1 + down(n - 1); } fun main() { print down(3000); return down(100000); }"
+let types = "fun main() { return 1 + \"a\"; }"
+
+let _ = {
+  execute "basics" basics false false;
+  execute "basics, optimised" basics true true;
+  execute "sorting" sorting true false;
+  execute "broken" broken true false;
+  execute "unknown" unknown true false;
+  execute "crashes" crashes true false;
+  execute "endless" endless false false;
+  execute "deep" deep true false;
+  execute "types" types true false
+}

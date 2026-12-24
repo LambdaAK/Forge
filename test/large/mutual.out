@@ -1,0 +1,3 @@
+1
+(Fn { param: x, body: Fn { param: y, body: Var x } }, true, [Num 1, Num 2, Fn { param: x, body: Fn { param: y, body: Var x } }, Var a])
+closurenone

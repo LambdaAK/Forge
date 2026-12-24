@@ -1,0 +1,110 @@
+== basics
+0 0
+1 1
+2 1
+3 2
+4 3
+5 5
+6 8
+7 13
+8 21
+9 34
+10 55
+11 89
+12 144
+13 233
+14 377
+13 -2 -2 true
+always!
+Finished done in 32014 steps
+== basics, optimised
+fib (1 of 1)
+  0 load 0
+  1 push 2
+  2 op Lt
+  3 unless 7
+  4 load 0
+  5 leave
+  6 jump 7
+  7 load 0
+  8 push 1
+  9 op Sub
+  10 invoke 0/1
+  11 load 0
+  12 push 2
+  13 op Sub
+  14 invoke 0/1
+  15 op Add
+  16 leave
+  17 push nil
+  18 leave
+main (0 of 1)
+  0 push 0
+  1 save 0
+  2 load 0
+  3 push 15
+  4 op Lt
+  5 unless 15
+  6 load 0
+  7 load 0
+  8 invoke 0/1
+  9 write 2
+  10 load 0
+  11 push 1
+  12 op Add
+  13 save 0
+  14 jump 2
+  15 push 13
+  16 push -2
+  17 push -2
+  18 push true
+  19 write 4
+  20 push always!
+  21 write 1
+  22 push done
+  23 leave
+  24 push nil
+  25 leave
+0 0
+1 1
+2 1
+3 2
+4 3
+5 5
+6 8
+7 13
+8 21
+9 34
+10 55
+11 89
+12 144
+13 233
+14 377
+13 -2 -2 true
+always!
+Finished done in 31920 steps
+== sorting
+[0, 14, 15, 16, 22, 27, 27, 28, 37, 43, 47, 49, 50, 50, 52, 53, 59, 71, 79, 98, 105, 107, 126, 127, 132, 140, 140, 142, 153, 153, 180, 186, 191, 203, 207, 210, 210, 214, 219, 219, 221, 221, 223, 226, 228, 229, 238, 240, 264, 266, 276, 278, 281, 284, 294, 301, 310, 313, 327, 329, 332, 333, 333, 334, 335, 340, 344, 345, 348, 350, 354, 360, 362, 369, 372, 373, 378, 380, 384, 387, 392, 392, 392, 398, 403, 406, 413, 416, 422, 434, 436, 437, 443, 446, 447, 450, 452, 457, 459, 459, 469, 484, 491, 494, 498, 505, 513, 516, 517, 520, 521, 532, 537, 542, 544, 546, 553, 555, 559, 559, 560, 563, 586, 602, 608, 613, 618, 621, 625, 625, 631, 651, 651, 651, 652, 670, 681, 682, 685, 687, 688, 703, 703, 709, 717, 717, 718, 722, 724, 726, 734, 735, 736, 738, 743, 744, 746, 749, 751, 752, 753, 756, 758, 758, 759, 759, 768, 769, 769, 776, 779, 792, 800, 806, 811, 833, 837, 839, 848, 850, 857, 865, 885, 888, 891, 893, 894, 901, 906, 908, 914, 931, 932, 937, 939, 940, 943, 943, 981, 995]
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97] 25 [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97]? true b
+Finished nil in 53992 steps
+== broken
+line 1: expected a name, found KSym :=
+line 1: expected KSym :=, found KNum 3
+line 1: expected an expression, found KSym ;
+line 1: expected KSym ;, found KWord if
+line 1: expected KSym ;, found KSym {
+line 1: expected KSym ;, found KSym }
+== unknown
+f: unknown variable b
+main: f takes 1 arguments, not 2
+main: cannot call g with 0
+== crashes
+4
+Crashed (f, index 3 of 1) in 17 steps
+== endless
+Crashed (main, too many steps) in 3000001 steps
+== deep
+3000
+Crashed (down, stack overflow) in 78020 steps
+== types
+Crashed (main, cannot do Add on 1 and a) in 3 steps

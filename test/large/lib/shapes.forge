@@ -1,0 +1,22 @@
+mod Shapes where
+  trait Area<a> where
+    val area : a -> Float
+    val name : a -> String
+    val describe : a -> String
+    let describe x = name x ^ " of area " ^ show (area x)
+  end
+  type Square = {side : Float} deriving Show, Eq, Ord
+  type Disc = | Disc of Float deriving Show, Eq, Ord
+  impl Area for Square where area s = s.side *. s.side, name _ = "square" end
+  impl Area for Disc where area (Disc r) = 3.0 *. r *. r, name _ = "disc" end
+  impl Area for List<a> requires Area<a> where
+    area xs = reduce_left (+.) 0.0 (map area xs)
+    name xs = join " and " (map name xs)
+  end
+  let biggest xs = reduce_left (fn a -> fn b -> if area a >= area b then a else b) (list_head xs) xs
+  mod Inner where
+    let double x = 2.0 *. area x
+    let unit_ : Square = {side: 1.0}
+  end
+end
+let shared = ref 0

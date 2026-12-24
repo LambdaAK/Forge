@@ -204,23 +204,26 @@ let scan after_name cs =
 let separate_impl_methods (tokens : List<Token>) : List<Token> =
   let opens k = case k do | LParen | LBracket | LBrace -> true | _ -> false in
   let closes k = case k do | RParen | RBracket | RBrace -> true | _ -> false in
-  // Parameters up to =, at the depth of brackets d
-  let rec equation d (toks : List<Token>) =
+  // Parameters up to =, at the depth of brackets d. A line ends the search,
+  // outside brackets: the = would be that of the method after this one.
+  let rec equation line d (toks : List<Token>) =
     case toks do
     | [] -> false
-    | {kind: k} :: rest ->
-        if k == Equals && d == 0 then true
-        else if opens k then equation (d + 1) rest
-        else if closes k then d > 0 && equation (d - 1) rest
+    | {kind: k, line: l} :: rest ->
+        if d == 0 && l > line then false
+        else if k == Equals && d == 0 then true
+        else if opens k then equation line (d + 1) rest
+        else if closes k then d > 0 && equation l (d - 1) rest
         else
           case k do
-          | Id _ | Integer _ | FloatLit _ | Boolean _ | CharLit _ | StringLit _ -> equation d rest
-          | _ -> d > 0 && equation d rest
+          | Id _ | Integer _ | FloatLit _ | Boolean _ | CharLit _ | StringLit _ | UnitLit ->
+              equation line d rest
+          | _ -> d > 0 && equation line d rest
   in
   let starts_method (toks : List<Token>) =
     case toks do
-    | {kind: Id _} :: rest -> equation 0 rest
-    | {kind: LParen} :: _ :: {kind: RParen} :: rest -> equation 0 rest
+    | {kind: Id _, line: line} :: rest -> equation line 0 rest
+    | {kind: LParen} :: _ :: {kind: RParen, line: line} :: rest -> equation line 0 rest
     | _ -> false
   in
   // Outside an impl

@@ -45,7 +45,7 @@ let (written : Ref<List<(String, Mono)>>) = ref []
 
 // The cases of the current definition, to be checked when their types are
 // known: a number in the order of the program, the type, and the arms.
-let (cases : Ref<List<(Int, Mono, List<(Pattern, Core)>)>>) = ref []
+let (cases : Ref<List<(Int, Mono, List<(Pattern, Core)>, String)>>) = ref []
 let (case_count : Ref<Int>) = ref 0
 
 // The variables of the lets inside the current definition
@@ -412,7 +412,7 @@ let rec infer (env : Env) e : Typed =
       let result = fresh ();
       // Nothing is known of what a constant on its own says.
       let shape = case e do | XNil | XUnit -> fresh () | _ -> t;
-      cases := (number, shape, arms) :: !cases;
+      cases := (number, shape, arms, w) :: !cases;
       let arm (p, e) = {
         let (p, binds) = pattern env p;
         unify (type_of_pattern p) t;

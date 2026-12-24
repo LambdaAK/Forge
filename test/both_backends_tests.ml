@@ -531,7 +531,7 @@ let () = println (U (M.X 1))
       (Prints {|([X 1, Y], X 2)
 U (X 1)
 |});
-    case "only Show" "type T = | X deriving Eq" (Rejected "main.forge:1: only `Show` can be derived");
+    case "only some traits" "type T = | X deriving Num" (Rejected "main.forge:1: only `Show`, `Eq` and `Ord` can be derived");
     case "a function inside" "type T = | X of (Int -> Int)\n  deriving Show"
       (Rejected "main.forge:2: type error in an impl of Show: No instance `Show` for type Int -> Int");
     case "an alias" "type T = Int deriving Show"
@@ -1241,6 +1241,345 @@ let nesting =
       "let f [] = 1\nlet g [] [] = 2\nlet () = print (int_to_str (f [] + g [] []))\n" (Prints "3");
   ]
 
+(* What several long programs, written to look for bugs, turned up. *)
+let hunt =
+  [
+    case "fn, if and case after an operator"
+{x|let _ = println (1 + if true then 2 else 3 + 4)
+let _ = println ("a" ^ case 1 do | 1 -> "x" | _ -> "y" ^ "z")
+let _ = println (1 :: if true then 2 :: [3] else [])
+let _ = println (false || if true then true else false)
+let _ = println (Some 3 >>= fn x -> Some (x + 1) >>= fn y -> Some (x * y))
+let _ = println ([1, 2] |> fn l -> 0 :: l |> reverse)
+let _ = println (2 * -if true then 2 else 3)
+let _ = println (1 == if true then 1 else 2)
+let _ = println ([x + if x > 1 then 10 else 0 | x <- [1, 2, 3], true && case x do | 3 -> false | _ -> true])
+let f x = 1 - case x do | y -> y
+let _ = println (f 3, 1 - 2 - if false then 0 else 1)
+|x}
+      (Prints {x|3
+ax
+[1, 2, 3]
+true
+Some 12
+[2, 1, 0]
+-4
+true
+[1, 12]
+(-2, -2)
+|x});
+    case "a block after an operator"
+{x|let r = ref 0
+let p = {x: 1}
+let _ = println (true && { r := 5; !r == 5 } || { r := 6; false })
+let _ = println ("a" ^ { let s = "b"; s ^ s } ^ "c", 1 + { r := !r + 1; !r } * 2, p == {x: 1}, p == {p with x = 2})
+let _ = println ([1, 2] |> { r := 0; map (fn x -> x + 1) })
+let _ = println (1 + -{ 2 })
+let _ = println (0 :: { r := 9; [!r] })
+|x}
+      (Prints {x|true
+(abbc, 13, true, false)
+[2, 3]
+-1
+[0, 9]
+|x});
+    case "methods over several lines"
+{x|trait T<a> where
+  val name : a -> String
+  val twice : a -> a
+  val start : Unit -> a
+  val (<+>) : a -> a -> a
+end
+let id_ x = x
+impl T for Int where
+  name _ = "int"
+  twice n =
+    let m = n in
+    id_ m
+      + id_ m
+  start () = 5
+  (<+>) a b =
+    let rec go a =
+      if a == 0 then b
+      else 1 + go (a - 1) in
+    go
+      a
+end
+impl T for String where
+  name _ =
+    id_
+    "string"
+  twice s =
+    s ^ s
+  start () =
+    "s"
+  (<+>) a b = a ^ b
+end
+let _ = { println (name 1, twice 4, 1 + start (), 3 <+> 4); println (name "", twice "ab", start () ^ "", "x" <+> "y") }
+|x}
+      (Prints {x|(int, 8, 6, 7)
+(string, abab, s, xy)
+|x});
+    case "deriving Show with records inside"
+{x|type rec Schema = | Any_ | Shape of List<{name : String, schema : Schema}> | Pair of ({a : Int}, Option<{b : Bool}>) deriving Show
+type S = | R of {w : Float, h : Float} | O of Option<{x : Int}> deriving Show
+type N = {inner : {deep : Int, l : List<{q : Char}>}} deriving Show
+type G<a> = | G of {v : a} deriving Show
+type rec X = | X of {y : Option<Y>} and Y = | Y of List<{x : X}> deriving Show
+let _ = {
+  println (Shape [{name: "a", schema: Any_}, {name: "b", schema: Pair ({a: 1}, Some {b: true})}]);
+  println [R {w: 1.0, h: 2.5}, O (Some {x: 3}), O None];
+  let (n : N) = {inner: {deep: 3, l: [{q: 'c'}]}};
+  println n;
+  println (G {v: Some 3});
+  println (X {y: Some (Y [{x: X {y: None}}])})
+}
+|x}
+      (Prints {x|Shape [{ name: a, schema: Any_ }, { name: b, schema: Pair ({ a: 1 }, Some { b: true }) }]
+[R { w: 1.0, h: 2.5 }, O (Some { x: 3 }), O None]
+{ inner: { deep: 3, l: [{ q: c }] } }
+G { v: Some 3 }
+X { y: Some (Y [{ x: X { y: None } }]) }
+|x});
+    case "a method that uses the same method of another type"
+{x|type Card = {rank : Int, suit : String} deriving Show
+impl Eq for Card where (==) a b = a == b end
+impl Ord for Card where
+  compare a b = compare a.rank b.rank
+  (<) a b = case compare a.rank b.rank do | LT -> true | _ -> false
+end
+let _ = println (compare {rank: 1, suit: "a"} {rank: 2, suit: "b"})
+|x}
+      (Prints {x|LT
+|x});
+    case "constants of the trait inside an impl"
+{x|trait N<a> where
+  val zero : a
+  val add : a -> a -> a
+  val neg : a -> a
+end
+impl N for Int where zero = 0, add x y = x + y, neg x = 0 - x end
+type C = {re : Int, im : Int} deriving Show
+impl N for C where
+  zero = {re: zero, im: zero}
+  add x y = {re: add x.re y.re, im: add x.im y.im}
+  neg x = {re: neg (add x.re zero), im: neg x.im}
+end
+let _ = println (neg (add {re: 1, im: 2} zero))
+|x}
+      (Prints {x|{ re: -1, im: -2 }
+|x});
+    case "methods that use each other at other types"
+{x|trait B<a> where
+  val lo : a
+  val hi : a
+  val span : a -> Int
+end
+impl B for Int where hi = lo + 10, lo = 5, span x = hi - lo end
+type P<a> = | P of (a, a) deriving Show
+impl B for P<a> requires B<a> where
+  hi = P (hi, hi)
+  lo = P (lo, lo)
+  span (P (a, b)) = { let (P (c, d)) = lo; let l = [a, c, lo, hi]; span a + span b + list_length l }
+end
+let (x : P<Int>) = hi
+let _ = println (x, span x)
+|x}
+      (Prints {x|(P (15, 15), 24)
+|x});
+    case "an impl for polynomials over any number type"
+{x|trait Num<a> where
+  val zero : a
+  val one : a
+  val add : a -> a -> a
+  val mul : a -> a -> a
+  val neg : a -> a
+  let neg x = x
+end
+
+impl Num for Int where zero = 0, one = 1, add x y = x + y, mul x y = x * y, neg x = 0 - x end
+impl Num for Float where zero = 0.0, one = 1.0, add x y = x +. y, mul x y = x *. y, neg x = 0.0 -. x end
+impl Num for Bool where zero = false, one = true, add x y = x != y, mul x y = x && y end
+
+type Complex = {re : Float, im : Float} deriving Show
+impl Num for Complex where
+  zero = {re: 0.0, im: 0.0}
+  one = {re: 1.0, im: 0.0}
+  add x y = {re: x.re +. y.re, im: x.im +. y.im}
+  mul x y = {re: x.re *. y.re -. x.im *. y.im, im: x.re *. y.im +. x.im *. y.re}
+  neg x = {re: 0.0 -. x.re, im: 0.0 -. x.im}
+end
+
+type Matrix<a> = | Matrix of List<List<a>> deriving Show
+
+let rec transpose rows = case rows do
+  | [] | [] :: _ -> []
+  | _ -> map list_head rows :: transpose (map list_tail rows)
+
+let dot xs ys = reduce_left add zero (zip_with mul xs ys)
+let mat_mul (Matrix a) (Matrix b) = let columns = transpose b in Matrix (map (fn row -> map (dot row) columns) a)
+let identity_ n = Matrix [[if i == j then one else zero | j <- [1 ... n]] | i <- [1 ... n]]
+let rec power n m = case m do
+  | Matrix rows ->
+    if n == 0 then identity_ (list_length rows)
+    else let half = power (n / 2) m in
+      let square = mat_mul half half in
+      if n % 2 == 1 then mat_mul square m else square
+
+// a polynomial is a Num when its coefficients are
+type Poly<a> = | Poly of List<a> deriving Show
+let rec add_lists xs ys = case (xs, ys) do
+  | ([], l) | (l, []) -> l
+  | (x :: xs, y :: ys) -> add x y :: add_lists xs ys
+impl Num for Poly<a> requires Num<a> where
+  zero = Poly []
+  one = Poly [one]
+  add (Poly xs) (Poly ys) = Poly (add_lists xs ys)
+  mul (Poly xs) (Poly ys) =
+    let rec go xs = case xs do
+      | [] -> []
+      | x :: rest -> add_lists (map (mul x) ys) (zero :: go rest) in
+    Poly (go xs)
+  neg (Poly xs) = Poly (map neg xs)
+end
+
+let at (Poly cs) x = reduce_right (fn c -> fn acc -> add c (mul x acc)) cs zero
+
+// ---------------------------------------------- monoids and a writer monad
+let p = Poly [1, 1]
+let _ = { println (add p p, mul p p, at p 2); println (neg p, add p zero, mul one p) }
+|x}
+      (Prints {x|(Poly [2, 2], Poly [1, 2, 1], 3)
+(Poly [-1, -1], Poly [1, 1], Poly [1, 1])
+|x});
+    case "requires gives the methods of the parents"
+{x|type rec Tree<a> = | Leaf | Node of (Tree<a>, a, Tree<a>)
+impl Foldable for Tree where
+  fold_left f z t = case t do | Leaf -> z | Node (l, x, r) -> fold_left f (f (fold_left f z l) x) r
+  fold_right f z t = z
+end
+let mconcat xs = fold_left (++) empty xs
+let _ = println (mconcat (Node (Leaf, "a", Leaf)))
+|x}
+      (Prints {x|a
+|x});
+    case "Eq and Ord of a type with parameters"
+{x|type rec T<a> = | L | N of (T<a>, a, T<a>) deriving Show
+impl Eq for T<a> requires Eq<a> where
+  (==) x y = case (x, y) do | (L, L) -> true | (N (a, b, c), N (d, e, f)) -> (==) b e && (==) a d && (==) c f | _ -> false
+end
+impl Ord for T<a> requires Ord<a> where
+  compare x y = case (x, y) do
+    | (L, L) -> EQ | (L, _) -> LT | (_, L) -> GT
+    | (N (a, b, c), N (d, e, f)) -> if (==) b e then (case compare a d do | EQ -> compare c f | r -> r) else compare b e
+end
+let _ = println (compare (N (L, 1, L)) (N (L, 1, N (L, 2, L))), sort [N (L, "b", L), L, N (L, "a", L)])
+type rec Free<f, a> = | Pure of a | Wrap of a
+let _ = println ((>=) (N (L, [1], L)) (N (L, [0], L)), (!=) (N (L, 'a', L)) L)
+|x}
+      (Prints {x|(LT, [L, N (L, a, L), N (L, b, L)])
+(true, true)
+|x});
+    case "deriving Eq and Ord"
+{x|type Color = | Red | Green | Blue deriving Show, Ord, Eq
+type P = {x : Int, name : String} deriving Eq, Ord, Show
+type rec T<a> = | L | N of (T<a>, a, T<a>) deriving Show, Eq, Ord
+type rec A = | A of List<B> | Z and B = | B of (Int, A) deriving Show, Eq, Ord
+type U<a, b> = | U of {l : a, r : b} deriving Show, Eq, Ord
+let _ = {
+  println (sort [Blue, Red, Green], maximum [Red, Blue], Set.from_list [Blue, Red, Blue]);
+  println (Map.from_list [(Green, 1), (Red, 2), (Green, 3)]);
+  println (sort [{x: 2, name: "a"}, {x: 1, name: "b"}, {x: 1, name: "a"}]);
+  println (sort [N (L, 2, L), L, N (L, 1, L)], compare (N (L, "a", L)) (N (L, "a", L)));
+  println (sort [A [B (2, Z)], Z, A [B (1, A [])], A []]);
+  println (Set.from_list [U {l: 1, r: "b"}, U {l: 1, r: "a"}], (==) (U {l: 1, r: 'a'}) (U {l: 1, r: 'a'}));
+  println (compare (Some Red) (Some Blue), compare [Red] [Red, Red], compare (Red, 1) (Red, 0))
+}
+|x}
+      (Prints {x|([Red, Green, Blue], Some Blue, Set [Red, Blue])
+{Red: 2, Green: 3}
+[{ x: 1, name: a }, { x: 2, name: a }, { x: 1, name: b }]
+([L, N (L, 1, L), N (L, 2, L)], EQ)
+[A [], A [B (1, A [])], A [B (2, Z)], Z]
+(Set [U { l: 1, r: a }, U { l: 1, r: b }], true)
+(LT, LT, GT)
+|x});
+    case "type ... and ... without rec"
+{x|type A = | A of List<B> | N and B = {name : String, a : A} deriving Show, Eq, Ord
+type Tree<a> = | Tree of (a, Forest<a>) and Forest<a> = | Forest of List<Tree<a>> deriving Show
+mod M where
+  type X = | X of Y | E and Y = | Y of X deriving Show
+end
+let _ = {
+  println (A [{name: "x", a: N}], A [] < N);
+  println (Tree (1, Forest [Tree (2, Forest [])]));
+  println (M.X (M.Y M.E))
+}
+|x}
+      (Prints {x|(A [{ name: x, a: N }], true)
+Tree (1, Forest [Tree (2, Forest [])])
+X (Y E)
+|x});
+    case "constructors named like basic types"
+{x|type V = | Int of Int | String of String | Bool of Bool | Float of Float | Char of Char | Unit | List of List<V> | Option of Option<V> deriving Show, Eq, Ord
+mod M where
+  type W = | Int of (Int, Int) | Unit deriving Show
+  let f w = case w do | Int (a, _) -> a | Unit -> 0
+end
+let f v = case v do | Int n when n > 3 -> "big" | Int (1 | 2) -> "small" | String s -> s | Bool true -> "yes" | Unit -> "unit" | _ -> "?"
+let _ = {
+  println (map f [Int 5, Int 1, String "s", Bool true, Unit, Char 'c', List [Int 1]]);
+  println (List [Int 5, String "s", Bool false, Float 1.5, Char 'c', Unit, Option (Some (Int 2))]);
+  println (map (fn n -> Int n) [1, 2], map Int [3], sort [String "a", Int 3, Unit, Int 2]);
+  println (M.f (M.Int (4, 5)), M.Unit, case M.Int (1, 2) do | M.Int (_, b) -> b | M.Unit -> 0)
+}
+|x}
+      (Prints {x|[big, small, s, yes, unit, ?, ?]
+List [Int 5, String s, Bool false, Float 1.5, Char c, Unit, Option (Some (Int 2))]
+([Int 1, Int 2], [Int 3], [Int 2, Int 3, String a, Unit])
+(4, Unit, 2)
+|x});
+    case "a type with a small letter" "let a = 1\ntype color = | Red\n"
+      (Rejected "main.forge:2: a type's name must start with an upper-case letter: write `Color`, not `color`");
+    case "deriving twice" "type T = | A deriving Eq, Eq"
+      (Rejected "main.forge:1: `Eq` is derived twice");
+    case "deriving Ord for an alias" "type T = Int deriving Ord"
+      (Rejected "main.forge:1: `deriving Ord` is for types with constructors and for records");
+    ( "warnings have the file and the line" >:: fun _ ->
+      let r = interp {|let f x = case x do | Some y -> y
+let g x =
+  case x do
+  | _ -> 1
+  | Some 2 -> 2
+let _ = println (f (Some 1) + g None)
+|} in
+      assert_bool (describe r)
+        (contains r.err ":1: in `f`: this case is not exhaustive: `None` is not matched"
+        && contains r.err ":3: in `g`: redundant case arm: `Some 2` can never match") );
+  ]
+
+(** The programs of [test/large], each with what it prints and perhaps what it
+    reads. *)
+let large =
+  let dir = Filename.concat (repo ()) "test/large" in
+  Sys.readdir dir |> Array.to_list |> List.sort compare
+  |> List.filter (fun f -> Filename.check_suffix f ".forge")
+  |> List.map (fun f ->
+         f >:: fun _ ->
+         let file e = Filename.concat dir (Filename.remove_extension f ^ e) in
+         let stdin = if Sys.file_exists (file ".in") then read_file (file ".in") else "" in
+         let check what (r : result) =
+           let msg = what ^ ": " ^ describe r in
+           assert_equal ~msg ~printer:string_of_status (Exited 0) r.status;
+           assert_equal ~msg ~printer:(Printf.sprintf "%S") (read_file (file ".out")) r.out
+         in
+         check "interpreter" (run_process ~timeout:120.0 ~stdin ~cwd:dir (bin_exe "interpreter") [ f ]);
+         with_tmpdir @@ fun tmp ->
+         let exe = Filename.concat tmp "main.exe" in
+         let r = run_process ~timeout:120.0 ~cwd:dir (bin_exe "compile_forge") [ f; exe ] in
+         assert_equal ~msg:(describe r) ~printer:string_of_status (Exited 0) r.status;
+         check "native" (run_process ~timeout:60.0 ~stdin ~cwd:dir exe []))
+
 let () =
   run_test_tt_main
     ("both back ends"
@@ -1263,4 +1602,6 @@ let () =
            "arrays" >::: arrays;
            "more library" >::: more_library;
            "missing semicolons" >::: missing_semicolons;
+           "hunt" >::: hunt;
+           "large programs" >::: large;
          ])

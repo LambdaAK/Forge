@@ -1,0 +1,84 @@
+{"name":"Forge","version":[0,9,1],"stable":false,"owner":{"name":"A. Person","tags":["x","y\n","é€😀"]},"ratio":-1.25,"none":null,"deps":[{"id":1,"ok":true},{"id":2,"ok":false},{"id":30,"ok":true}]}
+{
+  "name": "Forge",
+  "version": [
+    0,
+    9,
+    1
+  ],
+  "stable": false,
+  "owner": {
+    "name": "A. Person",
+    "tags": [
+      "x",
+      "y\n",
+      "é€😀"
+    ]
+  },
+  "ratio": -1.25,
+  "none": null,
+  "deps": [
+    {
+      "id": 1,
+      "ok": true
+    },
+    {
+      "id": 2,
+      "ok": false
+    },
+    {
+      "id": 30,
+      "ok": true
+    }
+  ]
+}
+true
+true
+JObject [(name, JString Forge), (version, JArray [JInt 0, JInt 9, JInt 1]), (stable, JBool false), (owner, JObject [(name, JString A. Person), (tags, JArray [JString x, JString y
+, JString é€😀])]), (ratio, JFloat -1.25), (none, JNull), (deps, JArray [JObject [(id, JInt 1), (ok, JBool true)], JObject [(id, JInt 2), (ok, JBool false)], JObject [(id, JInt 30), (ok, JBool true)]])]
+: line 1, column 1: expected a value, found the end of the text
+{: line 1, column 2: expected a key, found the end of the text
+[1, 2: line 1, column 6: expected a comma or ], found the end of the text
+[1, 2,]: line 1, column 7: expected a value, found ]
+{"a" 1}: line 1, column 6: expected a colon, found the number 1
+{"a": 1, "a": 2}: line 1, column 10: duplicate key a
+"abc: line 1, column 1: unterminated string
+nope: line 1, column 1: expected a value, found the word nope
+[1, @]: line 1, column 5: unexpected character @
+1 2: line 1, column 3: expected the end, found the number 2
+"\q": line 1, column 2: unknown escape \q
+"\u12g4": line 1, column 6: bad hex digit g
+-: line 1, column 1: bad number -
+1.2.3: line 1, column 1: bad number 1.2.3
+{"a": tru}: line 1, column 7: expected a value, found the word tru
+[
+
+  1,
+  }: line 4, column 3: expected a value, found }
+99999999999999999999: line 1, column 1: bad number 99999999999999999999
+name -> "Forge"
+version.1 -> 9
+version.-1 -> 1
+deps.*.id -> 1 | 2 | 30
+owner.* -> "A. Person" | ["x","y\n","é€😀"]
+deps.7.id -> 
+ -> {"name":"Forge","version":[0,9,1],"stable":false,"owner":{"name":"A. Person","tags":["x","y\n","é€😀"]},"ratio":-1.25,"none":null,"deps":[{"id":1,"ok":true},{"id":2,"ok":false},{"id":30,"ok":true}]}
+* -> "Forge" | [0,9,1] | false | {"name":"A. Person","tags":["x","y\n","é€😀"]} | -1.25 | null | [{"id":1,"ok":true},{"id":2,"ok":false},{"id":30,"ok":true}]
+deps.*.nope -> 
+Changed (owner.name, JString A. Person, JString A. PERSON)
+Changed (deps.0.id, JInt 1, JInt 2)
+Changed (deps.1.id, JInt 2, JInt 3)
+Changed (deps.2.id, JInt 30, JInt 31)
+Added (extra, JObject [(deep, JObject [(er, JArray [JNull])])])
+{"name":"Forge","version":[0,9,1],"owner":{"name":"A. Person","age":40},"ratio":-1.25,"none":1,"deps":[{"id":1,"ok":true},{"id":2,"ok":false},{"id":30,"ok":true}]}
+$.version[1]: expected an integer from 0 to 5, got 9
+$.owner: missing email
+$.owner: unknown field tags
+$.none: expected one of the options, got null
+$: missing license
+$: unknown field deps
+{ nulls: 1, bools: 4, numbers: 7, strings: 5, lists: 3, objects: 5, depth: 4 }
+(LT, LT)
+[JNull, JBool true, JInt 1, JInt 2, JString a, JString b, JObject [(k, JInt 1)]]
+Ok [JInt 1, JArray [], JString x]
+false

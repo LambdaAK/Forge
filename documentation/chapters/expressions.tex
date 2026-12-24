@@ -67,7 +67,9 @@ compiler warns when that can happen (Section~\ref{sec:exhaustiveness}).
 
 Table~\ref{tab:precedence} lists the operators from the loosest to the
 tightest binding. A custom operator takes the precedence and associativity
-of the fixed operators that share its first character.
+of the fixed operators that share its first character. The right operand can
+be a \fc|fn|, an \fc|if|, a \fc|case| or a block without parentheses, as in
+\fc|m >>= fn x -> f x|; the first three extend as far as they can.
 
 \begin{table}[ht]
 \centering\small

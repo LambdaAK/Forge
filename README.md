@@ -265,7 +265,7 @@ Supports comprehensive pattern matching including:
 **I/O**:
 - `print : String -> Unit` - print a string without a newline
 - `println : a -> Unit` (prelude, for any `a` with a `Show` instance) - print `show x` followed by a newline
-- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map`, `Set`, `Array` and tuples; write `deriving Show` after a type declaration to get one for your own type
+- `show : a -> String` (prelude `Show` trait) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map`, `Set`, `Array` and tuples; write `deriving Show` after a type declaration to get one for your own type (`Eq` and `Ord` can be derived too: `deriving Show, Eq, Ord`)
 - `eprint`, `eprintln` - the same on the standard error
 - `read_line : Unit -> Option<String>`, `read_lines : Unit -> List<String>` - the standard input
 - `read_file : String -> Option<String>`, `write_file`, `append_file : String -> String -> Bool`

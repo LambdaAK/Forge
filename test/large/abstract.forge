@@ -1,0 +1,313 @@
+// Traits, higher-kinded types, monads, modules and macros used heavily.
+
+// ------------------------------------------------------------ state monad
+
+type State<s, a> = | State of (s -> (a, s))
+
+let run_state (State f) s = f s
+let eval_state m s = tuple_fst (run_state m s)
+
+impl Functor for State<s> where
+  fmap f m = State (fn s -> let (a, s2) = run_state m s in (f a, s2))
+end
+impl Applicative for State<s> where
+  ap mf m = State (fn s -> let (f, s2) = run_state mf s in let (a, s3) = run_state m s2 in (f a, s3))
+  pure a = State (fn s -> (a, s))
+end
+impl Monad for State<s> where
+  bind m f = State (fn s -> let (a, s2) = run_state m s in run_state (f a) s2)
+end
+
+let get_state = State (fn s -> (s, s))
+let put_state s = State (fn _ -> ((), s))
+let modify f = State (fn s -> ((), f s))
+
+// ------------------------------------------------------ parser combinators
+
+type Parser<a> = | Parser of (List<Char> -> Option<(a, List<Char>)>)
+
+let run_parser (Parser p) cs = p cs
+let parse_all p text = case run_parser p (string_to_list text) do
+  | Some (x, []) -> Some x
+  | _ -> None
+
+impl Functor for Parser where
+  fmap f p = Parser (fn cs -> case run_parser p cs do | Some (a, rest) -> Some (f a, rest) | None -> None)
+end
+impl Applicative for Parser where
+  ap pf p = Parser (fn cs -> case run_parser pf cs do
+    | Some (f, rest) -> (case run_parser p rest do | Some (a, rest) -> Some (f a, rest) | None -> None)
+    | None -> None)
+  pure a = Parser (fn cs -> Some (a, cs))
+end
+impl Monad for Parser where
+  bind p f = Parser (fn cs -> case run_parser p cs do | Some (a, rest) -> run_parser (f a) rest | None -> None)
+end
+impl Alternative for Parser where
+  aempty = Parser (fn _ -> None)
+  (<|>) p q = Parser (fn cs -> case run_parser p cs do | None -> run_parser q cs | found -> found)
+end
+
+let satisfy f = Parser (fn cs -> case cs do | c :: rest when f c -> Some (c, rest) | _ -> None)
+let char_ c = satisfy ((==) c)
+let rec many p = Parser (fn cs -> case run_parser p cs do
+  | None -> Some ([], cs)
+  | Some (x, rest) -> run_parser (fmap (fn xs -> x :: xs) (many p)) rest)
+let some_ p = p >>= fn x -> many p >>= fn xs -> pure (x :: xs)
+let token_ p = p >>= fn x -> many (satisfy is_space) >>= fn _ -> pure x
+let symbol c = token_ (char_ c)
+let number = token_ (fmap (fn ds -> with_default 0 (str_to_int (string_of_list ds))) (some_ (satisfy is_digit)))
+let word = token_ (fmap string_of_list (some_ (satisfy is_letter)))
+let lazy_ f = Parser (fn cs -> run_parser (f ()) cs)
+
+let chain_left p op =
+  let rec more a = (op >>= fn f -> p >>= fn b -> more (f a b)) <|> pure a in
+  p >>= more
+
+type rec Term =
+  | Lit of Int
+  | Var of String
+  | Plus of (Term, Term)
+  | Times of (Term, Term)
+  | Minus of (Term, Term)
+  | LetIn of (String, Term, Term)
+deriving Show
+
+let rec term () = let_ () <|> chain_left (product_ ()) (fmap (fn _ -> fn a -> fn b -> Plus (a, b)) (symbol '+')
+                                      <|> fmap (fn _ -> fn a -> fn b -> Minus (a, b)) (symbol '-'))
+and product_ () = chain_left (factor ()) (fmap (fn _ -> fn a -> fn b -> Times (a, b)) (symbol '*'))
+and factor () = fmap (fn n -> Lit n) number <|> fmap (fn w -> Var w) word <|> parens ()
+and parens () = symbol '(' >>= fn _ -> lazy_ term >>= fn t -> symbol ')' >>= fn _ -> pure t
+and let_ () =
+  word >>= fn w ->
+    if w != "let" then aempty
+    else word >>= fn x -> symbol '=' >>= fn _ -> lazy_ term >>= fn e ->
+      symbol ';' >>= fn _ -> lazy_ term >>= fn b -> pure (LetIn (x, e, b))
+
+let rec eval env t = case t do
+  | Lit n -> Some n
+  | Var x -> Map.get x env
+  | Plus (a, b) -> arith (+) env a b
+  | Minus (a, b) -> arith (-) env a b
+  | Times (a, b) -> arith (*) env a b
+  | LetIn (x, e, b) -> eval env e >>= fn v -> eval (Map.insert x v env) b
+and arith op env a b = eval env a >>= fn x -> eval env b >>= fn y -> pure (op x y)
+
+// ------------------------------------------------- generic monad functions
+
+let rec map_m f xs = case xs do
+  | [] -> pure []
+  | x :: rest -> f x >>= fn y -> map_m f rest >>= fn ys -> pure (y :: ys)
+
+let rec fold_m f acc xs = case xs do
+  | [] -> pure acc
+  | x :: rest -> f acc x >>= fn acc -> fold_m f acc rest
+
+let when_ c m = if c then m else pure ()
+
+let fresh = get_state >>= fn n -> put_state (n + 1) >>= fn _ -> pure n
+
+// ----------------------------------------------------- a tree with labels
+
+type rec Tree<a> =
+  | Leaf
+  | Node of (Tree<a>, a, Tree<a>)
+deriving Show
+
+impl Functor for Tree where
+  fmap f t = case t do | Leaf -> Leaf | Node (l, x, r) -> Node (fmap f l, f x, fmap f r)
+end
+impl Foldable for Tree where
+  fold_left f z t = case t do | Leaf -> z | Node (l, x, r) -> fold_left f (f (fold_left f z l) x) r
+  fold_right f z t = case t do | Leaf -> z | Node (l, x, r) -> fold_right f (f x (fold_right f z r)) l
+end
+impl Foldable for List where
+  fold_left f z xs = reduce_left f z xs
+  fold_right f z xs = reduce_right f xs z
+end
+
+let rec grow xs = case xs do
+  | [] -> Leaf
+  | x :: rest ->
+    let n = list_length rest / 2 in
+    Node (grow (take n rest), x, grow (drop n rest))
+
+let rec label t = case t do
+  | Leaf -> pure Leaf
+  | Node (l, x, r) -> label l >>= fn l -> fresh >>= fn n -> label r >>= fn r -> pure (Node (l, (n, x), r))
+
+let to_list_ t = fold_right (fn x -> fn acc -> x :: acc) [] t
+let length_ t = fold_left (fn n -> fn _ -> n + 1) 0 t
+let mconcat xs = fold_left (++) empty xs
+
+// ------------------------------------------------------- numeric structures
+
+trait Num<a> where
+  val zero : a
+  val one : a
+  val add : a -> a -> a
+  val mul : a -> a -> a
+  val neg : a -> a
+  let neg x = x
+end
+
+impl Num for Int where zero = 0, one = 1, add x y = x + y, mul x y = x * y, neg x = 0 - x end
+impl Num for Float where zero = 0.0, one = 1.0, add x y = x +. y, mul x y = x *. y, neg x = 0.0 -. x end
+impl Num for Bool where zero = false, one = true, add x y = x != y, mul x y = x && y end
+
+type Complex = {re : Float, im : Float} deriving Show
+impl Num for Complex where
+  zero = {re: 0.0, im: 0.0}
+  one = {re: 1.0, im: 0.0}
+  add x y = {re: x.re +. y.re, im: x.im +. y.im}
+  mul x y = {re: x.re *. y.re -. x.im *. y.im, im: x.re *. y.im +. x.im *. y.re}
+  neg x = {re: 0.0 -. x.re, im: 0.0 -. x.im}
+end
+
+type Matrix<a> = | Matrix of List<List<a>> deriving Show
+
+let rec transpose rows = case rows do
+  | [] | [] :: _ -> []
+  | _ -> map list_head rows :: transpose (map list_tail rows)
+
+let dot xs ys = reduce_left add zero (zip_with mul xs ys)
+let mat_mul (Matrix a) (Matrix b) = let columns = transpose b in Matrix (map (fn row -> map (dot row) columns) a)
+let identity_ n = Matrix [[if i == j then one else zero | j <- [1 ... n]] | i <- [1 ... n]]
+let rec power n m = case m do
+  | Matrix rows ->
+    if n == 0 then identity_ (list_length rows)
+    else let half = power (n / 2) m in
+      let square = mat_mul half half in
+      if n % 2 == 1 then mat_mul square m else square
+
+// a polynomial is a Num when its coefficients are
+type Poly<a> = | Poly of List<a> deriving Show
+let rec add_lists xs ys = case (xs, ys) do
+  | ([], l) | (l, []) -> l
+  | (x :: xs, y :: ys) -> add x y :: add_lists xs ys
+impl Num for Poly<a> requires Num<a> where
+  zero = Poly []
+  one = Poly [one]
+  add (Poly xs) (Poly ys) = Poly (add_lists xs ys)
+  mul (Poly xs) (Poly ys) =
+    let rec go xs = case xs do
+      | [] -> []
+      | x :: rest -> add_lists (map (mul x) ys) (zero :: go rest) in
+    Poly (go xs)
+  neg (Poly xs) = Poly (map neg xs)
+end
+
+let at (Poly cs) x = reduce_right (fn c -> fn acc -> add c (mul x acc)) cs zero
+
+// ---------------------------------------------- monoids and a writer monad
+
+type Sum = | Sum of Int deriving Show
+type Max = | Max of Option<Int> deriving Show
+impl Semigroup for Sum where mappend (Sum a) (Sum b) = Sum (a + b), (++) a b = mappend a b end
+impl Monoid for Sum where empty = Sum 0 end
+impl Semigroup for Max where
+  mappend a b = case (a, b) do
+    | (Max None, m) | (m, Max None) -> m
+    | (Max (Some x), Max (Some y)) -> Max (Some (max x y))
+  (++) a b = mappend a b
+end
+impl Monoid for Max where empty = Max None end
+
+let fold_map f xs = mconcat (map f xs)
+
+type Writer<w, a> = | Writer of (a, w)
+let run_writer (Writer (a, w)) = (a, w)
+let tell w = Writer ((), w)
+impl Functor for Writer<w> requires Monoid<w> where fmap f (Writer (a, w)) = Writer (f a, w) end
+impl Applicative for Writer<w> requires Monoid<w> where
+  ap (Writer (f, w1)) (Writer (a, w2)) = Writer (f a, w1 ++ w2)
+  pure a = Writer (a, empty)
+end
+impl Monad for Writer<w> requires Monoid<w> where
+  bind (Writer (a, w)) f = let (b, w2) = run_writer (f a) in Writer (b, w ++ w2)
+end
+
+let rec collatz n =
+  tell [n] >>= fn _ ->
+    if n == 1 then pure 0
+    else collatz (if n % 2 == 0 then n / 2 else 3 * n + 1) >>= fn k -> pure (k + 1)
+
+// ------------------------------------------------------ modules and macros
+
+mod Geometry where
+  type Shape =
+    | Circle of Float
+    | Rect of {w : Float, h : Float}
+  deriving Show
+
+  mod Area where
+    let pi = 3.14159
+    let of_ s = case s do | Circle r -> pi *. r *. r | Rect {w, h} -> w *. h
+  end
+
+  let scale k s = case s do | Circle r -> Circle (k *. r) | Rect {w, h} -> Rect {w: k *. w, h: k *. h}
+  let total shapes = reduce_left (+.) 0.0 (map Area.of_ shapes)
+end
+
+macro_rules! pipe where
+  ($x:expr) => $x;
+  ($x:expr, $f:expr) => $f ($x);
+  ($x:expr, $f:expr, $g:expr) => $g ($f ($x))
+end
+
+macro_rules! dict where
+  ($($k:expr => $v:expr),*) => Map.from_list [$(($k, $v)),*]
+end
+
+macro_rules! check where
+  ($name:literal, $a:expr, $b:expr) => {
+    let left = $a;
+    let right = $b;
+    print ((if left == right then "ok   " else "FAIL ") ^ $name ^ "\n")
+  }
+end
+
+// ------------------------------------------------------------------ main
+
+let fib_matrix = Matrix [[1, 1], [1, 0]]
+
+let _ = {
+  let parse text = parse_all (many (satisfy is_space) >>= fn _ -> term ()) text;
+  let show_eval text = case parse text do
+    | None -> print (text ^ " -> cannot parse\n")
+    | Some t -> print (text ^ " -> " ^ show t ^ " = " ^ show (eval (dict!("x" => 10, "y" => 3)) t) ^ "\n");
+  for_each show_eval ["1 + 2 * 3", " (1 + 2) * 3 - x", "let z = x * y; z * z + q", "let z = 2; let w = z + 1; w * z", "1 +", "x y"];
+
+  let tree = grow (string_to_list "forge");
+  println tree;
+  let labelled = eval_state (label tree) 100;
+  println (to_list_ labelled);
+  println (length_ labelled, length_ [1, 2, 3], fold_left (+) 0 (fmap (fn (n, _) -> n) labelled));
+  println (mconcat ["a", "b", "c"], mconcat [[1], [2, 3]], mconcat (grow ["x", "y", "z"]));
+
+  println (run_state (map_m (fn x -> fresh >>= fn n -> pure (x, n)) ["a", "b", "c"]) 7);
+  println (map_m (fn x -> if x > 0 then Some (x * 2) else None) [1, 2, 3]);
+  println (map_m (fn x -> if x > 1 then Some (x * 2) else None) [1, 2, 3]);
+  println (fold_m (fn a -> fn x -> if x == 0 then None else Some (a / x)) 1000 [2, 5, 10]);
+  println (run_state (fold_m (fn a -> fn x -> when_ (x % 2 == 0) (modify ((+) x)) >>= fn _ -> pure (a * x)) 1 [1, 2, 3, 4]) 0);
+
+  println (power 50 fib_matrix);
+  println (power 5 (Matrix [[{re: 0.0, im: 1.0}]]));
+  println (power 3 (Matrix [[true, true], [true, false]]));
+  println (power 10 (Matrix [[0.5, 0.5], [0.25, 0.75]]));
+  let p = Poly [1, 1];
+  let cube = mul p (mul p p);
+  println (cube, at cube 2, neg cube);
+  println (mul (Poly [Poly [0, 1], Poly [1]]) (Poly [Poly [0, 1], Poly [neg 1]]));
+  println (add p zero, mul one p);
+
+  println (fold_map (fn x -> Sum x) [1, 2, 3], fold_map (fn x -> Max (Some x)) [3, 9, 2], fold_map (fn x -> Max (Some x)) []);
+  println (run_writer (collatz 6));
+
+  let shapes = [Geometry.Circle 1.0, Geometry.Rect {w: 2.0, h: 3.5}];
+  println (map (Geometry.scale 2.0) shapes, Geometry.total shapes);
+  println (pipe!(3, fn x -> x + 1, show), pipe!([3, 1, 2], sort));
+  check!("addition", 1 + 1, 2);
+  check!("lists", [1, 2] ++ [3], [1, 2, 3]);
+  check!("wrong", "a", "b")
+}
