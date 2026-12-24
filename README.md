@@ -39,49 +39,40 @@ let () =
 
 ## Install
 
-There are no ready-made downloads yet, so Forge is built from source, on macOS or Linux. This takes about ten minutes, most
-of it for OCaml.
+There are downloads for Macs with Apple Silicon (macOS 13 or later) and for 64-bit Linux on Intel or AMD.
 
-**1. Install the tools.** You need OCaml 5.1 or later (with `opam` and `dune`), Clang, and the Boehm garbage collector,
-which compiled programs use.
-
-macOS, with [Homebrew](https://brew.sh) (Clang comes with `xcode-select --install`):
+macOS, with [Homebrew](https://brew.sh):
 
 ```bash
-brew install opam bdw-gc pkgconf
+brew install LambdaAK/forge/forge
 ```
 
-Ubuntu or Debian:
+Linux, or a Mac without Homebrew:
 
 ```bash
-sudo apt install -y opam m4 pkg-config clang libgc-dev
+curl -fsSL https://raw.githubusercontent.com/LambdaAK/Forge/HEAD/install.sh | sh
 ```
 
-Then, on both:
+The script puts `forge` in `~/.local/bin`, which must be on your `PATH`. The files are also on the
+[releases page](https://github.com/LambdaAK/Forge/releases).
 
-```bash
-opam init -a
-opam switch create 5.2.1
-eval "$(opam env)"
-opam install dune ounit2
-```
-
-**2. Build Forge.**
-
-```bash
-git clone https://github.com/LambdaAK/Forge
-cd Forge
-make install
-```
-
-This puts `forge` in `~/.local/bin`, which must be on your `PATH`. For another place, use `make install PREFIX=/usr/local`.
-
-**3. Try it.**
+Then try it:
 
 ```bash
 echo 'let () = println "Hello!"' > hi.forge
 forge run hi.forge
 ```
+
+`forge run` and `forge repl` need nothing else. `forge build`, which makes an executable, needs Clang and the Boehm garbage
+collector:
+
+| | |
+| --- | --- |
+| macOS | `xcode-select --install`, and `brew install bdw-gc` if you did not use Homebrew above |
+| Debian, Ubuntu | `sudo apt install clang libgc-dev` |
+| Fedora | `sudo dnf install clang gc-devel` |
+
+On another system, [build Forge from source](CONTRIBUTING.md#building-from-source).
 
 <details>
 <summary>With Docker instead</summary>
@@ -119,7 +110,7 @@ For the editor extension, see [`vscode-forge/`](vscode-forge/README.md).
 
 ## Status
 
-Forge is young. It has over 6,000 tests, but the language can still change between versions.
+Forge is young. It has over 6,000 tests, but the language can still change between versions; the [changelog](CHANGELOG.md) says how.
 
 ## License
 

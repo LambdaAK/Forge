@@ -271,12 +271,40 @@ let with_temp_dir (f : string -> 'a) : 'a =
       with Sys_error _ -> ())
     (fun () -> f dir)
 
+let on_macos : bool Lazy.t = lazy (Sys.file_exists "/System/Library/CoreServices")
+
+let runs (command : string) : bool = Sys.command (command ^ " >/dev/null 2>&1") = 0
+
+let clang_missing () : string =
+  "compiling a program needs Clang, and `clang` does not run on this computer\n  to install it: "
+  ^
+  if Lazy.force on_macos then "xcode-select --install"
+  else "sudo apt install clang (Debian, Ubuntu), or sudo dnf install clang (Fedora)"
+
+let gc_missing () : string =
+  "compiling a program needs the Boehm garbage collector, and Clang does not find it\n  to install it: "
+  ^
+  if Lazy.force on_macos then "brew install bdw-gc"
+  else "sudo apt install libgc-dev (Debian, Ubuntu), or sudo dnf install gc-devel (Fedora)"
+
+(** Whether clang can build a program with the garbage collector, tried in the
+    directory [tmp]. *)
+let gc_works (tmp : string) : bool =
+  let c = Filename.concat tmp "gc_probe.c" in
+  Out_channel.with_open_bin c (fun oc ->
+      output_string oc "#include <gc.h>\nint main(void) { GC_INIT(); return 0; }\n");
+  runs
+    (Printf.sprintf "clang -pthread -o %s %s %s"
+       (Filename.quote (Filename.concat tmp "gc_probe"))
+       (Filename.quote c) (Lazy.force gc_flags))
+
 (** Compile [src_path] to the executable [out_path] with clang. [keep]: also
     write the [.mir], [.ll] and [.s] files, next to the source. *)
 let compile ?(quiet = false) ?(prelude = true) ?(keep = true) (src_path : string) (out_path : string) :
     (unit, string) result =
   match min_ir_of_file ~prelude src_path with
   | Error _ as e -> e
+  | Ok _ when not (runs "clang --version") -> Error (clang_missing ())
   | Ok min_ir_prog -> (
       let write path text = Out_channel.with_open_bin path (fun oc -> output_string oc text) in
       try
@@ -301,26 +329,25 @@ let compile ?(quiet = false) ?(prelude = true) ?(keep = true) (src_path : string
             (Printf.sprintf
                "internal compiler error: clang rejected the generated LLVM IR %s (exit %d)" ll_path asm)
         else
+          let log = Filename.concat tmp "clang.log" in
           let code =
             Sys.command
-              (Printf.sprintf "clang -O1 %s -Wno-override-module -pthread -o %s %s %s %s -lm"
+              (Printf.sprintf "clang -O1 %s -Wno-override-module -pthread -o %s %s %s %s -lm 2>%s"
                  (if keep then "-g" else "")
                  (Filename.quote out_path) (Filename.quote ll_path) (Filename.quote rt)
-                 (Lazy.force gc_flags))
+                 (Lazy.force gc_flags) (Filename.quote log))
           in
-          if code = 127 then Error "`clang` was not found: install it to compile programs"
-          else if code <> 0 then
-            Error
-              (Printf.sprintf
-                 "linking %s with clang failed (exit %d); is the Boehm GC (bdw-gc, libgc-dev) installed?"
-                 out_path code)
+          if code <> 0 && not (gc_works tmp) then Error (gc_missing ())
+          else (
+          prerr_string (In_channel.with_open_bin log In_channel.input_all);
+          if code <> 0 then Error (Printf.sprintf "clang could not make %s (exit %d)" out_path code)
           else (
             if not quiet then (
               if keep then
                 Printf.printf "Wrote Min IR:     %s\nWrote LLVM IR:    %s\nWrote assembly:   %s\n" mir_path
                   ll_path asm_path;
               Printf.printf "Wrote executable: %s\n" out_path);
-            Ok ())
+            Ok ()))
       with
       | Sys_error msg -> Error msg
       | Failure msg when String.starts_with ~prefix:"llvm_emit" msg ->

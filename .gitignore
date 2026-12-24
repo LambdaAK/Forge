@@ -62,3 +62,7 @@ documentation/*.pdf
 
 # Audit working notes (not part of the project)
 /audit/
+
+# Downloads made by scripts/release/package.sh
+/_build_release/
+/dist/

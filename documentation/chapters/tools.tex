@@ -9,6 +9,18 @@ generated code with a small C runtime, and the Boehm garbage collector
 
 \section{Installing}
 
+\paragraph{Downloads} There are downloads for Macs with Apple Silicon and for
+64-bit Linux on Intel or AMD. The first command is for macOS with Homebrew; the
+second is for Linux, or a Mac without Homebrew, and installs in
+\texttt{\textasciitilde/.local/bin}:
+
+\begin{shellpanel}
+\begin{lstlisting}
+$ brew install LambdaAK/forge/forge
+$ curl -fsSL https://raw.githubusercontent.com/LambdaAK/Forge/HEAD/install.sh | sh
+\end{lstlisting}
+\end{shellpanel}
+
 \paragraph{From source} Forge needs OCaml 5.1 or later, Dune, the
 \texttt{ounit2} test library, Clang and the Boehm garbage collector
 (\texttt{brew install bdw-gc} or \texttt{apt install libgc-dev}).\index{installation}
