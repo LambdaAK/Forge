@@ -1,6 +1,37 @@
 # Working on Forge
 
-[Install the tools](README.md#install) first. Then:
+## Building from source
+
+This takes about ten minutes, most of it for OCaml. You need OCaml 5.1 or later (with `opam` and `dune`), Clang, and the
+Boehm garbage collector.
+
+macOS (Clang comes with `xcode-select --install`):
+
+```bash
+brew install opam bdw-gc pkgconf
+```
+
+Ubuntu or Debian:
+
+```bash
+sudo apt install -y git make opam m4 pkg-config clang libgc-dev
+```
+
+Then, on both:
+
+```bash
+opam init -a
+opam switch create 5.2.1
+eval "$(opam env)"
+opam install dune ounit2
+git clone https://github.com/LambdaAK/Forge
+cd Forge
+make install
+```
+
+This puts `forge` in `~/.local/bin`, which must be on your `PATH`. For another place, use `make install PREFIX=/usr/local`.
+
+## Everyday commands
 
 ```bash
 dune build          # everything
@@ -56,3 +87,14 @@ be made in `selfhost/`, since `selfhost_tests` compares the two compilers on eve
 - `FORGE_FUZZ_SEED` and `FORGE_FUZZ_COUNT` make `fuzz_tests` try other random programs.
 - On a slow machine, `FORGE_TEST_TIME_SCALE=6 dune test -j 2` gives each program more time.
 - To run one suite: `dune build && _build/default/test/both_backends_tests.exe`.
+
+## Making a release
+
+1. Change `version` in `bin/forge.ml`, and describe the changes in [CHANGELOG.md](CHANGELOG.md).
+2. Push a branch named `release-VERSION`. GitHub makes the downloads and tries them on Macs and on four Linux systems,
+   without OCaml.
+3. When that passes, merge the branch and push a tag such as `v0.3.0`. GitHub makes the downloads again and puts them in a
+   draft on the releases page.
+4. Publish the draft, then copy its `forge.rb` to `Formula/forge.rb` in the repository `LambdaAK/homebrew-forge`.
+
+The scripts are in `scripts/release/`.

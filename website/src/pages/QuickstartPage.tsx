@@ -1,6 +1,26 @@
 import CodeBlock from '../components/CodeBlock';
 import DocsLayout from '../components/DocsLayout';
 
+const installBrew = `brew install LambdaAK/forge/forge`;
+
+const installScript = `curl -fsSL https://raw.githubusercontent.com/LambdaAK/Forge/HEAD/install.sh | sh`;
+
+const firstProgram = `echo 'let () = println "Hello!"' > hi.forge
+forge run hi.forge`;
+
+const buildTools = `# macOS
+xcode-select --install
+brew install bdw-gc
+
+# Debian, Ubuntu
+sudo apt install clang libgc-dev
+
+# Fedora
+sudo dnf install clang gc-devel`;
+
+const buildProgram = `forge build hi.forge
+./hi`;
+
 const cloneRepo = `git clone https://github.com/LambdaAK/Forge
 cd Forge`;
 
@@ -27,24 +47,42 @@ function QuickstartPage() {
       <div className="page-intro">
         <h1 className="page-title">Quickstart</h1>
         <p className="lead">
-          Run Forge with Docker: clone the repository, build one image, then use
-          the <code className="inline-code">forge</code> entrypoint to interpret,
-          compile, or open a REPL. No local OCaml, opam, or Clang install required.
+          Install Forge, run a program, and compile it to an executable.
         </p>
       </div>
 
-      <h2>1) Prerequisites</h2>
+      <h2>1) Install</h2>
+      <p>
+        There are downloads for Macs with Apple Silicon and for 64-bit Linux on
+        Intel or AMD. On macOS, with <a href="https://brew.sh">Homebrew</a>:
+      </p>
+      <CodeBlock code={installBrew} language="plain" />
+      <p>On Linux, or on a Mac without Homebrew:</p>
+      <CodeBlock code={installScript} language="plain" />
+
+      <h2>2) Run a Program</h2>
+      <CodeBlock code={firstProgram} language="plain" />
+
+      <h2>3) Compile It</h2>
+      <p>
+        <code className="inline-code">forge build</code> needs Clang and the Boehm
+        garbage collector:
+      </p>
+      <CodeBlock code={buildTools} language="plain" />
+      <CodeBlock code={buildProgram} language="plain" />
+
+      <h2>With Docker Instead</h2>
       <p>
         Install <a href="https://docs.docker.com/get-docker/">Docker</a> (Docker
         Desktop on macOS and Windows, or Docker Engine on Linux). You need a
         clone of the Forge repo for the Dockerfile and standard library layout.
       </p>
 
-      <h2>2) Clone the Repository</h2>
+      <h3>Clone the repository</h3>
       <p>Commands below assume your shell&apos;s current directory is the repo root.</p>
       <CodeBlock code={cloneRepo} language="plain" />
 
-      <h2>3) Build the Image</h2>
+      <h3>Build the image</h3>
       <p>
         From the repository root, build and tag the image as{' '}
         <code className="inline-code">forge:local</code> (first build compiles
@@ -60,7 +98,7 @@ function QuickstartPage() {
       </p>
       <CodeBlock code={dockerRebuild} language="plain" />
 
-      <h2>4) Commands Inside the Image</h2>
+      <h3>Commands inside the image</h3>
       <p>
         The container entrypoint is <code className="inline-code">forge</code>.
         Default is <code className="inline-code">help</code>.

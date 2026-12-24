@@ -1,0 +1,107 @@
+# Makes the downloads and tries them on machines without OCaml. For a tag such
+# as v0.3.0 it also makes a draft of the release, which a person publishes.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["release-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # For OCaml's own runtime too, which is part of forge.
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.2"
+      - run: opam install -y dune
+      - run: opam exec -- scripts/release/package.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: download-${{ matrix.os }}
+          path: dist
+
+  linux:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", get: "apt-get update && apt-get install -y curl", tools: "apt-get install -y clang libgc-dev" }
+          - { image: "ubuntu:24.04", get: "apt-get update && apt-get install -y curl", tools: "apt-get install -y clang libgc-dev" }
+          - { image: "debian:12", get: "apt-get update && apt-get install -y curl", tools: "apt-get install -y clang libgc-dev" }
+          - { image: "fedora:latest", get: "dnf install -y tar gzip diffutils", tools: "dnf install -y clang gc-devel" }
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: download-ubuntu-latest
+          path: dist
+      - run: ${{ matrix.get }}
+      - run: FORGE_URL="file://$PWD/dist" FORGE_PREFIX=/opt/forge ./install.sh
+      - run: scripts/release/try.sh /opt/forge/bin/forge run
+      - run: ${{ matrix.tools }}
+      - run: scripts/release/try.sh /opt/forge/bin/forge build
+
+  mac:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: download-macos-latest
+          path: dist
+      - name: The install script
+        run: |
+          FORGE_URL="file://$PWD/dist" FORGE_PREFIX="$RUNNER_TEMP/forge" ./install.sh
+          brew install bdw-gc
+          scripts/release/try.sh "$RUNNER_TEMP/forge/bin/forge" build
+      - name: Homebrew
+        run: |
+          version=$("$RUNNER_TEMP/forge/bin/forge" version | cut -d ' ' -f 2)
+          sha=$(cut -d ' ' -f 1 dist/forge-macos-arm64.tar.gz.sha256)
+          brew tap-new --no-git local/forge
+          scripts/release/homebrew.sh "$version" "$sha" "file://$PWD/dist" > "$(brew --repository local/forge)/Formula/forge.rb"
+          brew install local/forge/forge
+          brew test local/forge/forge
+          scripts/release/try.sh "$(brew --prefix)/bin/forge" build
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=${TAG#v}
+          tar -xzf dist/forge-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/forge-linux-x86_64/bin/forge" version)" = "forge $version"
+          scripts/release/homebrew.sh "$version" "$(cut -d ' ' -f 1 dist/forge-macos-arm64.tar.gz.sha256)" > dist/forge.rb
+          awk -v v="$version" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$TAG" dist/* --draft --verify-tag --title "Forge $version" --notes-file notes.md

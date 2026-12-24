@@ -362,6 +362,31 @@ let gc_tests =
       if kb > 200_000 then assert_failure (Printf.sprintf "peak memory %d KB (limit 200 MB)" kb) );
   ]
 
+(* [forge build] on a computer without the tools it needs: it says what to
+   install, without the messages of the shell or of clang. *)
+let missing_tool_tests =
+  let build_with name env mentions =
+    name >:: fun _ ->
+    with_tmpdir @@ fun dir ->
+    write_file (Filename.concat dir "p.forge") "let () = println 1";
+    let replaced v = List.exists (fun e -> List.hd (String.split_on_char '=' e) = List.hd (String.split_on_char '=' v)) env in
+    let env = Array.append (Array.of_list env) (Array.of_list (List.filter (fun v -> not (replaced v)) (Array.to_list (Unix.environment ())))) in
+    let r = run_process ~timeout:60.0 ~cwd:dir ~env (exe "forge") [ "build"; "p.forge" ] in
+    assert_equal ~printer:string_of_status ~msg:(describe r) (Exited 1) r.status;
+    List.iter
+      (fun m -> if not (lowercase_contains r.err m) then assert_failure ("expected " ^ m ^ ": " ^ describe r))
+      ("to install it" :: mentions);
+    List.iter
+      (fun m -> if lowercase_contains r.err m then assert_failure ("unexpected " ^ m ^ ": " ^ describe r))
+      [ "sh:"; "ld:"; "linker" ];
+    assert_bool "no executable" (not (Sys.file_exists (Filename.concat dir "p")))
+  in
+  [
+    build_with "forge build: no clang" [ "PATH=/nonexistent" ] [ "needs clang" ];
+    build_with "forge build: no garbage collector" [ "FORGE_GC_FLAGS=-lforge_no_such_library" ]
+      [ "boehm garbage collector" ];
+  ]
+
 (* examples/ml: a small machine-learning library (matrices, regression,
    kernels, Adam) and four experiments. Both back ends must print
    examples/ml/main.out. *)
@@ -482,6 +507,7 @@ let suite =
          "projects" >::: project_tests;
          "garbage collection" >::: gc_tests;
          "forge" >::: forge_tests;
+         "missing tools" >::: missing_tool_tests;
          "interpreter" >::: interpreter_tests;
          "ambiguity" >::: ambiguity_tests;
          "compile_forge" >::: compiler_tests;
