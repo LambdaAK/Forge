@@ -9,17 +9,25 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: "5.2"
-      - run: sudo apt-get update && sudo apt-get install -y clang libgc-dev pkg-config
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang libgc-dev pkg-config
+      # Clang comes with Xcode.
+      - if: runner.os == 'macOS'
+        run: brew install bdw-gc pkgconf
       - run: opam install -y dune ounit2
       - run: opam exec -- dune build
-      # The machine has few cores: two suites at a time, and longer time limits.
+      # The machines have few cores: two suites at a time, and longer time limits.
       - run: opam exec -- dune test -j 2
         env:
           FORGE_TEST_TIME_SCALE: "6"

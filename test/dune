@@ -19,7 +19,7 @@
   (source_tree compiler_cases)
   (source_tree diff_cases)
   (source_tree large)
-  (source_tree ../programs)
+  (source_tree programs)
   (source_tree ../examples)
   ../bin/interpreter.exe
   ../bin/compile_forge.exe)
@@ -90,7 +90,9 @@
  (name compile_no_crash_tests)
  (modules compile_no_crash_tests)
  (libraries Language ounit2 unix)
- (deps ../bin/interpreter.exe)
+ (deps
+  (source_tree programs)
+  ../bin/interpreter.exe)
  (action (chdir %{workspace_root} (run %{test}))))
 
 (test
@@ -155,6 +157,8 @@
  (deps
   ../bin/interpreter.exe
   ../bin/compile_forge.exe
+  ../README.md
+  ../documentation/guide.md
   (source_tree ../documentation/examples)
   (source_tree ../prelude)
   (source_tree ../runtime))
@@ -169,7 +173,8 @@
   (glob_files ../selfhost/*.forge)
   (source_tree compiler_cases)
   (source_tree diff_cases)
-  (source_tree ../programs)
+  (source_tree programs)
+  (source_tree fixed)
   (source_tree ../examples)
   (source_tree ../projects)
   (source_tree ../prelude)

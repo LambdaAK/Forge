@@ -1,0 +1,26 @@
+// Records: named fields, updates that make a new record, and functions that
+// take any record with the fields they use.
+type Book = {title : String, pages : Int, read : Bool} deriving Show, Eq
+
+let books : List<Book> = [
+  {title: "Dune", pages: 612, read: true},
+  {title: "Emma", pages: 474, read: false},
+  {title: "Ulysses", pages: 730, read: false}
+]
+
+let finish title books =
+  map (fn (b : Book) -> if b.title == title then {b with read = true} else b) books
+
+// Works for a book, and for anything else that has pages.
+let is_long x = x.pages > 500
+
+let describe b = case b do
+  | {title, read: true} -> title ^ " (read)"
+  | {title, pages} -> title ^ ", " ^ show pages ^ " pages to go"
+
+let () = {
+  for_each (fn b -> println (describe b)) (finish "Emma" books);
+  println (map (fn (b : Book) -> b.title) (filter is_long books));
+  println (is_long {pages: 12, author: "me"});
+  println (list_head books)
+}

@@ -10,12 +10,12 @@ const dockerRebuild = `docker build --no-cache -t forge:local .`;
 
 const dockerHelp = `docker run --rm forge:local help`;
 
-const dockerRunMinimal = `docker run --rm forge:local run /opt/forge/programs/minimal.forge`;
+const dockerRunMinimal = `docker run --rm forge:local run /opt/forge/examples/hello.forge`;
 
 const dockerRepl = `docker run --rm -it forge:local repl`;
 
 const dockerRunProgramsMount = `# from the repo root (mounts your working tree at /work)
-docker run --rm -v "$PWD":/work -w /work forge:local run /work/programs/minimal.forge`;
+docker run --rm -v "$PWD":/work -w /work forge:local run /work/examples/hello.forge`;
 
 const dockerCompileMount = `# native compile writes ./hello (a Linux executable)
 docker run --rm -it -v "$PWD":/work -w /work forge:local build hello.forge
@@ -69,8 +69,8 @@ function QuickstartPage() {
 
       <h3>Run a program bundled in the image</h3>
       <p>
-        Examples ship under <code className="inline-code">/opt/forge/programs/</code>{' '}
-        (copied from <code className="inline-code">programs/</code> when the image
+        Examples ship under <code className="inline-code">/opt/forge/examples/</code>{' '}
+        (copied from <code className="inline-code">examples/</code> when the image
         was built).
       </p>
       <CodeBlock code={dockerRunMinimal} language="plain" />
@@ -107,11 +107,11 @@ function QuickstartPage() {
         Hacking on the OCaml implementation still uses a local opam/Dune setup.
         See the{' '}
         <a
-          href="https://github.com/LambdaAK/Forge/blob/main/README.md"
+          href="https://github.com/LambdaAK/Forge/blob/HEAD/CONTRIBUTING.md"
           target="_blank"
           rel="noreferrer"
         >
-          README on GitHub
+          contributor guide on GitHub
         </a>{' '}
         for toolchain install and <code className="inline-code">dune</code> /{' '}
         <code className="inline-code">make</code> workflows.

@@ -15,7 +15,7 @@ let evens = filter (fn x -> x % 2 == 0) [1, 2, 3, 4, 5, 6]
 let total = reduce_left (+) 0 evens
 let () = println (int_to_str total)`;
 
-const runProgram = `cat > programs/stdlib_demo.forge <<'FORGE'
+const runProgram = `cat > stdlib_demo.forge <<'FORGE'
 let () = println (int_to_str (str_length "hello"))
 let () = println ("hello" ^ " world")
 let () = println (str_slice "hello" 1 3)
@@ -28,7 +28,7 @@ let total = reduce_left (+) 0 evens
 let () = println (int_to_str total)
 FORGE
 
-docker run --rm -v "$PWD":/work -w /work forge:local run /work/programs/stdlib_demo.forge`;
+docker run --rm -v "$PWD":/work -w /work forge:local run /work/stdlib_demo.forge`;
 
 function StandardLibraryPage() {
   return (

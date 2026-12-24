@@ -28,7 +28,7 @@ impl Foldable for Tree where
 end
 
 // Printed as indented text, one node per line. (No local `let` in the
-// Split arm: the native compiler cannot specialise that, see bugs/04.)
+// Split arm: the native compiler cannot specialise that, see test/fixed/learn/04.)
 impl Show for Tree<a> requires Show<a> where
   show t =
     let rec go indent t = case t do

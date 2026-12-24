@@ -90,7 +90,7 @@ mod Types where
 end
 
 // Constructors cannot be matched with a qualified name (`ML.EInt n`), see
-// bugs/05-qualified-constructor-pattern.forge, so the modules are opened.
+// test/fixed/minilisp/05-qualified-constructor-pattern.forge, so the modules are opened.
 use ML
 use Types
 

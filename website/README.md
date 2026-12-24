@@ -41,5 +41,5 @@ SEO files are generated from static assets in `website/public/`:
 - `sitemap.xml`
 - `og-image.svg`
 
-If your production domain is not `forge-lang.netlify.app`, update the URLs in
+If your production domain is not `forgepl.netlify.app`, update the URLs in
 `robots.txt` and `sitemap.xml` before deploying.

@@ -1,0 +1,23 @@
+// Macros are expanded before types are checked. They can take any number of
+// arguments, and arguments that are not evaluated at once.
+macro_rules! unless where
+  ($condition:expr, $value:expr, $other:expr) => if $condition then $other else $value
+end
+
+macro_rules! map_of where
+  ($($key:expr => $value:expr),*) => Map.from_list [$(($key, $value)),*]
+end
+
+macro_rules! largest where
+  ($x:expr) => $x;
+  ($x:expr, $($rest:expr),+) => max $x (largest!($($rest),+))
+end
+
+let ages = map_of!("Ada" => 36, "Alan" => 41, "Grace" => 85)
+
+let () = {
+  println ages;
+  println (largest!(3, 9, 4));
+  // 1 / 0 is never evaluated.
+  println (unless!(true, 1 / 0, 0))
+}

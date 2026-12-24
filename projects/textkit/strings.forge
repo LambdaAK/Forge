@@ -2,7 +2,7 @@
 //
 // Forge has no char_to_int / int_to_char and no string-to-int conversion,
 // so character classes, case conversion and number parsing are done with
-// lookup tables (see bugs/01-no-char-code.forge).
+// lookup tables (see test/fixed/textkit/01-no-char-code.forge).
 
 import "lists.forge"
 use Lists

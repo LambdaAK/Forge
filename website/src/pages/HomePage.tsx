@@ -59,7 +59,7 @@ const docs = [
 const dockerSetup = `git clone https://github.com/LambdaAK/Forge && cd Forge
 docker build -t forge:local .`;
 
-const dockerRun = `docker run --rm forge:local run /opt/forge/programs/minimal.forge`;
+const dockerRun = `docker run --rm forge:local run /opt/forge/examples/hello.forge`;
 
 const dockerRepl = `docker run --rm -it forge:local repl`;
 

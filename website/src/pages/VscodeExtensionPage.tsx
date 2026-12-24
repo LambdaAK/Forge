@@ -132,11 +132,11 @@ function VscodeExtensionPage() {
         executable from the OCaml project (see also{' '}
         <a
           className="home-docker-link"
-          href="https://github.com/LambdaAK/Forge/blob/main/README.md#editor-support-lsp-hover"
+          href="https://github.com/LambdaAK/Forge/blob/HEAD/vscode-forge/README.md"
           target="_blank"
           rel="noreferrer"
         >
-          README: Editor support
+          README of the extension
         </a>
         ).
       </p>

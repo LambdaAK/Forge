@@ -1,0 +1,3 @@
+// Run it:      forge run examples/hello.forge
+// Compile it:  forge build examples/hello.forge -o hello && ./hello
+let () = println "Hello from Forge!"

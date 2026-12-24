@@ -1,11 +1,11 @@
 // Text formatting and small string utilities shared by every part.
 //
 // Forge has no char-to-int or string-to-int builtin, so Fmt.digit_value and
-// Fmt.parse_int are written here by hand (see bugs/04-no-char-code.forge).
+// Fmt.parse_int are written here by hand (see test/fixed/systems/04-no-char-code.forge).
 
 // cat!(a, b, c) concatenates any number of string expressions. Arguments
 // that are applications must be parenthesised, cat!((f x), "y"): see
-// bugs/02-macro-repetition-application.forge.
+// test/fixed/systems/02-macro-repetition-application.forge.
 macro_rules! cat where
   ($($x:expr),*) => reduce_left (fn acc -> fn s -> acc ^ s) "" [$($x),*]
 end

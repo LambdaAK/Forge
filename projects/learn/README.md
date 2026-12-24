@@ -18,7 +18,7 @@ interpreter and the native compiler print exactly the same text
 | `kmeans.forge` | k-means++ seeding, Lloyd iterations with an inertia history, cluster sizes; `Centroids`, k-means as a classifier |
 | `tree.forge` | `Tree<a>` with `Functor`, `Foldable` and `Show` instances; CART growth by Gini impurity (sorted sweep per feature), max depth, prediction |
 | `main.forge` | The experiments; `main.out` is their output |
-| `bugs/` | Minimal reproductions of the Forge problems found while writing this |
+| `test/fixed/learn/` | Minimal reproductions of the Forge problems found while writing this |
 
 ## Running it
 
@@ -97,32 +97,32 @@ on stderr and exit status 0.
 ## Forge problems found
 
 **Status: all fixed.** Every problem below has been fixed in Forge since; each
-file in `bugs/` now runs correctly in both back ends (the comments in the
+file in `test/fixed/learn/` now runs correctly in both back ends (the comments in the
 files keep the original report), and the workarounds described here are no
 longer needed.
 
 Each has a minimal reproduction with expected and actual behaviour in
-`bugs/`:
+`test/fixed/learn/`:
 
-1. `bugs/01-alias-in-trait-signature.forge` — a named record type used in a
+1. `test/fixed/learn/01-alias-in-trait-signature.forge` — a named record type used in a
    trait method signature is not expanded, so `{ x: 2 }` is rejected against
    `P = { x: Int }` (both back ends). Worked around in `metrics.forge` by
    writing the record type out.
-2. `bugs/02-interpreter-runs-before-typecheck.forge` — the interpreter checks
+2. `test/fixed/learn/02-interpreter-runs-before-typecheck.forge` — the interpreter checks
    and runs one top-level item at a time, so output is produced before a type
    error further down is reported (the manual says programs only run once
    all types check; the native compiler rejects the whole program).
-3. `bugs/03-let-in-recursive-impl-method.forge` — in an instance method, a
+3. `test/fixed/learn/03-let-in-recursive-impl-method.forge` — in an instance method, a
    local `let ... in` breaks a recursive call of the same method
    (`cannot match a with μTree. Tree<a>`). Avoided in `tree.forge` by using a
    local recursive printer.
-4. `bugs/04-native-let-in-constrained-recursion.forge` — native only: a
+4. `test/fixed/learn/04-native-let-in-constrained-recursion.forge` — native only: a
    constrained recursive function over a user recursive type with a local
    `let` in a case arm makes specialisation fail ("the specialised program
    does not type-check ... cannot match Int with Unit"); the interpreter runs
    it. Worked around in `tree.forge` (the `Show` instance builds each line
    inline).
-5. `bugs/05-interpreter-slow-float-ops.forge` — float arithmetic is ~8x
+5. `test/fixed/learn/05-interpreter-slow-float-ops.forge` — float arithmetic is ~8x
    slower than integer arithmetic in the interpreter (curried built-in
    application with string dispatch per operation); this is most of the
    interpreter's 45 s here.

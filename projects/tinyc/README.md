@@ -104,10 +104,10 @@ instructions in all, at roughly 20 µs each.
   (`reduce_left (gen_expr env) g args`), `let rec ... and ...`, pipelines
   `|>`, blocks, `Option`, and long tail-recursive loops (the VM's `run`).
 
-## Forge problems found (see `bugs/`)
+## Forge problems found (see `test/fixed/tinyc/`)
 
 **Status: all fixed.** Every problem below has been fixed in Forge since; each
-file in `bugs/` now runs correctly in both back ends (the comments in the
+file in `test/fixed/tinyc/` now runs correctly in both back ends (the comments in the
 files keep the original report), and the workarounds described here are no
 longer needed.
 

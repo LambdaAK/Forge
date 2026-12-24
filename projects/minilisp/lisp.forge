@@ -47,7 +47,7 @@ mod Lisp where
     | Err e -> { println ("prelude: " ^ show e); Eval.primitives }
 
   // The annotations are needed by the native back end
-  // (bugs/04-native-constrained-statement.forge).
+  // (test/fixed/minilisp/04-native-constrained-statement.forge).
   let print_outcome (form : Value) (r : Res<Value>) =
     {
       println ("> " ^ show form);
