@@ -122,12 +122,15 @@ let rec shown_type t =
 // ---------------------------------------------------------------------------
 // The tree as text, the same as test/selfhost_tests.ml writes
 
+// 'a, or '_ for a variable of a method's own (see own_variables)
+let variable_text n = if str_find " of " n == None then "'" ^ n else "'_"
+
 let rec type_text t =
   case t do
   | TCon (n, []) -> n
   | TCon (n, ts) -> node n (map type_text ts)
-  | TVar n -> "'" ^ n
-  | THead (n, ts) -> node ("'" ^ n) (map type_text ts)
+  | TVar n -> variable_text n
+  | THead (n, ts) -> node (variable_text n) (map type_text ts)
   | TFun (a, b) -> node "->" [type_text a, type_text b]
   | TTuple ts -> node "tuple" (map type_text ts)
   | TRecord fs -> node "record" (map (fn (n, t) -> node n [type_text t]) fs)

@@ -21,6 +21,10 @@ type Parsed =
 let (count : Ref<Int>) = ref 0     // how many tokens there are
 let (furthest : Ref<Int>) = ref 0  // where some parser failed
 
+// Where the token after the last operator is: a block can start there. (Tried
+// everywhere, each block would be read twice, and those in it four times.)
+let (after_operator : Ref<Int>) = ref (-1)
+
 // An error that is certain. What is parsed after it does not matter.
 let (fatal : Ref<Option<String>>) = ref None
 
@@ -40,6 +44,12 @@ let stop message = {
 // Building parsers
 
 let only_first (x, _) = x
+
+// toks, which follow an operator
+let operand (toks : List<At>) = {
+  (case toks do | t :: _ -> after_operator := t.index | [] -> ());
+  toks
+}
 
 let ok x (toks : List<At>) = Some (x, toks)
 
@@ -119,7 +129,7 @@ let operands p operator (toks : List<At>) =
         (case operator t.kind do
         | None -> Some (reverse acc, toks)
         | Some op ->
-            (case p rest do
+            (case p (operand rest) do
             | Some (x, after_x) -> go ((op, x) :: acc) after_x
             | None -> Some (reverse acc, toks)))
     | [] -> Some (reverse acc, toks)
@@ -243,10 +253,11 @@ and simple_pat toks =
   | {kind: Addop "-" | Opposite} :: {kind: Integer n} :: rest -> Some (IntP (0 - n), rest)
   | {kind: StringLit s} :: rest -> Some (StringP s, rest)
   | {kind: CharLit c} :: rest -> Some (CharP c, rest)
-  | {kind: Id n} :: rest ->
+  | {kind: Id _ | IntegerType | BooleanType | StringType | CharType | UnitType | FloatType} :: rest ->
+      let n = with_default "" (constructor_name (list_head toks).kind) in
       if starts_capital n then
         // A constructor may be in a module: M.C
-        let capital toks = token (fn k -> case k do | Id s when starts_capital s -> Some s | _ -> None) toks in
+        let capital toks = token (fn k -> case constructor_name k do | Some s when starts_capital s -> Some s | _ -> None) toks in
         let make (more, payload) = ConstructorP (join "." (n :: more), payload) in
         convert make (both (many (after Dot capital)) (optional simple_pat)) rest
       else Some (NameP n, rest)
@@ -327,7 +338,7 @@ let supers toks = either (after Requires (separated super)) (ok []) toks
 let constructor toks =
   let payload toks = optional (after Of ty) toks in
   let named toks =
-    case name toks do
+    case token constructor_name toks do
     | None -> None
     | Some (n, rest) ->
         let c = first_char n in
@@ -525,7 +536,7 @@ and pipeline toks =
   let rec go acc (toks : List<At>) =
     case toks do
     | {kind: Pipeline} :: rest ->
-        (case cons rest do
+        (case cons (operand rest) do
         | Some (e, rest) -> go (BinaryE ("|>", acc, e, 0)) rest
         | None -> None)
     | _ -> Some (acc, toks)
@@ -538,7 +549,7 @@ and conjunction toks = right_to_left AndAnd "&&" relation conjunction toks
 
 and right_to_left (k : Kind) op p again (toks : List<At>) =
   case p toks do
-  | Some (a, t :: rest) when t.kind == k -> convert (fn b -> BinaryE (op, a, b, 0)) again rest
+  | Some (a, t :: rest) when t.kind == k -> convert (fn b -> BinaryE (op, a, b, 0)) again (operand rest)
   | r -> r
 
 and relation toks = convert left_to_right (operands sum relop) toks
@@ -554,14 +565,18 @@ and product toks =
 and signed toks =
   case toks do
   | {kind: Addop "-"} :: rest ->
-      convert (fn e -> NegateE (case e do | ApplyE _ -> ParenE e | _ -> e)) signed rest
+      convert (fn e -> NegateE (case e do | ApplyE _ -> ParenE e | _ -> e)) signed (operand rest)
+  // m >>= fn x -> e: such an operand goes on as far as it can
+  | {kind: Fn | If | Case} :: _ -> convert ParenE expr toks
+  // A record, or a block: ok && { set x; true }
+  | {kind: LBrace, index: i} :: _ when i == !after_operator -> either application (convert ParenE block) toks
   | _ -> application toks
 
 and application toks =
   convert (fn (f, args) -> reduce_left (fn f -> fn x -> ApplyE (f, x)) f args) (both factor (many factor)) toks
 
 and factor toks =
-  convert (fn (e, fields) -> reduce_left (fn e -> fn n -> FieldE (e, n, line_of toks)) e fields) (both simple (many (after Dot name))) toks
+  convert (fn (e, fields) -> reduce_left (fn e -> fn n -> FieldE (e, n, line_of toks)) e fields) (both simple (many (after Dot (token constructor_name)))) toks
 
 and simple (toks : List<At>) =
   case toks do
@@ -696,6 +711,15 @@ and definitions toks =
     let line = line_of toks in
     case toks do
     | {kind: Type} :: {kind: Rec} :: rest -> convert (map (fn d -> (line, d))) (type_group true) rest
+    | {kind: Type} :: rest ->
+        // type A = ... and B = ... is type rec A = ... and B = ...
+        let alone = convert (fn d -> [(line, d)]) definition toks in
+        (case alone do
+        | Some (_, {kind: And} :: _) ->
+            (case convert (map (fn d -> (line, d))) (type_group true) rest do
+            | None -> alone
+            | group -> group)
+        | _ -> alone)
     | _ -> convert (fn d -> [(line, d)]) definition toks
   in
   convert concat (many one) toks
@@ -781,6 +805,7 @@ let parse (tokens : List<Token>) : Parsed = {
   let toks = number 0 [] tokens;
   count := list_length toks;
   furthest := 0;
+  after_operator := -1;
   fatal := None;
   case definitions toks do
   | Some (defns, []) when !fatal == None -> Program defns

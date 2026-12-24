@@ -43,8 +43,10 @@ same type as its argument, whatever that type is.
 value is one of the constructors, with a payload of the given type or none.
 A constructor with a payload is a function: \fc|Some : a -> Option<a>|; a
 constructor with several fields takes a tuple, \fc|Node (l, v, r)|.
-A type that refers to itself is declared with \fc|type rec|, and several
-types that refer to each other with \fc|type rec ... and ...|.
+A type can refer to itself, and types that refer to each other are declared
+together, with \fc|type ... and ...|; \fc|type rec| is accepted too. The name
+of a type or of a constructor starts with an upper-case letter, and a
+constructor can be named like a basic type: \fc@type V = | Int of Int@.
 \fc|type Name = T|, where \fc|T| is not a list of constructors, declares an
 \emph{alias}.
 
@@ -54,8 +56,9 @@ types that refer to each other with \fc|type rec ... and ...|.
 
 \paragraph{Printing} \fc|deriving Show| after a declaration defines the
 \tc{Show} instance of its types: a value prints as the program would write
-it, except that strings and characters have no quotes. \tc{Show} is the only
-trait that can be derived.\index{deriving@\texttt{deriving}}
+it, except that strings and characters have no quotes. \tc{Eq} and \tc{Ord} can
+be derived too, as in \fc|deriving Show, Eq, Ord|: they compare as \fc|==| and
+\fc|<| do (Section~\ref{sec:operators}).\index{deriving@\texttt{deriving}}
 
 \forgeexample{types-deriving}
 

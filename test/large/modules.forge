@@ -1,0 +1,18 @@
+import "lib/shapes.forge"
+import "lib/uses.forge"
+use Shapes
+type Tri = | Tri of (Float, Float)
+impl Area for Tri where
+  area (Tri (b, h)) = b *. h /. 2.0
+  name _ = "triangle"
+  describe t = "a " ^ name t ^ ", " ^ show (area t) ^ " (squares: " ^ describe [Inner.unit_] ^ ")"
+end
+let _ = {
+  println (describe (Disc 2.0));
+  println (describe (Tri (3.0, 4.0)));
+  println (describe [[Disc 1.0, Disc 2.0], []]);
+  println (biggest [Disc 1.0, Disc 5.0, Disc 2.0], Shapes.biggest [{side: 1.0}, {side: 3.0}]);
+  println (Inner.double (Disc 1.0), Shapes.Inner.double Inner.unit_);
+  println (tick () + tick (), !shared, total [Tri (1.0, 1.0)]);
+  println (Set.from_list [Shapes.Disc 2.0, Disc 1.0], Map.from_list [((Disc 1.0, 2), "x")])
+}

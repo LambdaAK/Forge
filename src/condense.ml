@@ -956,18 +956,14 @@ let internal_tc_id (dispatch_cls : string) (meth : string) : string =
 (** Whether [e] mentions [id] as [EId] (trait dict internals are unique). *)
 let expr_refs_c_id : string -> c_expr -> bool = mentions_free
 
-(** Order methods for dict binding: dependencies (other methods' internal ids in
-    the rhs) come earlier. Self-reference is excluded (handled via [EBindRec]).
+(** Order methods for dict binding: dependencies (other methods named in the
+    rhs, at whatever type) come earlier. Self-reference is excluded (handled via [EBindRec]).
     On cycle, return [None] (caller falls back to [EBindMutRec]). *)
-let topo_dict_methods ~(dispatch_d : string) (names : string list)
+let topo_dict_methods (names : string list)
     (condensed : (string * c_expr) list) : (string * c_expr) list option =
   let prereqs m =
     let e = List.assoc m condensed in
-    List.filter
-      (fun m' ->
-        (not (String.equal m m'))
-        && expr_refs_c_id (internal_tc_id dispatch_d m') e)
-      names
+    List.filter (fun m' -> (not (String.equal m m')) && expr_refs_c_id m' e) names
   in
   let deg = ref (List.map (fun n -> (n, List.length (prereqs n))) names) in
   let get n = List.assoc n !deg in
@@ -1113,6 +1109,12 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
       | None -> false
     in
     let declare name =
+      (* Written in a type, [color] is a type variable. *)
+      let own = List.hd (List.rev (String.split_on_char '.' name)) in
+      if own <> "" && own.[0] >= 'a' && own.[0] <= 'z' then
+        failwith
+          (Printf.sprintf "a type's name must start with an upper-case letter: write `%s`, not `%s`"
+             (String.capitalize_ascii own) own);
       if unique_types && not in_prelude then
         if Hashtbl.mem user_types name then failwith ("type " ^ name ^ " is already defined")
         else Hashtbl.replace user_types name ()
@@ -1373,60 +1375,69 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
                   let internals =
                     List.map (fun m -> (m, internal_tc_id dispatch_d m)) names
                   in
-                  let sub =
-                    List.map (fun (m, intid) -> (m, eid_none intid)) internals
-                  in
-                  (* Do not rewrite the method name inside its own RHS: e.g.
-                     [impl Alternative for Parser] may call [(<|>)] on [Option]
-                     results; syntactically replacing every [(<|>)] with this
-                     dict slot would force erroneous self-dispatch. Sibling
-                     methods still map to internal ids; self-calls resolve via
-                     the usual constrained identifier (same instance by type). *)
+                  (* A method that uses the name of one, its own or another,
+                     means the trait's method, at any type: [compare] of a
+                     field in an [impl Ord]. Those that turn out to be this
+                     instance's refer to the definitions made here, once the
+                     types are known. *)
                   let condensed =
                     List.map
                       (fun m ->
-                        let sub_i =
-                          List.filter
-                            (fun (m', _) -> not (String.equal m' m))
-                            sub
-                        in
-                        let mt = List.assoc m fields in
-                        let raw = subst_c_expr sub_i (expr_for_method m) in
-                        (m, annotate_identity_efun_from_mono mt raw))
+                        (m, annotate_identity_efun_from_mono (List.assoc m fields) (expr_for_method m)))
                       names
                   in
                   let record =
                     ERecordLit
                       (List.map (fun (m, intid) -> (m, eid_none intid)) internals)
                   in
-                  (* A method of an instance on a ground type has exactly the
-                     instance's method type (without it, a recursive method
-                     would be generalised over the instance type's parts). *)
-                  let ground_ann m =
-                    let mt = List.assoc m fields in
-                    if Type_arity.mono_is_ground mt then Some (Mono mt) else None
+                  (* The type of the method for this instance. (Without it, a
+                     recursive method would be generalised over the instance
+                     type's parts, and one that only uses the others would be
+                     for every instance.) Its variables are its own. *)
+                  let method_ann m =
+                    let vars : (string * mono_type) list ref = ref [] in
+                    let fresh v =
+                      match List.assoc_opt v !vars with
+                      | Some t -> t
+                      | None ->
+                          let t = fresh_type_var () in
+                          vars := (v, t) :: !vars;
+                          t
+                    in
+                    let rec own (t : mono_type) : mono_type =
+                      match t with
+                      | TypeVar v -> fresh v
+                      | TCtorApp (v, ts) -> (
+                          match fresh v with
+                          | TypeVar v -> TCtorApp (v, List.map own ts)
+                          | _ -> t)
+                      | FunctionType (a, b) -> FunctionType (own a, own b)
+                      | CListType t -> CListType (own t)
+                      | VectorType ts -> VectorType (List.map own ts)
+                      | CTypeApp (n, ts) -> CTypeApp (n, List.map own ts)
+                      | RecordType fs -> RecordType (List.map (fun (n, t) -> (n, own t)) fs)
+                      | FixedPoint (n, t) -> FixedPoint (n, own t)
+                      | IntType | BoolType | StringType | CharType | UnitType | FloatType | TypeName _ -> t
+                    in
+                    Some (Mono (own (List.assoc m fields)))
                   in
                   let bind_chain ordered =
                     List.fold_right
                       (fun (m, e) acc ->
                         let intid = internal_tc_id dispatch_d m in
-                        if expr_refs_c_id intid e then
-                          EBindRec (CIdPat intid, ground_ann m, e, acc, None)
-                        else
-                          match e with
-                          | EFunction _ ->
-                              EBindRec (CIdPat intid, ground_ann m, e, acc, None)
-                          | _ -> EBind (CIdPat intid, ground_ann m, e, acc, None))
+                        match e with
+                        | EFunction _ -> EBindRec (CIdPat intid, method_ann m, e, acc, None)
+                        | _ when expr_refs_c_id m e -> EBindRec (CIdPat intid, method_ann m, e, acc, None)
+                        | _ -> EBind (CIdPat intid, method_ann m, e, acc, None))
                       ordered record
                   in
-                  match topo_dict_methods ~dispatch_d names condensed with
+                  match topo_dict_methods names condensed with
                   | Some ordered -> bind_chain ordered
                   | None ->
                       EBindMutRec
                         ( List.map
                             (fun (m, intid) ->
-                              let e0 = List.assoc m condensed in
-                              (CIdPat intid, None, e0, None, 0))
+                              (CIdPat intid, method_ann m, List.assoc m condensed, None, 0))
                             internals,
                           record )
                 in
@@ -1453,6 +1464,25 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
                         dict_for_instance ~class_name:dispatch_d inst_mono
                       in
                       let body = build_dict_expr dispatch_d field_types in
+                      (* To require a trait is to require those it requires: with
+                         [requires Monoid<w>], the methods can use [++] on a
+                         [w]. Only those whose methods are used are added. *)
+                      let requires_mono =
+                        let used c =
+                          match List.assoc_opt c classes with
+                          | None -> []
+                          | Some e ->
+                              List.filter_map
+                                (fun (m, _, owner, _) -> if expr_refs_c_id m body then Some owner else None)
+                                e.impl_spec
+                        in
+                        List.fold_left
+                          (fun acc (c, t) ->
+                            List.fold_left
+                              (fun acc owner -> if List.mem (owner, t) acc then acc else acc @ [ (owner, t) ])
+                              acc (used c))
+                          requires_mono requires_mono
+                      in
                       register_instance
                         {
                           inst_class = dispatch_d;

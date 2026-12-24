@@ -8179,7 +8179,7 @@ let mutually_recursive_types_complex_tests =
          ( "ast expr decl typechecks" >:: fun _ ->
            assert_program_typechecks
              {|
-             type rec Expr = | Var of Int | Call of (Expr, Expr) | Let of Decl * Expr
+             type rec Expr = | Var of Int | Call of (Expr, Expr) | Let of (Decl, Expr)
              and Decl = | VarDecl of (Int, Expr)
            |}
          );

@@ -1,0 +1,118 @@
+import "cell.forge"
+import "formula.forge"
+
+type Sheet = {
+  cells : Map<Ref_.T, (String, Formula)>,
+  values : Map<Ref_.T, Value>,
+  users : Map<Ref_.T, Set<Ref_.T>>,
+  computed : Int
+}
+
+let new_sheet : Sheet = {cells: Map.empty, values: Map.empty, users: Map.empty, computed: 0}
+
+let show_float x =
+  let n = float_to_int x in
+  if int_to_float n == x then int_to_str n
+  else let scaled = float_to_int (x *. 100.0 +. (if x < 0.0 then -0.5 else 0.5)) in
+    let sign = if scaled < 0 then "-" else "" in
+    let (whole, part) = (abs scaled / 100, abs scaled % 100) in
+    sign ^ int_to_str whole ^ "." ^ (if part < 10 then "0" else "") ^ int_to_str part
+
+let show_value v = case v do
+  | VNumber x -> show_float x
+  | VText s -> s
+  | VEmpty -> ""
+  | VError Cycle -> "#CYCLE"
+  | VError DivZero -> "#DIV/0"
+  | VError (BadType _) -> "#TYPE"
+  | VError BadRef -> "#REF"
+  | VError (Unknown _) -> "#NAME"
+
+let number v k = case v do
+  | VNumber x -> k x
+  | VEmpty -> k 0.0
+  | VError p -> VError p
+  | VText s -> VError (BadType s)
+
+let rec power x n = if n == 0 then 1.0 else if n < 0 then 1.0 /. power x (-n) else x *. power x (n - 1)
+
+let truth b = VNumber (if b then 1.0 else 0.0)
+
+let operate c a b = case (c, a, b) do
+  | (_, VError p, _) | (_, _, VError p) -> VError p
+  | ('&', _, _) -> VText (show_value a ^ show_value b)
+  | ('=', _, _) -> truth (a == b)
+  | ('<', VText s, VText t) -> truth (s < t)
+  | ('>', VText s, VText t) -> truth (s > t)
+  | _ -> number a (fn x -> number b (fn y ->
+      case c do
+      | '+' -> VNumber (x +. y)
+      | '-' -> VNumber (x -. y)
+      | '*' -> VNumber (x *. y)
+      | '/' -> if y == 0.0 then VError DivZero else VNumber (x /. y)
+      | '^' -> VNumber (power x (float_to_int y))
+      | '<' -> truth (x < y)
+      | '>' -> truth (x > y)
+      | _ -> VError (Unknown (char_to_str c))))
+
+let rec evaluate look e = case e do
+  | Number x -> VNumber x
+  | Text s -> VText s
+  | Cell r -> look r
+  | Range _ -> VError BadRef
+  | Negative a -> number (evaluate look a) (fn x -> VNumber (0.0 -. x))
+  | Op (c, a, b) -> operate c (evaluate look a) (evaluate look b)
+  | Apply {name: "IF", args: [c, a, b]} -> number (evaluate look c) (fn x -> evaluate look (if x != 0.0 then a else b))
+  | Apply {name, args} -> call look name (flat_map (spread look) args)
+and spread look e = case e do
+  | Range (a, b) -> map look (inside a b)
+  | _ -> [evaluate look e]
+and call look name vs =
+  let failed = find (fn v -> case v do | VError _ -> true | _ -> false) vs in
+  let numbers = flat_map (fn v -> case v do | VNumber x -> [x] | _ -> []) vs in
+  case (failed, name) do
+  | (Some e, _) -> e
+  | (_, "SUM") -> VNumber (reduce_left (+.) 0.0 numbers)
+  | (_, "COUNT") -> VNumber (int_to_float (list_length numbers))
+  | (_, "AVERAGE") ->
+    if numbers == [] then VError DivZero
+    else VNumber (reduce_left (+.) 0.0 numbers /. int_to_float (list_length numbers))
+  | (_, "MAX") -> (case maximum numbers do | Some x -> VNumber x | None -> VNumber 0.0)
+  | (_, "MIN") -> (case minimum numbers do | Some x -> VNumber x | None -> VNumber 0.0)
+  | (_, "SQRT") -> (case numbers do | [x] when x >= 0.0 -> VNumber (sqrt x) | _ -> VError (BadType "SQRT"))
+  | (_, "LEN") -> (case vs do | [v] -> VNumber (int_to_float (str_length (show_value v))) | _ -> VError (BadType "LEN"))
+  | _ -> VError (Unknown name)
+
+let look (sheet : Sheet) r = with_default VEmpty (Map.get r sheet.values)
+
+// Everything that depends on r, r first, in an order that computes each after
+// what it uses; and whether r depends on itself.
+let affected (sheet : Sheet) r =
+  let rec visit r (seen, order, path, cyclic) =
+    if Set.has r path then (seen, order, path, true)
+    else if Set.has r seen then (seen, order, path, cyclic)
+    else
+      let users = Set.to_list (with_default Set.empty (Map.get r sheet.users)) in
+      let start = (Set.insert r seen, order, Set.insert r path, cyclic) in
+      let (seen, order, _, cyclic) = reduce_left (fn acc -> fn u -> visit u acc) start users in
+      (seen, r :: order, path, cyclic) in
+  let (_, order, _, cyclic) = visit r (Set.empty, [], Set.empty, false) in
+  (order, cyclic)
+
+let recompute (sheet : Sheet) r : Sheet =
+  let (order, cyclic) = affected sheet r in
+  let step (s : Sheet) r : Sheet = case Map.get r s.cells do
+    | None -> {s with values = Map.remove r s.values}
+    | Some (_, f) -> {s with values = Map.insert r (evaluate (look s) f) s.values, computed = s.computed + 1} in
+  if cyclic then {sheet with values = reduce_left (fn m -> fn r -> Map.insert r (VError Cycle) m) sheet.values order}
+  else reduce_left step sheet order
+
+let set_cell (sheet : Sheet) r text : Option<Sheet> =
+  let old = case Map.get r sheet.cells do | Some (_, f) -> uses f | None -> Set.empty in
+  let unlink users u = Map.update u (fn s -> Set.remove r (with_default Set.empty s)) users in
+  let link users u = Map.update u (fn s -> Set.insert r (with_default Set.empty s)) users in
+  let users = Set.fold unlink sheet.users old in
+  if text == "" then Some (recompute {sheet with users = users, cells = Map.remove r sheet.cells} r)
+  else
+    read_cell text >>= fn f ->
+      Some (recompute {sheet with users = Set.fold link users (uses f), cells = Map.insert r (text, f) sheet.cells} r)

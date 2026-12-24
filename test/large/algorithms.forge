@@ -1,0 +1,424 @@
+// Classic algorithms with known answers.
+
+let failures = ref 0
+let expect name got wanted = {
+  if got == wanted then print ("ok   " ^ name ^ "\n")
+  else { failures := !failures + 1; print ("FAIL " ^ name ^ ": got " ^ show got ^ ", wanted " ^ show wanted ^ "\n") }
+}
+
+// ------------------------------------------------------------- binary heap
+
+mod Heap where
+  type Heap<a> = {items : Ref<Array<Option<a>>>, size : Ref<Int>, before : a -> a -> Bool}
+
+  let make before : Heap<a> = {items: ref (Array.make 4 None), size: ref 0, before: before}
+  let is_empty (h : Heap<a>) = !(h.size) == 0
+  let rec item (h : Heap<a>) i = case Array.get !(h.items) i do
+    | Some x -> x
+    | None -> { eprintln "empty slot"; exit 3; item h i }
+
+  let swap (h : Heap<a>) i j = {
+    let xs = !(h.items);
+    let t = Array.get xs i;
+    Array.set xs i (Array.get xs j);
+    Array.set xs j t
+  }
+
+  let push (h : Heap<a>) x = {
+    let n = !(h.size);
+    let xs = !(h.items);
+    (if n == Array.length xs then
+      h.items := Array.init (2 * n) (fn i -> if i < n then Array.get xs i else None)
+    else ());
+    Array.set !(h.items) n (Some x);
+    h.size := n + 1;
+    let rec up i =
+      if i == 0 then ()
+      else
+        let parent = (i - 1) / 2 in
+        if h.before (item h i) (item h parent) then { swap h i parent; up parent } else ();
+    up n
+  }
+
+  let pop (h : Heap<a>) =
+    if is_empty h then None
+    else {
+      let top = item h 0;
+      let n = !(h.size) - 1;
+      h.size := n;
+      swap h 0 n;
+      Array.set !(h.items) n None;
+      let rec down i = {
+        let least a b = if b < n && h.before (item h b) (item h a) then b else a;
+        let j = least (least i (2 * i + 1)) (2 * i + 2);
+        if j != i then { swap h i j; down j } else ()
+      };
+      (if n > 0 then down 0 else ());
+      Some top
+    }
+
+  let rec drain h = case pop h do | Some x -> x :: drain h | None -> []
+end
+
+let _ = {
+  let h = Heap.make (<);
+  for_each (Heap.push h) [5, 3, 8, 1, 9, 2, 7, 1];
+  expect "heap" (Heap.drain h) [1, 1, 2, 3, 5, 7, 8, 9];
+  let h = Heap.make (fn (a, _) -> fn (b, _) -> a > b);
+  for_each (Heap.push h) [(1, "low"), (9, "high"), (5, "mid")];
+  expect "heap of pairs" (map tuple_snd (Heap.drain h)) ["high", "mid", "low"]
+}
+
+// ------------------------------------------------------------------ graphs
+
+type Graph = {size : Int, edges : Array<List<(Int, Int)>>}
+
+let graph size edges = {
+  let table = Array.make size [];
+  for_each (fn (a, b, w) -> {
+    Array.set table a ((b, w) :: Array.get table a);
+    Array.set table b ((a, w) :: Array.get table b)
+  }) edges;
+  {size: size, edges: table}
+}
+
+let infinity = 1000000000
+
+let dijkstra (g : Graph) start = {
+  let distance = Array.make g.size infinity;
+  let previous = Array.make g.size (-1);
+  let queue = Heap.make (fn (a, _) -> fn (b, _) -> a < b);
+  Array.set distance start 0;
+  Heap.push queue (0, start);
+  let rec go () = case Heap.pop queue do
+    | None -> ()
+    | Some (d, a) when d > Array.get distance a -> go ()
+    | Some (d, a) -> {
+        for_each (fn (b, w) ->
+          if d + w < Array.get distance b then {
+            Array.set distance b (d + w);
+            Array.set previous b a;
+            Heap.push queue (d + w, b)
+          } else ()) (Array.get g.edges a);
+        go ()
+      };
+  go ();
+  (distance, previous)
+}
+
+let path previous target =
+  let rec go n acc = if n < 0 then acc else go (Array.get previous n) (n :: acc) in
+  go target []
+
+mod UnionFind where
+  let make n = (Array.init n (fn i -> i), Array.make n 1)
+  let rec root (parents, sizes) i = {
+    let p = Array.get parents i;
+    if p == i then i
+    else { let r = root (parents, sizes) p; Array.set parents i r; r }
+  }
+  let join_ sets a b = {
+    let (parents, sizes) = sets;
+    let (a, b) = (root sets a, root sets b);
+    if a == b then false
+    else {
+      let (small, big) = if Array.get sizes a < Array.get sizes b then (a, b) else (b, a);
+      Array.set parents small big;
+      Array.set sizes big (Array.get sizes small + Array.get sizes big);
+      true
+    }
+  }
+end
+
+let kruskal n edges =
+  let sets = UnionFind.make n in
+  let by_weight = sort_by (fn (_, _, a) -> fn (_, _, b) -> compare a b) edges in
+  filter (fn (a, b, _) -> UnionFind.join_ sets a b) by_weight
+
+let topological n edges =
+  let state = Array.make n 0 in
+  let next = Array.make n [] in
+  let rec visit order i = case Array.get state i do
+    | 2 -> Some order
+    | 1 -> None
+    | _ -> {
+        Array.set state i 1;
+        let result = reduce_left (fn o -> fn j -> o >>= fn o -> visit o j) (Some order) (Array.get next i);
+        Array.set state i 2;
+        fmap (fn o -> i :: o) result
+      } in
+  {
+    for_each (fn (a, b) -> Array.set next a (b :: Array.get next a)) edges;
+    reduce_left (fn o -> fn i -> o >>= fn o -> visit o i) (Some []) [0 ... n - 1]
+  }
+
+let _ = {
+  let edges = [(0, 1, 7), (0, 2, 9), (0, 5, 14), (1, 2, 10), (1, 3, 15), (2, 3, 11), (2, 5, 2), (3, 4, 6), (4, 5, 9)];
+  let (distance, previous) = dijkstra (graph 6 edges) 0;
+  expect "dijkstra" (Array.to_list distance) [0, 7, 9, 20, 20, 11];
+  expect "path" (path previous 4) [0, 2, 5, 4];
+  expect "spanning tree" (sum (map (fn (_, _, w) -> w) (kruskal 6 edges))) 33;
+  expect "topological" (topological 5 [(3, 1), (1, 0), (3, 2), (2, 0), (0, 4)]) (Some [3, 2, 1, 0, 4]);
+  expect "topological, a cycle" (topological 3 [(0, 1), (1, 2), (2, 0)]) None
+}
+
+// ---------------------------------------------------------------- numbers
+
+let rec gcd a b = if b == 0 then a else gcd b (a % b)
+
+let rec power_mod base n m =
+  if n == 0 then 1 % m
+  else
+    let half = power_mod (base * base % m) (n / 2) m in
+    if n % 2 == 1 then half * base % m else half
+
+let is_prime n =
+  let rec go d = d * d > n || (n % d != 0 && go (d + 1)) in
+  n >= 2 && go 2
+
+let factors n =
+  let rec go n d =
+    if n == 1 then []
+    else if d * d > n then [n]
+    else if n % d == 0 then d :: go (n / d) d
+    else go n (d + 1) in
+  go n 2
+
+// Big natural numbers: digits in base 10000, the lowest first
+mod Big where
+  let base = 10000
+  let rec from_int n = if n == 0 then [] else n % base :: from_int (n / base)
+  let add a b =
+    let rec go a b carry = case (a, b) do
+      | ([], []) -> if carry == 0 then [] else [carry]
+      | (x :: xs, []) | ([], x :: xs) -> let s = x + carry in s % base :: go xs [] (s / base)
+      | (x :: xs, y :: ys) -> let s = x + y + carry in s % base :: go xs ys (s / base) in
+    go a b 0
+  let scale k a =
+    let rec go a carry = case a do
+      | [] -> from_int carry
+      | x :: xs -> let s = x * k + carry in s % base :: go xs (s / base) in
+    if k == 0 then [] else go a 0
+  let rec mul a b = case a do
+    | [] -> []
+    | x :: xs -> add (scale x b) (case mul xs b do | [] -> [] | rest -> 0 :: rest)
+  let text a = case reverse a do
+    | [] -> "0"
+    | first :: rest ->
+      let four n = let s = int_to_str n in join "" (replicate (4 - str_length s) "0") ^ s in
+      int_to_str first ^ join "" (map four rest)
+end
+
+let _ = {
+  expect "gcd" (gcd 1071 462) 21;
+  expect "power_mod" (power_mod 3 1000003 1000007) (reduce_left (fn a -> fn _ -> a * 3 % 1000007) 1 [1 ... 1000003]);
+  expect "primes" (list_length (filter is_prime [1 ... 10000])) 1229;
+  expect "factors" (factors 600851475143) [71, 839, 1471, 6857];
+  let factorial n = reduce_left (fn a -> fn k -> Big.scale k a) (Big.from_int 1) [1 ... n];
+  expect "50!" (Big.text (factorial 50)) "30414093201713378043612608166064768844377641568960512000000000000";
+  expect "big product" (Big.text (Big.mul (factorial 20) (factorial 20))) "5919012181389927685417441689600000000";
+  let rec fib n a b = if n == 0 then a else fib (n - 1) b (Big.add a b);
+  expect "fib 200" (Big.text (fib 200 (Big.from_int 0) (Big.from_int 1))) "280571172992510140037611932413038677189525"
+}
+
+// ------------------------------------------------------ dynamic programming
+
+let table rows columns x = Array.init rows (fn _ -> Array.make columns x)
+let cell t i j = Array.get (Array.get t i) j
+let put t i j x = Array.set (Array.get t i) j x
+
+let edit_distance a b = {
+  let (a, b) = (Array.from_list (string_to_list a), Array.from_list (string_to_list b));
+  let (n, m) = (Array.length a, Array.length b);
+  let t = table (n + 1) (m + 1) 0;
+  for_each (fn i -> put t i 0 i) [0 ... n];
+  for_each (fn j -> put t 0 j j) [0 ... m];
+  for_each (fn i -> for_each (fn j ->
+    let change = if Array.get a (i - 1) == Array.get b (j - 1) then 0 else 1 in
+    put t i j (min (cell t (i - 1) (j - 1) + change) (1 + min (cell t (i - 1) j) (cell t i (j - 1))))
+  ) [1 ... m]) [1 ... n];
+  cell t n m
+}
+
+let longest_common a b =
+  let rec go memo (xs, i) (ys, j) = case Map.get (i, j) !memo do
+    | Some r -> r
+    | None -> {
+        let r = case (xs, ys) do
+          | ([], _) | (_, []) -> (0, [])
+          | (x :: xs, y :: ys) ->
+            if x == y then let (n, l) = go memo (xs, i + 1) (ys, j + 1) in (n + 1, x :: l)
+            else
+              let (n1, l1) = go memo (xs, i + 1) (y :: ys, j) in
+              let (n2, l2) = go memo (x :: xs, i) (ys, j + 1) in
+              if n1 >= n2 then (n1, l1) else (n2, l2);
+        memo := Map.insert (i, j) r !memo;
+        r
+      } in
+  string_of_list (tuple_snd (go (ref Map.empty) (string_to_list a, 0) (string_to_list b, 0)))
+
+let knapsack items capacity = {
+  let best = Array.make (capacity + 1) 0;
+  for_each (fn (weight, value) ->
+    for_each (fn c -> if c >= weight then Array.set best c (max (Array.get best c) (Array.get best (c - weight) + value)) else ())
+      (reverse [0 ... capacity])) items;
+  Array.get best capacity
+}
+
+let _ = {
+  expect "edit distance" (edit_distance "kitten" "sitting", edit_distance "" "abc", edit_distance "same" "same") (3, 3, 0);
+  expect "common subsequence" (longest_common "AGGTABQWERTY" "GXTXAYBWEXRTY") "GTABWERTY";
+  expect "knapsack" (knapsack [(12, 4), (2, 2), (1, 1), (1, 2), (4, 10)] 15) 15;
+  expect "coins" (let ways = Array.make 101 0 in {
+    Array.set ways 0 1;
+    for_each (fn c -> for_each (fn i -> Array.set ways i (Array.get ways i + Array.get ways (i - c))) [c ... 100]) [1, 5, 10, 25, 50];
+    Array.get ways 100
+  }) 292
+}
+
+// ------------------------------------------------------------------ search
+
+let queens n =
+  let safe row placed = all (fn (d, r) -> r != row && abs (r - row) != d) (zip [1 ... n] placed) in
+  let rec go k placed = if k == 0 then 1 else sum [go (k - 1) (r :: placed) | r <- [1 ... n], safe r placed] in
+  go n []
+
+let sudoku text = {
+  let board = Array.from_list (map (fn c -> char_to_int c - 48) (filter is_digit (string_to_list text)));
+  let allowed at d =
+    let (row, column) = (at / 9, at % 9) in
+    let corner = row / 3 * 27 + column / 3 * 3 in
+    all (fn i -> Array.get board (row * 9 + i) != d && Array.get board (i * 9 + column) != d
+      && Array.get board (corner + i / 3 * 9 + i % 3) != d) [0 ... 8];
+  let rec solve at =
+    if at == 81 then true
+    else if Array.get board at != 0 then solve (at + 1)
+    else any (fn d ->
+      allowed at d && {
+        Array.set board at d;
+        solve (at + 1) || { Array.set board at 0; false }
+      }) [1 ... 9];
+  let solved = solve 0;
+  (solved, join "" (map show (Array.to_list board)))
+}
+
+let life steps cells =
+  let step alive =
+    let near (x, y) = [(x + dx, y + dy) | dx <- [-1 ... 1], dy <- [-1 ... 1], dx != 0 || dy != 0] in
+    let counts = reduce_left (fn m -> fn p -> Map.update p (fn n -> with_default 0 n + 1) m) Map.empty
+      (flat_map near (Set.to_list alive)) in
+    Set.from_list [p | (p, n) <- Map.to_list counts, n == 3 || (n == 2 && Set.has p alive)] in
+  let rec go n alive = if n == 0 then alive else go (n - 1) (step alive) in
+  go steps (Set.from_list cells)
+
+let hanoi n =
+  let moves = ref 0 in
+  let rec go n a b c = if n == 0 then () else { go (n - 1) a c b; moves := !moves + 1; go (n - 1) c b a } in
+  { go n 'a' 'b' 'c'; !moves }
+
+let _ = {
+  expect "queens" (map queens [4, 5, 6, 7]) [2, 10, 4, 40];
+  expect "sudoku" (sudoku "530070000 600195000 098000060 800060003 400803001 700020006 060000280 000419005 000080079")
+    (true, "534678912672195348198342567859761423426853791713924856961537284287419635345286179");
+  let glider = [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)];
+  expect "life" (life 8 glider) (Set.from_list (map (fn (x, y) -> (x + 2, y + 2)) glider));
+  expect "hanoi" (hanoi 12) 4095
+}
+
+// ---------------------------------------------------------- floating point
+
+type Complex = {re : Float, im : Float} deriving Show
+let cadd (a : Complex) (b : Complex) : Complex = {re: a.re +. b.re, im: a.im +. b.im}
+let csub (a : Complex) (b : Complex) : Complex = {re: a.re -. b.re, im: a.im -. b.im}
+let cmul (a : Complex) (b : Complex) : Complex = {re: a.re *. b.re -. a.im *. b.im, im: a.re *. b.im +. a.im *. b.re}
+
+let sine x =
+  let rec go n term acc = if n > 40 then acc
+    else go (n + 2) (0.0 -. term *. x *. x /. int_to_float ((n + 1) * (n + 2))) (acc +. term) in
+  go 1 x 0.0
+let pi = 3.141592653589793
+let cosine x = sine (pi /. 2.0 -. x)
+
+let rec fft sign (xs : List<Complex>) : List<Complex> = case xs do
+  | [] | [_] -> xs
+  | _ ->
+    let rec halves l = case l do | a :: b :: rest -> let (e, o) = halves rest in (a :: e, b :: o) | rest -> (rest, []) in
+    let (evens, odds) = halves xs in
+    let (evens, odds) = (fft sign evens, fft sign odds) in
+    let n = int_to_float (list_length xs) in
+    let turned = map (fn (k, o) ->
+      let angle = sign *. 2.0 *. pi *. int_to_float k /. n in cmul {re: cosine angle, im: sine angle} o) (enumerate odds) in
+    zip_with cadd evens turned ++ zip_with csub evens turned
+
+let near a b = let d = a -. b in d < 0.000001 && d > -0.000001
+
+let solve_linear rows = {
+  let a = Array.from_list (map Array.from_list rows);
+  let n = Array.length a;
+  let size x = if x < 0.0 then 0.0 -. x else x;
+  for_each (fn i -> {
+    let best = reduce_left (fn b -> fn r -> if size (cell a r i) > size (cell a b i) then r else b) i [i ... n - 1];
+    let t = Array.get a i;
+    Array.set a i (Array.get a best);
+    Array.set a best t;
+    for_each (fn r -> if r == i then () else {
+      let k = cell a r i /. cell a i i;
+      for_each (fn c -> put a r c (cell a r c -. k *. cell a i c)) [i ... n]
+    }) [0 ... n - 1]
+  }) [0 ... n - 1];
+  map (fn i -> cell a i n /. cell a i i) [0 ... n - 1]
+}
+
+let newton f df x =
+  let rec go k x = if k == 0 then x else go (k - 1) (x -. f x /. df x) in
+  go 30 x
+
+let _ = {
+  let signal = map (fn x -> {re: x, im: 0.0}) [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+  let there = fft (-1.0) signal;
+  expect "fft" (near (list_head there).re 36.0 && near (list_nth there 1).im 9.65685424949238) true;
+  let back = map (fn (c : Complex) -> c.re /. 8.0) (fft 1.0 there);
+  expect "fft and back" (all (fn (a, (b : Complex)) -> near a b.re) (zip back signal)) true;
+  expect "linear" (all (fn (a, b) -> near a b) (zip (solve_linear [[2.0, 1.0, -1.0, 8.0], [-3.0, -1.0, 2.0, -11.0], [-2.0, 1.0, 2.0, -3.0]]) [2.0, 3.0, -1.0])) true;
+  expect "newton" (near (newton (fn x -> x *. x -. 2.0) (fn x -> 2.0 *. x) 1.0) (sqrt 2.0)) true;
+  expect "simpson" (near (let n = 1000 in let h = pi /. int_to_float n in
+    h /. 3.0 *. reduce_left (+.) 0.0 (map (fn i ->
+      (if i == 0 || i == n then 1.0 else if i % 2 == 1 then 4.0 else 2.0) *. sine (int_to_float i *. h)) [0 ... n])) 2.0) true
+}
+
+// ----------------------------------------------------------------- sorting
+
+let merge_sort xs = {
+  let xs = Array.from_list xs;
+  let n = Array.length xs;
+  let space = Array.copy xs;
+  let rec go lo hi = if hi - lo < 2 then () else {
+    let mid = (lo + hi) / 2;
+    go lo mid;
+    go mid hi;
+    let rec merge i j k = if k == hi then () else
+      if i < mid && (j >= hi || Array.get xs i <= Array.get xs j) then { Array.set space k (Array.get xs i); merge (i + 1) j (k + 1) }
+      else { Array.set space k (Array.get xs j); merge i (j + 1) (k + 1) };
+    merge lo mid lo;
+    for_each (fn k -> Array.set xs k (Array.get space k)) [lo ... hi - 1]
+  };
+  go 0 n;
+  Array.to_list xs
+}
+
+let rec quick_sort xs = case xs do
+  | [] -> []
+  | p :: rest -> let (small, large) = partition (fn x -> x < p) rest in quick_sort small ++ [p] ++ quick_sort large
+
+let heap_sort xs = let h = Heap.make (<) in { for_each (Heap.push h) xs; Heap.drain h }
+
+let _ = {
+  Random.seed 7;
+  let xs = map (fn _ -> Random.int 1000) [1 ... 2000];
+  let sorted = sort xs;
+  expect "merge sort" (merge_sort xs == sorted) true;
+  expect "quick sort" (quick_sort xs == sorted) true;
+  expect "heap sort" (heap_sort xs == sorted) true;
+  expect "strings" (merge_sort ["pear", "fig", "apple", "", "figs"]) ["", "apple", "fig", "figs", "pear"];
+  println (if !failures == 0 then "all right" else show !failures ^ " wrong")
+}

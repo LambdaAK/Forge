@@ -57,6 +57,9 @@ errors at compile time and run-time errors when the executable runs.
 \tc{duplicate method in impl of T} & a method defined twice in one \tc{impl} \\
 \tc{duplicate impl of T for X} & two \tc{impl}s of a trait for the same type \\
 \tc{type T is already defined} & a type declared twice in a program (one of the prelude can be replaced) \\
+\tc{a type's name must start with an upper-case letter: ...} & a type declared with a small letter, which would be a type variable \\
+\tc{only `Show`, `Eq` and `Ord` can be derived} & \tc{deriving} with another trait \\
+\tc{`deriving C` is for types with constructors ...} & \tc{deriving} after an alias \\
 \tc{constructor C appears twice in type T} & a sum type with a repeated constructor \\
 \tc{`k` is not a kind of macro parameter} & \tc{\$x:k} with an unknown kind \tc{k} \\
 \tc{unknown macro m!} & invocation of a macro that is not defined \\
@@ -147,4 +150,5 @@ instead: \texttt{runtime error: no pattern matched in
 \end{tabularx}
 \end{center}
 
-\noindent Section~\ref{sec:exhaustiveness} shows both.
+\noindent Each starts with the file and line of the \tc{case}.
+Section~\ref{sec:exhaustiveness} shows both.

@@ -1,0 +1,329 @@
+// Text tools: regular expressions, a Markdown converter, a line diff, CSV
+// reports, codes and ciphers.
+
+// ------------------------------------------------------ regular expressions
+
+mod Regex where
+  type Node =
+    | Char of Char
+    | Any
+    | OneOf of {negated : Bool, ranges : List<(Char, Char)>}
+    | Seq of List<Node>
+    | Alt of (Node, Node)
+    | Repeat of {node : Node, least : Int, most : Option<Int>}
+    | Group of (Int, Node)
+    | Start
+    | End
+  deriving Show, Eq
+
+  type Problem = | Unclosed of Char | Unexpected of Char | Nothing deriving Show, Eq
+
+  type Parsed<a> = | Good of (a, List<Char>, Int) | Bad of Problem deriving Show
+
+  let class_ c = case c do
+    | 'd' -> Some [('0', '9')]
+    | 'w' -> Some [('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')]
+    | 's' -> Some [(' ', ' '), ('\t', '\t'), ('\n', '\n')]
+    | _ -> None
+
+  let rec alternatives cs n = case sequence_ cs n [] do
+    | Good (a, '|' :: rest, n) ->
+      (case alternatives rest n do
+       | Good (b, rest, n) -> Good (Alt (a, b), rest, n)
+       | bad -> bad)
+    | result -> result
+  and sequence_ cs n acc = case cs do
+    | [] | '|' :: _ | ')' :: _ -> Good (Seq (reverse acc), cs, n)
+    | _ -> (case atom cs n do
+        | Good (a, rest, n) -> let (a, rest) = repeats a rest in sequence_ rest n (a :: acc)
+        | bad -> bad)
+  and repeats a cs = case cs do
+    | '*' :: rest -> repeats (Repeat {node: a, least: 0, most: None}) rest
+    | '+' :: rest -> repeats (Repeat {node: a, least: 1, most: None}) rest
+    | '?' :: rest -> repeats (Repeat {node: a, least: 0, most: Some 1}) rest
+    | '{' :: rest ->
+      let inside = string_of_list (take_while (fn c -> c != '}') rest) in
+      let after = drop 1 (drop_while (fn c -> c != '}') rest) in
+      (case map str_to_int (split "," inside) do
+       | [Some n] -> repeats (Repeat {node: a, least: n, most: Some n}) after
+       | [Some n, None] -> repeats (Repeat {node: a, least: n, most: None}) after
+       | [Some n, Some m] -> repeats (Repeat {node: a, least: n, most: Some m}) after
+       | _ -> (a, cs))
+    | _ -> (a, cs)
+  and atom cs n = case cs do
+    | '(' :: rest ->
+      (case alternatives rest (n + 1) do
+       | Good (a, ')' :: rest, m) -> Good (Group (n, a), rest, m)
+       | Good _ -> Bad (Unclosed '(')
+       | bad -> bad)
+    | '[' :: '^' :: rest -> set rest n true []
+    | '[' :: rest -> set rest n false []
+    | '.' :: rest -> Good (Any, rest, n)
+    | '^' :: rest -> Good (Start, rest, n)
+    | '$' :: rest -> Good (End, rest, n)
+    | '\\' :: c :: rest ->
+      Good (case class_ c do | Some ranges -> OneOf {negated: false, ranges: ranges} | None -> Char c, rest, n)
+    | c :: _ when contains c ['*', '+', '?'] -> Bad (Unexpected c)
+    | c :: rest -> Good (Char c, rest, n)
+    | [] -> Bad Nothing
+  and set cs n negated acc = case cs do
+    | ']' :: rest when acc != [] -> Good (OneOf {negated: negated, ranges: acc}, rest, n)
+    | '\\' :: c :: rest -> set rest n negated (with_default [(c, c)] (class_ c) ++ acc)
+    | a :: '-' :: b :: rest when b != ']' -> set rest n negated ((a, b) :: acc)
+    | c :: rest -> set rest n negated ((c, c) :: acc)
+    | [] -> Bad (Unclosed '[')
+
+  let compile text = case alternatives (string_to_list text) 1 do
+    | Good (r, [], _) -> Good (r, [], 0)
+    | Good (_, c :: _, _) -> Bad (Unexpected c)
+    | bad -> bad
+
+  // Backtracking, with what to do next as a function
+  let match_at node (text : Array<Char>) start =
+    let n = Array.length text in
+    let rec go node i groups next = case node do
+      | Char c -> i < n && Array.get text i == c && next (i + 1) groups
+      | Any -> i < n && Array.get text i != '\n' && next (i + 1) groups
+      | OneOf {negated, ranges} ->
+        i < n && any (fn (a, b) -> Array.get text i >= a && Array.get text i <= b) ranges != negated && next (i + 1) groups
+      | Seq [] -> next i groups
+      | Seq (x :: rest) -> go x i groups (fn i -> fn groups -> go (Seq rest) i groups next)
+      | Alt (a, b) -> go a i groups next || go b i groups next
+      | Group (k, a) -> go a i groups (fn j -> fn groups -> next j (Map.insert k (i, j) groups))
+      | Start -> i == 0 && next i groups
+      | End -> i == n && next i groups
+      | Repeat {node: a, least: least, most: most} ->
+        let rec times k i groups =
+          let more = case most do | Some m -> k < m | None -> true in
+          (more && go a i groups (fn j -> fn groups -> (j > i || k < least) && times (k + 1) j groups))
+            || (k >= least && next i groups) in
+        times 0 i groups in
+    let found = ref None in
+    if go node start Map.empty (fn i -> fn groups -> { found := Some (Map.insert 0 (start, i) groups); true }) then !found
+    else None
+
+  let find_all pattern text = case compile pattern do
+    | Bad _ -> []
+    | Good (r, _, _) ->
+      let cs = Array.from_list (string_to_list text) in
+      let rec go at = if at > Array.length cs then [] else case match_at r cs at do
+        | None -> go (at + 1)
+        | Some groups ->
+          let (a, b) = with_default (at, at) (Map.get 0 groups) in
+          Map.map_values (fn (a, b) -> str_slice text a (b - a)) groups :: go (if b > a then b else b + 1) in
+      go 0
+
+  let replace_all pattern make text = case compile pattern do
+    | Bad _ -> text
+    | Good (r, _, _) ->
+      let cs = Array.from_list (string_to_list text) in
+      let n = Array.length cs in
+      let rec go at = if at >= n then [] else case match_at r cs at do
+        | Some groups when case Map.get 0 groups do | Some (a, b) -> b > a | None -> false ->
+          let (_, b) = with_default (at, at + 1) (Map.get 0 groups) in
+          let piece k = case Map.get k groups do | Some (a, b) -> str_slice text a (b - a) | None -> "" in
+          make piece :: go b
+        | _ -> char_to_str (Array.get cs at) :: go (at + 1) in
+      join "" (go 0)
+end
+
+let show_matches pattern text =
+  print ("/" ^ pattern ^ "/ on " ^ text ^ ": " ^ show (map Map.values (Regex.find_all pattern text)) ^ "\n")
+
+let _ = {
+  show_matches "a+b" "aab ab b aaab";
+  show_matches "(\\w+)@(\\w+)\\.(com|org)" "mail bob@site.com or eve@lab.org, not x@y.net";
+  show_matches "[^aeiou ]{2,3}" "strengths and rhythms";
+  show_matches "^(a|ab)(c|bcd)$" "abcd";
+  show_matches "x*" "axxb";
+  show_matches "(a*)*b" "aaaaaaaaaaaaaaaaaac";
+  show_matches "[a-c\\d]+" "abc123xyz9";
+  println (map Regex.compile ["(a", "a)", "*a", "[ab", ""]);
+  println (Regex.compile "a|[^b-d]{2,}$");
+  print (Regex.replace_all "(\\d+)-(\\d+)" (fn g -> g 2 ^ "-" ^ g 1) "10-20, 3-4 and 5" ^ "\n")
+}
+
+// ----------------------------------------------------------------- Markdown
+
+type Block =
+  | Heading of (Int, String)
+  | Paragraph of List<String>
+  | Bullets of List<String>
+  | Code of List<String>
+  | Rule
+deriving Show, Eq
+
+let escape_html s = replace ">" "&gt;" (replace "<" "&lt;" (replace "&" "&amp;" s))
+
+let inline s =
+  escape_html s
+  |> Regex.replace_all "`([^`]+)`" (fn g -> "<code>" ^ g 1 ^ "</code>")
+  |> Regex.replace_all "\\*\\*([^*]+)\\*\\*" (fn g -> "<b>" ^ g 1 ^ "</b>")
+  |> Regex.replace_all "\\*([^*]+)\\*" (fn g -> "<i>" ^ g 1 ^ "</i>")
+  |> Regex.replace_all "\\[([^\\]]+)\\]\\(([^)]+)\\)" (fn g -> "<a href=\"" ^ g 2 ^ "\">" ^ g 1 ^ "</a>")
+
+let rec blocks ls = case ls do
+  | [] -> []
+  | "" :: rest -> blocks rest
+  | "---" :: rest -> Rule :: blocks rest
+  | "```" :: rest ->
+    Code (take_while ((!=) "```") rest) :: blocks (drop 1 (drop_while ((!=) "```") rest))
+  | l :: rest when starts_with "#" l ->
+    let level = list_length (take_while ((==) '#') (string_to_list l)) in
+    Heading (level, trim (str_slice l level (str_length l))) :: blocks rest
+  | l :: _ when starts_with "- " l ->
+    let item l = str_slice l 2 (str_length l - 2) in
+    Bullets (map item (take_while (starts_with "- ") ls)) :: blocks (drop_while (starts_with "- ") ls)
+  | _ ->
+    let plain l = l != "" && not (starts_with "#" l) && not (starts_with "- " l) && l != "---" && l != "```" in
+    Paragraph (take_while plain ls) :: blocks (drop_while plain ls)
+
+let html block =
+  let tag t s = "<" ^ t ^ ">" ^ s ^ "</" ^ t ^ ">" in
+  case block do
+  | Heading (n, s) -> tag ("h" ^ show n) (inline s)
+  | Paragraph ls -> tag "p" (inline (join " " ls))
+  | Bullets items -> tag "ul" (join "" (map (fn i -> tag "li" (inline i)) items))
+  | Code ls -> tag "pre" (escape_html (join "\n" ls))
+  | Rule -> "<hr>"
+
+let document = "# The *title*
+
+Some text with **bold**, *italics* and `a < b`
+over two lines & a [link](http://x.org/?a=1).
+---
+## List
+- one
+- two **three**
+
+```
+if a < b && c {
+}
+```
+last
+"
+
+let _ = for_each (fn b -> print (html b ^ "\n")) (blocks (lines document))
+
+// --------------------------------------------------------------------- diff
+
+type Edit<a> = | Keep of a | Add of a | Remove of a deriving Show, Eq
+
+let diff xs ys = {
+  let (a, b) = (Array.from_list xs, Array.from_list ys);
+  let (n, m) = (Array.length a, Array.length b);
+  let longest = Array.init (n + 1) (fn _ -> Array.make (m + 1) 0);
+  let at i j = Array.get (Array.get longest i) j;
+  let rec fill i j =
+    if i < 0 then ()
+    else if j < 0 then fill (i - 1) (m - 1)
+    else {
+      Array.set (Array.get longest i) j
+        (if Array.get a i == Array.get b j then 1 + at (i + 1) (j + 1) else max (at (i + 1) j) (at i (j + 1)));
+      fill i (j - 1)
+    };
+  fill (n - 1) (m - 1);
+  let rec walk i j =
+    if i < n && j < m && Array.get a i == Array.get b j then Keep (Array.get a i) :: walk (i + 1) (j + 1)
+    else if i < n && (j == m || at (i + 1) j >= at i (j + 1)) then Remove (Array.get a i) :: walk (i + 1) j
+    else if j < m then Add (Array.get b j) :: walk i (j + 1)
+    else [];
+  walk 0 0
+}
+
+let apply edits = flat_map (fn e -> case e do | Keep x | Add x -> [x] | Remove _ -> []) edits
+
+let _ = {
+  let old = lines "one\ntwo\nthree\nfour\nfive";
+  let new = lines "zero\none\nthree\nfour and a half\nfive\nsix";
+  let edits = diff old new;
+  for_each (fn e -> print (case e do | Keep l -> "  " ^ l | Add l -> "+ " ^ l | Remove l -> "- " ^ l ^ "") ) [];
+  for_each (fn e -> print ((case e do | Keep l -> "  " ^ l | Add l -> "+ " ^ l | Remove l -> "- " ^ l) ^ "\n")) edits;
+  println (apply edits == new, diff [1, 2] [1, 2], diff [] ['a'])
+}
+
+// -------------------------------------------------------------- CSV reports
+
+let csv_fields line =
+  let rec go cs field quoted acc = case (cs, quoted) do
+    | ([], _) -> reverse (string_of_list (reverse field) :: acc)
+    | ('"' :: '"' :: rest, true) -> go rest ('"' :: field) true acc
+    | ('"' :: rest, _) -> go rest field (not quoted) acc
+    | (',' :: rest, false) -> go rest [] false (string_of_list (reverse field) :: acc)
+    | (c :: rest, _) -> go rest (c :: field) quoted acc in
+  go (string_to_list line) [] false []
+
+type Sale = {who : String, item : String, count : Int, price : Float} deriving Show, Eq, Ord
+
+let read_sale line : Option<Sale> = case csv_fields line do
+  | [who, item, count, price] ->
+    str_to_int count >>= fn n -> str_to_float price >>= fn p -> Some {who: who, item: item, count: n, price: p}
+  | _ -> None
+
+let left n s = s ^ join "" (replicate (n - str_length s) " ")
+let right n s = join "" (replicate (n - str_length s) " ") ^ s
+
+let money x =
+  let cents = float_to_int (x *. 100.0 +. 0.5) in
+  let rec grouped n = if n < 1000 then show n
+    else grouped (n / 1000) ^ "," ^ (let s = show (n % 1000) in join "" (replicate (3 - str_length s) "0") ^ s) in
+  "$" ^ grouped (cents / 100) ^ "." ^ (if cents % 100 < 10 then "0" else "") ^ show (cents % 100)
+
+let _ = {
+  let source = "bob,pen,10,1.5\neve,\"desk, large\",2,349.99\nbob,\"3\"\" ruler\",4,2.25\nbad,line\neve,pen,1000,1.4\nann,lamp,x,3";
+  let rows = map (fn l -> (l, read_sale l)) (lines source);
+  let sales = flat_map (fn (_, s) -> case s do | Some s -> [s] | None -> []) rows;
+  for_each (fn (l, s) -> if s == None then print ("skipped: " ^ l ^ "\n") else ()) rows;
+  let add m (s : Sale) = Map.update s.who (fn old -> with_default 0.0 old +. int_to_float s.count *. s.price) m;
+  let totals = reduce_left add Map.empty sales;
+  for_each (fn (who, t) -> print (left 8 who ^ right 12 (money t) ^ "\n")) (Map.to_list totals);
+  for_each println (sort sales);
+  println (sort_by (fn (a : Sale) -> fn (b : Sale) -> compare b.count a.count) sales |> map (fn (s : Sale) -> s.item))
+}
+
+// --------------------------------------------------------- codes and ciphers
+
+let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+let rec base64 cs = case map char_to_int (take 3 cs) do
+  | [] -> ""
+  | [a] -> str_slice alphabet (a / 4) 1 ^ str_slice alphabet (a % 4 * 16) 1 ^ "=="
+  | [a, b] -> str_slice alphabet (a / 4) 1 ^ str_slice alphabet (a % 4 * 16 + b / 16) 1 ^ str_slice alphabet (b % 16 * 4) 1 ^ "="
+  | a :: b :: c :: _ ->
+    str_slice alphabet (a / 4) 1 ^ str_slice alphabet (a % 4 * 16 + b / 16) 1
+      ^ str_slice alphabet (b % 16 * 4 + c / 64) 1 ^ str_slice alphabet (c % 64) 1 ^ base64 (drop 3 cs)
+
+let caesar k s =
+  let turn low c = int_to_char (char_to_int low + (char_to_int c - char_to_int low + k + 26) % 26) in
+  string_of_list (map (fn c ->
+    if c >= 'a' && c <= 'z' then turn 'a' c else if c >= 'A' && c <= 'Z' then turn 'A' c else c) (string_to_list s))
+
+let roman n =
+  let rec go n table = case table do
+    | [] -> ""
+    | (value, text) :: rest -> if n >= value then text ^ go (n - value) table else go n rest in
+  go n [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+
+let run_lengths s =
+  let rec go cs = case cs do
+    | [] -> []
+    | c :: _ -> (c, list_length (take_while ((==) c) cs)) :: go (drop_while ((==) c) cs) in
+  go (string_to_list s)
+
+let wrap width text =
+  let add (done_, line) w =
+    if line == "" then (done_, w)
+    else if str_length line + 1 + str_length w <= width then (done_, line ^ " " ^ w)
+    else (line :: done_, w) in
+  let (done_, last) = reduce_left add ([], "") (words text) in
+  reverse (last :: done_)
+
+let _ = {
+  println (map (fn s -> base64 (string_to_list s)) ["", "f", "fo", "foo", "foobar", "Man is distinguished"]);
+  println (caesar 3 "Hello, xyz!", caesar (-3) (caesar 3 "Hello, xyz!"));
+  println (map roman [1, 4, 9, 14, 1994, 2026, 3999]);
+  println (run_lengths "aaabccdddd");
+  for_each (fn l -> print ("|" ^ left 20 l ^ "|\n")) (wrap 20 "the quick brown fox jumps over the lazy dog and an extraordinarily-long-word ends it");
+  let counts = reduce_left (fn m -> fn w -> Map.update w (fn n -> 1 + with_default 0 n) m) Map.empty
+    (words (to_lower "The cat and the dog and THE bird"));
+  println (sort_by (fn (_, a) -> fn (_, b) -> compare b a) (Map.to_list counts))
+}

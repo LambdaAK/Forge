@@ -711,20 +711,22 @@ let consumed (lst : char list) (rest : char list) : int =
 let separate_impl_methods (tokens : token list) : token list =
   let opens = function LParen | LBracket | LBrace -> true | _ -> false in
   let closes = function RParen | RBracket | RBrace -> true | _ -> false in
-  (* Parameters up to [=], at the brackets' depth [d]. *)
-  let rec equation d = function
+  (* Parameters up to [=], at the brackets' depth [d]. A line ends the search,
+     outside brackets: the [=] would be that of the method after this one. *)
+  let rec equation line d = function
+    | { line = l; _ } :: _ when d = 0 && l > line -> false
     | { token_type = Equals; _ } :: _ when d = 0 -> true
-    | { token_type = t; _ } :: rest when opens t -> equation (d + 1) rest
-    | { token_type = t; _ } :: rest when closes t -> d > 0 && equation (d - 1) rest
-    | { token_type = Id _ | Integer _ | FloatToken _ | Boolean _ | CharToken _ | StringToken _
+    | { token_type = t; _ } :: rest when opens t -> equation line (d + 1) rest
+    | { token_type = t; line; _ } :: rest when closes t -> d > 0 && equation line (d - 1) rest
+    | { token_type = Id _ | Integer _ | FloatToken _ | Boolean _ | CharToken _ | StringToken _ | Unit
         | WildcardPattern; _ } :: rest ->
-        equation d rest
-    | _ :: rest -> d > 0 && equation d rest
+        equation line d rest
+    | _ :: rest -> d > 0 && equation line d rest
     | [] -> false
   in
   let starts_method = function
-    | { token_type = Id _; _ } :: rest -> equation 0 rest
-    | { token_type = LParen; _ } :: _ :: { token_type = RParen; _ } :: rest -> equation 0 rest
+    | { token_type = Id _; line; _ } :: rest -> equation line 0 rest
+    | { token_type = LParen; _ } :: _ :: { token_type = RParen; line; _ } :: rest -> equation line 0 rest
     | _ -> false
   in
   (* [prev]: the token before. [depth]: of brackets, inside an [impl]'s body,
@@ -826,6 +828,18 @@ and read_types (close : token_type) (toks : token list) : (field_type list * tok
   | Some (t, { token_type = c; _ } :: rest) when c = close -> Some ([ t ], rest)
   | _ -> None
 
+(** The name of a constructor: it can be that of a basic type, as in
+    [| Int of Int]. *)
+let constructor_name : token_type -> string option = function
+  | Id s -> Some s
+  | IntegerType -> Some "Int"
+  | FloatType -> Some "Float"
+  | BooleanType -> Some "Bool"
+  | StringType -> Some "String"
+  | CharType -> Some "Char"
+  | UnitType -> Some "Unit"
+  | _ -> None
+
 type declared = {
   name : string;
   params : string list;
@@ -835,9 +849,12 @@ type declared = {
 (** The declarations after [type] or [type rec]. *)
 let rec read_declared (toks : token list) : (declared list * token list) option =
   let rec ctors acc = function
-    | { token_type = Pipe; _ } :: { token_type = Id c; _ } :: { token_type = Of; _ } :: rest -> (
-        match read_type rest with Some (t, rest) -> ctors ((c, Some t) :: acc) rest | None -> None)
-    | { token_type = Pipe; _ } :: { token_type = Id c; _ } :: rest -> ctors ((c, None) :: acc) rest
+    | { token_type = Pipe; _ } :: { token_type = c; _ } :: rest when constructor_name c <> None -> (
+        let c = Stdlib.Option.get (constructor_name c) in
+        match rest with
+        | { token_type = Of; _ } :: rest -> (
+            match read_type rest with Some (t, rest) -> ctors ((c, Some t) :: acc) rest | None -> None)
+        | rest -> ctors ((c, None) :: acc) rest)
     | rest -> Some (List.rev acc, rest)
   in
   let body name params rest =
@@ -875,6 +892,13 @@ let rec mentions (names : string list) (t : field_type) : bool =
   | Record fs -> List.exists (fun (_, t) -> mentions names t) fs
   | Arrow_type -> false
 
+(** Whether a record is written in [t]: it has no instance of its own. *)
+let rec has_record (t : field_type) : bool =
+  match t with
+  | Record _ -> true
+  | Named (("List" | "Option"), ts) | Tuple ts -> List.exists has_record ts
+  | Named _ | Arrow_type -> false
+
 let derived_show (group : declared list) : string =
   (* Instances are defined one after the other. The types of a group need each
      other, so these are printed by functions, and the instances call them. *)
@@ -884,7 +908,7 @@ let derived_show (group : declared list) : string =
   let sequence l = String.concat " ^ \", \" ^ " l in
   let rec print (t : field_type) (e : string) : string =
     match t with
-    | t when not (mentions mutual t) -> "show " ^ e
+    | t when not (mentions mutual t || has_record t) -> "show " ^ e
     | Named (n, _) when List.mem n mutual -> Printf.sprintf "__show_%s %s" n e
     | Named ((("List" | "Option") as n), [ t ]) ->
         let x = fresh () in
@@ -957,6 +981,22 @@ let derived_show (group : declared list) : string =
   in
   functions ^ String.concat "" (List.map instance group)
 
+(** The instances of [Eq] or [Ord] for a type: what [==] and [<] say. *)
+let derived_comparison (trait : string) (group : declared list) : string =
+  let instance d =
+    let head = if d.params = [] then d.name else Printf.sprintf "%s<%s>" d.name (String.concat ", " d.params) in
+    let needed =
+      if d.params = [] then ""
+      else " requires " ^ String.concat ", " (List.map (Printf.sprintf "%s<%s>" trait) d.params)
+    in
+    if d.body = `Other then
+      lex_error (Printf.sprintf "`deriving %s` is for types with constructors and for records" trait);
+    Printf.sprintf "impl %s for %s%s where %s end\n" trait head needed
+      (if trait = "Eq" then "(==) __x __y = __x == __y"
+       else "compare __x __y = if __x < __y then LT else if __x == __y then EQ else GT")
+  in
+  String.concat "" (List.map instance group)
+
 (** Replace each [deriving Show] by the definitions it stands for, whose
     tokens are at its place in the source. *)
 let expand_deriving (lex_source : string -> token list) (tokens : token list) : token list =
@@ -973,15 +1013,27 @@ let expand_deriving (lex_source : string -> token list) (tokens : token list) : 
             let rec before acc l = if l == rest' then List.tl acc else before (List.hd l :: acc) (List.tl l) in
             let typ = before (declared @ acc) after_rec in
             line_of_lex_error := d.line;
-            match rest' with
-            | ({ token_type = Id "Show"; _ } as s) :: rest' ->
-                (match rest' with
-                | { token_type = Comma; _ } :: _ -> lex_error "only `Show` can be derived"
-                | _ -> ());
-                let text = derived_show group in
-                let place t = { t with line = d.line; byte_start = s.byte_end; byte_end = s.byte_end } in
-                go (List.rev_append (List.map place (lex_source text)) typ) rest'
-            | _ -> lex_error "only `Show` can be derived")
+            (* [Show, Eq, Ord]: the traits, and the tokens after them *)
+            let rec traits acc = function
+              | ({ token_type = Id name; _ } as s) :: rest -> (
+                  if not (List.mem name [ "Show"; "Eq"; "Ord" ]) then
+                    lex_error "only `Show`, `Eq` and `Ord` can be derived";
+                  if List.mem_assoc name acc then lex_error (Printf.sprintf "`%s` is derived twice" name);
+                  let acc = (name, s) :: acc in
+                  match rest with
+                  | { token_type = Comma; _ } :: rest -> traits acc rest
+                  | rest -> (List.rev acc, rest))
+              | _ -> lex_error "only `Show`, `Eq` and `Ord` can be derived"
+            in
+            let derived, rest' = traits [] rest' in
+            (* An instance of [Ord] needs one of [Eq], which comes first. *)
+            let derived = List.stable_sort (fun (a, _) (b, _) -> compare (a = "Ord") (b = "Ord")) derived in
+            let definitions (name, s) =
+              let text = if name = "Show" then derived_show group else derived_comparison name group in
+              let place t = { t with line = d.line; byte_start = s.byte_end; byte_end = s.byte_end } in
+              List.map place (lex_source text)
+            in
+            go (List.rev_append (List.concat_map definitions derived) typ) rest')
         | _ -> go (t :: acc) rest)
     | t :: rest -> go (t :: acc) rest
   in

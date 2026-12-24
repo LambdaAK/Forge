@@ -201,7 +201,7 @@ let type_failure () : 'a type_check_result =
     the final solution of the definition and inserts the dictionaries. *)
 let evidence_logging = ref false
 
-let evidence_occurrences : (c_expr * (string * mono_type) list) list ref = ref []
+let evidence_occurrences : (c_expr * ((string * mono_type) list * mono_type)) list ref = ref []
 
 let evidence_bindings : (c_expr * (string * c_type) list) list ref = ref []
 
@@ -211,9 +211,9 @@ let joined_rows : (string * string, mono_type) Hashtbl.t = Hashtbl.create 64
     [generate_defn] (its full solution resolves the logged predicates). *)
 let last_defn_equations : type_equations ref = ref []
 
-let log_occurrence (node : c_expr) (preds : (string * mono_type) list) : unit =
+let log_occurrence (node : c_expr) (preds : (string * mono_type) list) (t : mono_type) : unit =
   if !evidence_logging && preds <> [] then
-    evidence_occurrences := (node, preds) :: !evidence_occurrences
+    evidence_occurrences := (node, (preds, t)) :: !evidence_occurrences
 
 (** {2 Types of every node}
 
@@ -917,7 +917,7 @@ and generate_e_id ?(node : c_expr = EUnit) (env : static_env) (x : string) :
   | Some sch when scheme_has_class_constraint sch ->
       let m, preds = instantiate_infer_scheme sch in
       pending_expression_class_preds := preds @ !pending_expression_class_preds;
-      log_occurrence node preds;
+      log_occurrence node preds m;
       return (m, [], [])
   | Some uninstantiated ->
       let t = instantiate uninstantiated in
@@ -1011,7 +1011,7 @@ and generate_class_method_app ?(node : c_expr = EUnit) (env : static_env)
     (mono_type * type_equations * type_env) type_check_result =
   let t_fun, preds = instantiate_infer_scheme sch in
   pending_expression_class_preds := preds @ !pending_expression_class_preds;
-  log_occurrence node preds;
+  log_occurrence node preds t_fun;
   let- t2, c2, _ = generate env type_env e2 in
   let result_type = fresh_type_var () in
   let app_constraint = (t_fun, FunctionType (t2, result_type)) in
@@ -3343,6 +3343,9 @@ let dict_param_counter = ref 0
 (** The instance dictionary whose body is being elaborated. *)
 let defining_dict : string option ref = ref None
 
+(** Its methods that have a local definition here. *)
+let defined_slots : string list ref = ref []
+
 let fresh_dict_param (cls : string) : string =
   incr dict_param_counter;
   Printf.sprintf "__dict_%s_%d" cls !dict_param_counter
@@ -3560,23 +3563,55 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
           (* [recs]: names of enclosing recursive constrained bindings and the
              dictionary arguments their self-references must pass. *)
           let locals : (string * c_type) list ref = ref [] in
+          let rec dictionary_head = function
+            | EApp (f, _) -> dictionary_head f
+            | EId (n, _) -> Some n
+            | _ -> None
+          in
+          (* The local definition [slot] of a method, at type [ty]: with the
+             dictionaries that its own scheme needs there. *)
+          let own_slot scope recs slot ty =
+            let apply args = List.fold_left (fun acc a -> EApp (acc, a)) (EId (slot, None)) args in
+            match (List.assoc_opt slot recs, List.assoc_opt slot !locals) with
+            | Some args, _ -> Some (apply args)
+            | None, Some sch ->
+                let rec body = function PolyType (_, t) | Constrained (_, t) -> body t | Mono t -> t in
+                let sub = match_scheme_ty [] (resolve_ty (body sch)) (resolve_ty ty) in
+                let args =
+                  List.filter_map
+                    (fun (cls, t) ->
+                      match resolve_ty t with
+                      | TypeVar v | TCtorApp (v, _) ->
+                          Some (Stdlib.Option.map (fun t -> dict_arg ~scope (cls, t)) (List.assoc_opt v sub))
+                      | _ -> None)
+                    (List.sort_uniq compare (reduce_preds ~static_env (scheme_preds sch)))
+                in
+                if List.mem None args then None else Some (apply (List.map Stdlib.Option.get args))
+            | None, None -> if List.mem slot !defined_slots then Some (apply []) else None
+          in
+          let define_slot = function
+            | CIdPat x when String.starts_with ~prefix:"__forge_tc_" x -> defined_slots := x :: !defined_slots
+            | _ -> ()
+          in
           let rec elab (scope : dict_scope) (recs : (string * c_expr list) list) (e : c_expr) :
               c_expr =
             let without names = List.filter (fun (n, _) -> not (List.mem n names)) recs in
             match e with
             | EId (x, _) -> (
                 match find_occ e with
-                | Some preds -> (
+                | Some (preds, occ_ty) -> (
                     match preds with
                     | [ (cls, ty) ] when is_class_method env_before cls x -> (
                         match
                           resolve_dictionary ~static_env ~scope (cls, resolve_ty ty)
                         with
-                        | Some (EId (dn, _)) when Some dn = !defining_dict ->
-                            (* A method of the (parameterless) dictionary being
-                               defined calls itself: refer to its local
-                               definition, the dictionary is not bound yet. *)
-                            EId (Condense.internal_tc_id cls x, None)
+                        | Some de when dictionary_head de = !defining_dict && !defining_dict <> None -> (
+                            (* A method of the dictionary being defined: refer
+                               to its local definition, the dictionary is not
+                               bound yet. *)
+                            match own_slot scope recs (Condense.internal_tc_id cls x) occ_ty with
+                            | Some slot -> slot
+                            | None -> EFieldAccess (de, x))
                         | Some de -> EFieldAccess (de, x)
                         | None -> EId (method_alias cls x, None))
                     | _ ->
@@ -3661,13 +3696,18 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                 | CIdPat x, Some [ (_, sch) ] when scheme_has_class_constraint sch ->
                     let params = dict_params_of sch in
                     let e1' = elab (scope_of params @ scope) (without names) e1 in
+                    define_slot p;
                     locals := (x, sch) :: !locals;
                     let e2' = elab scope (without names) e2 in
                     locals := List.remove_assoc x !locals;
                     EBind (p, t, wrap params e1', e2', r)
-                | _ -> EBind (p, t, elab scope recs e1, elab scope (without names) e2, r))
+                | _ ->
+                    let e1' = elab scope recs e1 in
+                    define_slot p;
+                    EBind (p, t, e1', elab scope (without names) e2, r))
             | EBindRec (p, t, e1, e2, r) -> (
                 let names = pat_bound p in
+                define_slot p;
                 match (p, find_binds e) with
                 | CIdPat x, Some [ (_, sch) ] when scheme_has_class_constraint sch ->
                     let params = dict_params_of sch in
@@ -3677,9 +3717,12 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                     let e2' = elab scope (without names) e2 in
                     locals := List.remove_assoc x !locals;
                     EBindRec (p, t, wrap params e1', e2', r)
-                | _ -> EBindRec (p, t, elab scope (without names) e1, elab scope (without names) e2, r))
+                | _ ->
+                    let e1' = elab scope (without names) e1 in
+                    EBindRec (p, t, e1', elab scope (without names) e2, r))
             | EBindMutRec (bs, body) ->
                 let names = List.concat_map (fun (p, _, _, _, _) -> pat_bound p) bs in
+                List.iter (fun (p, _, _, _, _) -> define_slot p) bs;
                 let schemes = Stdlib.Option.value (find_binds e) ~default:[] in
                 let params_of p =
                   match p with
@@ -3767,6 +3810,7 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
           match d with
           | CDefn ((CIdPat name as p), cs, a, body, r, n) ->
               defining_dict := if is_dict name then Some name else None;
+              defined_slots := [];
               let has_params, body' =
                 Fun.protect ~finally:(fun () -> defining_dict := None) (fun () ->
                     elab_binding ~is_rec:false p body)

@@ -1,0 +1,37 @@
+// Cells, references and formulas of the spreadsheet
+
+mod Ref_ where
+  type T = {column : Int, row : Int} deriving Show, Eq, Ord
+
+  let letter n = char_to_str (int_to_char (char_to_int 'A' + n))
+  let rec column_name n = if n < 26 then letter n else column_name (n / 26 - 1) ^ letter (n % 26)
+  let name (r : T) = column_name r.column ^ int_to_str (r.row + 1)
+
+  let parse text : Option<T> =
+    let cs = string_to_list (to_upper text) in
+    let (letters, digits) = (take_while is_letter cs, drop_while is_letter cs) in
+    if letters == [] || digits == [] || not (all is_digit digits) then None
+    else
+      let column = reduce_left (fn n -> fn c -> n * 26 + (char_to_int c - char_to_int 'A' + 1)) 0 letters - 1 in
+      case str_to_int (string_of_list digits) do
+      | Some n when n > 0 -> Some {column: column, row: n - 1}
+      | _ -> None
+end
+
+type rec Formula =
+  | Number of Float
+  | Text of String
+  | Cell of Ref_.T
+  | Range of (Ref_.T, Ref_.T)
+  | Apply of {name : String, args : List<Formula>}
+  | Op of (Char, Formula, Formula)
+  | Negative of Formula
+deriving Show, Eq
+
+type Value =
+  | VNumber of Float
+  | VText of String
+  | VError of Problem
+  | VEmpty
+and Problem = | Cycle | DivZero | BadType of String | BadRef | Unknown of String
+deriving Show, Eq

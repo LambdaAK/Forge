@@ -1,0 +1,45 @@
+import "sheet/cell.forge"
+import "sheet/formula.forge"
+import "sheet/engine.forge"
+
+let pad n s = let k = n - str_length s in if k > 0 then join "" (replicate k " ") ^ s else str_slice s 0 n
+
+let display (sheet : Sheet) =
+  let rows = map (fn (r, _) -> r.row) (Map.to_list sheet.cells) in
+  let columns = map (fn (r, _) -> r.column) (Map.to_list sheet.cells) in
+  case (maximum rows, maximum columns) do
+  | (Some rows, Some columns) -> {
+      print (pad 4 "" ^ join "" (map (fn c -> pad 10 (Ref_.column_name c)) [0 ... columns]) ^ "\n");
+      for_each (fn r ->
+        print (pad 4 (show (r + 1)) ^ join "" (map (fn c -> pad 10 (show_value (look sheet {column: c, row: r}))) [0 ... columns]) ^ "\n")
+      ) [0 ... rows]
+    }
+  | _ -> print "(empty)\n"
+
+let command (sheet : Sheet) line : Option<Sheet> =
+  case split " " (trim line) do
+  | ["show"] -> { display sheet; Some sheet }
+  | ["stats"] -> { print (show (Map.size sheet.cells) ^ " cells, " ^ show sheet.computed ^ " computed\n"); Some sheet }
+  | ["formula", name] ->
+    let shown = Ref_.parse name >>= fn r -> Map.get r sheet.cells >>= fn (text, f) -> Some (text ^ " is " ^ show f) in
+    { print (with_default "nothing there" shown ^ "\n"); Some sheet }
+  | ["get", name] -> { println (fmap (look sheet) (Ref_.parse name)); Some sheet }
+  | ["clear", name] -> (case Ref_.parse name do | Some r -> set_cell sheet r "" | None -> None)
+  | "set" :: name :: (rest) ->
+    (case Ref_.parse name >>= fn r -> set_cell sheet r (join " " rest) do
+     | Some s -> Some s
+     | None -> { print ("cannot set " ^ name ^ " to " ^ join " " rest ^ "\n"); Some sheet })
+  | [""] -> Some sheet
+  | "quit" :: _ -> None
+  | word :: _ -> { print ("? " ^ word ^ "\n"); Some sheet }
+  | [] -> Some sheet
+
+let rec loop sheet = case read_line () do
+  | None -> sheet
+  | Some line -> (case command sheet line do | Some s -> loop s | None -> sheet)
+
+let _ = {
+  let sheet = loop new_sheet;
+  println (Map.keys sheet.cells |> map Ref_.name);
+  println (map (fn n -> fmap Ref_.name (Ref_.parse n)) ["a1", "Z9", "AA10", "zz100", "A0", "1A", "", "B"])
+}

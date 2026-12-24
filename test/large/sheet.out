@@ -1,0 +1,59 @@
+             A         B         C         D
+   1      Item     Price     Count     Total
+   2       Pen      1.25        12        15
+   3      Book     19.90         3     59.70
+   4                                   74.70
+   5                                   67.23
+             A         B         C         D
+   1      Item     Price     Count     Total
+   2       Pen      1.25       100       125
+   3      Book     19.90         3     59.70
+   4                                  184.70
+   5                                  166.23
+14 cells, 18 computed
+=IF(D4>50, D4*0.9, D4) is Apply { name: IF, args: [Op (>, Cell { column: 3, row: 3 }, Number 50.0), Op (*, Cell { column: 3, row: 3 }, Number 0.9), Cell { column: 3, row: 3 }] }
+=B2*C2 is Op (*, Cell { column: 1, row: 1 }, Cell { column: 2, row: 1 })
+nothing there
+             A         B         C         D         E
+   1      Item     Price     Count     Total    #CYCLE
+   2       Pen      1.25       100       125    #CYCLE
+   3      Book     19.90         3     59.70    #CYCLE
+   4                                  184.70          
+   5                                  166.23          
+             A         B         C         D         E
+   1      Item     Price     Count     Total         6
+   2       Pen      1.25       100       125         5
+   3      Book     19.90         3     59.70         5
+   4                                  184.70          
+   5                                  166.23          
+cannot set G1 to =1+
+cannot set G1 to =(A1
+cannot set G2 to ="open
+cannot set A0 to 1
+             A         B         C         D         E         F
+   1      Item     Price     Count     Total         6    #DIV/0
+   2       Pen      1.25       100       125         5    #DIV/0
+   3      Book     19.90         3     59.70         5  Pen-Book
+   4                                  184.70                 520
+   5                                  166.23               31.04
+   6                                                       #TYPE
+   7                                                       #NAME
+   8                                                       #TYPE
+   9                                                      183.45
+Some (VError DivZero)
+Some (VError (BadType Pen))
+Some VEmpty
+             A         B         C         D         E         F
+   1      Item     Price     Count     Total         6    #DIV/0
+   2       Pen                 100         0         5    #DIV/0
+   3      Book     19.90         3     59.70         5  Pen-Book
+   4                                   59.70                 520
+   5                                   53.73               40.97
+   6                                                       #TYPE
+   7                                                       #NAME
+   8                                                       #TYPE
+   9                                                         100
+? bogus
+25 cells, 38 computed
+[A1, A2, A3, B1, B3, C1, C2, C3, D1, D2, D3, D4, D5, E1, E2, E3, F1, F2, F3, F4, F5, F6, F7, F8, F9]
+[Some A1, Some Z9, Some AA10, Some ZZ100, None, None, None, None]

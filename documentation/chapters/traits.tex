@@ -26,7 +26,8 @@ by \fc|List| and \fc|Option|, not by \fc|List<Int>|.
 \section{Implementing a trait}
 \index{impl@\texttt{impl}}
 \fc|impl Trait for Type where ... end| gives one equation per method, without
-\fc|let|, each starting a new line (or separated by commas), or none if the
+\fc|let|, each starting a new line, with everything before its \fc|=| on that
+line (or separated by commas), or none if the
 trait has a default for every method; an equation can use the method's parameters as
 patterns, like a function definition. The type can be concrete (\fc|Int|), a
 type constructor applied to variables (\fc|List<a>|, \fc|Option<a>|), or, for

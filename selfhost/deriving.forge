@@ -68,11 +68,15 @@ and read_types (close : Kind) (toks : List<Token>) : Option<(List<FieldType>, Li
 
 let rec read_constructors acc (toks : List<Token>) =
   case toks do
-  | {kind: Pipe} :: {kind: Id c} :: {kind: Of} :: rest ->
-      (case read_type rest do
-      | Some (t, rest) -> read_constructors ((c, Some t) :: acc) rest
-      | None -> None)
-  | {kind: Pipe} :: {kind: Id c} :: rest -> read_constructors ((c, None) :: acc) rest
+  // The name can be that of a basic type.
+  | {kind: Pipe} :: {kind: Id _ | IntegerType | BooleanType | StringType | CharType | UnitType | FloatType} :: rest ->
+      let c = with_default "" (constructor_name (list_head (list_tail toks)).kind) in
+      (case rest do
+      | {kind: Of} :: rest ->
+          (case read_type rest do
+          | Some (t, rest) -> read_constructors ((c, Some t) :: acc) rest
+          | None -> None)
+      | _ -> read_constructors ((c, None) :: acc) rest)
   | rest -> Some (Sum (reverse acc), rest)
 
 let read_body (toks : List<Token>) : Option<(Body, List<Token>)> =
@@ -114,6 +118,13 @@ let rec mentions names t =
   | Record fs -> any (fn (_, t) -> mentions names t) fs
   | Function -> false
 
+// Whether a record is written in t: it has no instance of its own.
+let rec has_record t =
+  case t do
+  | Record _ -> true
+  | Named ("List" | "Option", ts) | Tuple ts -> any has_record ts
+  | _ -> false
+
 type Derived =
   | Text of String
   | Cannot of String
@@ -131,7 +142,7 @@ let derived_show (group : List<Declared>) : Derived = {
 
   // An expression for the text of e, of type t
   let rec print_type t e =
-    if not (mentions mutual t) then "show " ^ e
+    if not (mentions mutual t || has_record t) then "show " ^ e
     else
       case t do
       | Named (n, _) when contains n mutual -> "__show_" ^ n ^ " " ^ e
@@ -201,6 +212,39 @@ let derived_show (group : List<Declared>) : Derived = {
   case !problem do | None -> Text text | Some message -> Cannot message
 }
 
+// The instances of Eq or Ord for a type: what == and < say
+let derived_comparison trait_name (group : List<Declared>) : Derived =
+  let instance (d : Declared) =
+    let head = if d.params == [] then d.name else d.name ^ "<" ^ join ", " d.params ^ ">" in
+    let needed =
+      if d.params == [] then ""
+      else " requires " ^ join ", " (map (fn p -> trait_name ^ "<" ^ p ^ ">") d.params)
+    in
+    "impl " ^ trait_name ^ " for " ^ head ^ needed ^ " where "
+      ^ (if trait_name == "Eq" then "(==) __x __y = __x == __y"
+         else "compare __x __y = if __x < __y then LT else if __x == __y then EQ else GT") ^ " end\n"
+  in
+  if any (fn (d : Declared) -> d.body == Other) group then
+    Cannot ("`deriving " ^ trait_name ^ "` is for types with constructors and for records")
+  else Text (join "" (map instance group))
+
+type Derivable =
+  | Traits of (List<(String, Int)>, List<Token>)  // each trait and where its name stops, and the tokens after
+  | Wrong of String
+
+// Show, Eq, Ord
+let rec read_traits acc (toks : List<Token>) =
+  case toks do
+  | {kind: Id ("Show" | "Eq" | "Ord"), stop: stop} :: rest ->
+      let name = case toks do | {kind: Id name} :: _ -> name | _ -> "" in
+      if any (fn (m, _) -> m == name) acc then Wrong ("`" ^ name ^ "` is derived twice")
+      else
+        let acc = (name, stop) :: acc in
+        (case rest do
+        | {kind: Comma} :: rest -> read_traits acc rest
+        | _ -> Traits (reverse acc, rest))
+  | _ -> Wrong "only `Show`, `Eq` and `Ord` can be derived"
+
 // Replace each "deriving Show" by the definitions it stands for, whose tokens
 // are at its place in the source. lex: from a source text to its tokens.
 let expand_deriving (lex : String -> Lexed) (tokens : List<Token>) : Lexed =
@@ -221,18 +265,25 @@ let expand_deriving (lex : String -> Lexed) (tokens : List<Token>) : Lexed =
         (case read_declared body do
         | Some (group, {kind: Id "deriving", line: line} :: rest) ->
             let typ = before (start ++ acc) body (list_length body - list_length rest - 1) in
-            (case rest do
-            | {kind: Id "Show"} :: {kind: Comma} :: _ -> Failed ("only `Show` can be derived", line)
-            | {kind: Id "Show", stop: place} :: rest ->
-                (case derived_show group do
-                | Cannot message -> Failed (message, line)
-                | Text text ->
-                    (case lex text do
-                    | Failed (message, _) -> Failed (message, line)
-                    | Tokens made ->
-                        let put acc (t : Token) = {kind: t.kind, line: line, start: place, stop: place} :: acc in
-                        go (reduce_left put typ made) rest))
-            | _ -> Failed ("only `Show` can be derived", line))
+            (case read_traits [] rest do
+            | Wrong message -> Failed (message, line)
+            | Traits (derived, rest) ->
+                // An instance of Ord needs one of Eq, which comes first.
+                let (last, first) = partition (fn (name, _) -> name == "Ord") derived in
+                let rec add acc derived =
+                  case derived do
+                  | [] -> go acc rest
+                  | (name, place) :: others ->
+                      case if name == "Show" then derived_show group else derived_comparison name group do
+                      | Cannot message -> Failed (message, line)
+                      | Text text ->
+                          case lex text do
+                          | Failed (message, _) -> Failed (message, line)
+                          | Tokens made ->
+                              let put acc (t : Token) = {kind: t.kind, line: line, start: place, stop: place} :: acc in
+                              add (reduce_left put acc made) others
+                in
+                add typ (first ++ last))
         | _ -> go (type_token :: acc) rest)
     | t :: rest -> go (t :: acc) rest
   in

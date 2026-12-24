@@ -1,0 +1,29 @@
+1 + 2 * 3 -> Plus (Lit 1, Times (Lit 2, Lit 3)) = Some 7
+ (1 + 2) * 3 - x -> Minus (Times (Plus (Lit 1, Lit 2), Lit 3), Var x) = Some -1
+let z = x * y; z * z + q -> LetIn (z, Times (Var x, Var y), Plus (Times (Var z, Var z), Var q)) = None
+let z = 2; let w = z + 1; w * z -> LetIn (z, Lit 2, LetIn (w, Plus (Var z, Lit 1), Times (Var w, Var z))) = Some 6
+1 + -> cannot parse
+x y -> cannot parse
+Node (Node (Leaf, o, Node (Leaf, r, Leaf)), f, Node (Leaf, g, Node (Leaf, e, Leaf)))
+[(100, o), (101, r), (102, f), (103, g), (104, e)]
+(5, 3, 510)
+(abc, [1, 2, 3], yxz)
+([(a, 7), (b, 8), (c, 9)], 10)
+Some [2, 4, 6]
+None
+Some 10
+(24, 6)
+Matrix [[20365011074, 12586269025], [12586269025, 7778742049]]
+Matrix [[{ re: 0.0, im: 1.0 }]]
+Matrix [[true, false], [false, true]]
+Matrix [[0.33333396911621094, 0.6666660308837891], [0.33333301544189453, 0.6666669845581055]]
+(Poly [1, 3, 3, 1], 27, Poly [-1, -3, -3, -1])
+Poly [Poly [0, 0, 1], Poly [0, 0], Poly [-1]]
+(Poly [1, 1], Poly [1, 1])
+(Sum 6, Max (Some 9), Max None)
+(8, [6, 3, 10, 5, 16, 8, 4, 2, 1])
+([Circle 2.0, Rect { w: 4.0, h: 7.0 }], 10.14159)
+(4, [1, 2, 3])
+ok   addition
+ok   lists
+FAIL wrong

@@ -1,6 +1,5 @@
-(executable
+(test
  (name test)
- (public_name Test)
  (modules test)
  (libraries Language ounit2 str))
 
@@ -19,6 +18,7 @@
  (deps
   (source_tree compiler_cases)
   (source_tree diff_cases)
+  (source_tree large)
   (source_tree ../programs)
   (source_tree ../examples)
   ../bin/interpreter.exe
@@ -141,6 +141,7 @@
   ../bin/forge.exe
   ../bin/forge_hover.exe
   ../bin/dump_min_ir.exe
+  (source_tree large)
   (source_tree ../prelude)
   (source_tree ../runtime))
  (action

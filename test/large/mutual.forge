@@ -1,0 +1,25 @@
+type Expr = | Num of Int | Fn of Lambda | App of (Expr, Expr) | Var of String | Block of List<Stmt>
+and Lambda = {param : String, body : Expr}
+and Stmt = | Let of {name : String, value : Expr} | Return of Expr
+deriving Show, Eq, Ord
+type Env = | Env of Map<String, Value>
+and Value = | IntV of Int | Closure of {env : Env, lambda : Lambda}
+let rec eval (Env env) e = case e do
+  | Num n -> Some (IntV n)
+  | Var x -> Map.get x env
+  | Fn l -> Some (Closure {env: Env env, lambda: l})
+  | App (f, a) -> eval (Env env) f >>= fn f -> eval (Env env) a >>= fn a -> (case f do
+      | Closure {env: Env inner, lambda: {param, body}} -> eval (Env (Map.insert param a inner)) body
+      | _ -> None)
+  | Block ss -> run (Env env) ss
+and run (Env env) ss = case ss do
+  | Let {name, value} :: rest -> eval (Env env) value >>= fn v -> run (Env (Map.insert name v env)) rest
+  | Return e :: _ -> eval (Env env) e
+  | [] -> None
+let text v = case v do | Some (IntV n) -> show n | Some (Closure _) -> "closure" | None -> "none"
+let k = Fn {param: "x", body: Fn {param: "y", body: Var "x"}}
+let _ = {
+  print (text (eval (Env Map.empty) (Block [Let {name: "k", value: k}, Return (App (App (Var "k", Num 1), Num 2))])) ^ "\n");
+  println (k, k == k, sort [Num 2, Var "a", Num 1, k]);
+  print (text (eval (Env Map.empty) (App (k, Num 1))) ^ text (eval (Env Map.empty) (Var "q")) ^ "\n")
+}
