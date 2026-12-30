@@ -338,17 +338,41 @@ let element (fc : fctx) (where : operand) (t : Min_ir.ty) (a : operand) (i : ope
   let place = slot fc where t a i in
   if t = Unit then ConstUnit else assign fc (HeapUnbox (t, place))
 
+(** What a comparison is for, as in the interpreter: [==], [<] and the others,
+    or [compare]. *)
+type comparison = Equality | Order | Total_order
+
+(** The method [m] of the program's own instance of [cls] for the type [t], if
+    there is one, and the value that says whether it is defined yet. *)
+let own_method (cls : string) (m : string) (t : Tast.ty) : (known * string) option =
+  match Hashtbl.find_opt Mono.own_functions (Mono.own_key cls m t) with
+  | Some (f, defined) -> Some (Hashtbl.find topfuns f, defined)
+  | None -> None
+
 (** [compare a b] for values of type [t]: negative, zero or positive
-    (positive too if a NaN decides it: only test [= 0], [< 0] and [<= 0]). *)
-let rec compare_values (fc : fctx) (t : Tast.ty) (a : operand) (b : operand) : operand =
+    (positive too if a NaN decides it: only test [= 0], [< 0] and [<= 0]).
+    [plain]: not in the way of [t]'s own instance, only of those inside. *)
+let rec compare_values ?(plain = false) (fc : fctx) (what : comparison) (t : Tast.ty) (a : operand) (b : operand) :
+    operand =
   match t with
-  | FloatType -> assign fc (Call ("ls_cmp_float", [ a; b ]))
+  | FloatType -> assign fc (Call ((if what = Total_order then "ls_compare_float" else "ls_cmp_float"), [ a; b ]))
   | StringType -> assign fc (Call ("strcmp", [ a; b ]))
   | UnitType -> ConstI64 0
-  | _ -> assign fc (Call (comparator t, [ a; b ]))
+  | _ -> assign fc (Call (comparator ~plain what t, [ a; b ]))
 
-and comparator (t : Tast.ty) : string =
-  let key = Mono.type_key t in
+and comparator ~(plain : bool) (what : comparison) (t : Tast.ty) : string =
+  let own =
+    if plain then None
+    else match what with Equality -> own_method "Eq" "==" t | Order | Total_order -> own_method "Ord" "compare" t
+  in
+  (* Without own instances, one function serves every comparison. *)
+  let key =
+    if Hashtbl.length Mono.own_functions = 0 then Mono.type_key t
+    else
+      (match what with Equality -> "= " | Order -> "< " | Total_order -> "compare ")
+      ^ (if own = None then "" else "own ") ^ Mono.type_key t
+  in
+  let compare_values fc t a b = compare_values fc what t a b in
   match Hashtbl.find_opt comparators key with
   | Some s -> s
   | None ->
@@ -366,6 +390,20 @@ and comparator (t : Tast.ty) : string =
         open_block fc no
       in
       let ret_nonzero (c : operand) = ret_if (assign fc (ICmp (Ne, c, ConstI64 0))) c in
+      (match own with
+      | None -> ()
+      | Some (f, defined) ->
+          let use = fresh "L" and early = fresh "L" in
+          close fc (BrCond (assign fc (GlobalLoad (global_sym defined, I1)), use, early));
+          open_block fc use;
+          let r = call fc f.k_sym [ la; lb ] (ity f.k_ret) in
+          (if what = Equality then (
+             ret_if r (ConstI64 0);
+             close fc (Ret (Some (ConstI64 1))))
+           else
+             (* [LT], [EQ] and [GT] have the numbers 0, 1 and 2. *)
+             close fc (Ret (Some (assign fc (Binop (Sub, assign fc (VariantTag r), ConstI64 1))))));
+          open_block fc early);
       (match t with
       | IntType | CharType ->
           ret_if (assign fc (ICmp (Slt, la, lb))) (ConstI64 (-1));
@@ -478,11 +516,11 @@ and map_entries (t : Tast.ty) (k : Tast.ty) (v : Tast.ty) (payload : Tast.ty) : 
     { name = sym; params = [ (m, RawPtr); (rest, List entry) ]; ret = List entry; entry = "entry"; blocks = finish fc };
   sym
 
-let equal_values (fc : fctx) (t : Tast.ty) (a : operand) (b : operand) : operand =
+let equal_values ?(plain = false) (fc : fctx) (t : Tast.ty) (a : operand) (b : operand) : operand =
   match t with
   | IntType | CharType | BoolType -> assign fc (ICmp (Eq, a, b))
   | UnitType -> ConstI1 true
-  | _ -> assign fc (ICmp (Eq, compare_values fc t a b, ConstI64 0))
+  | _ -> assign fc (ICmp (Eq, compare_values ~plain fc Equality t a b, ConstI64 0))
 
 (* ------------------------------------------------------------------------ *)
 (* Pattern matching                                                         *)
@@ -635,7 +673,7 @@ let prim_op (fc : fctx) (p : string) (tys : Tast.ty list) (vs : operand list) : 
   | ( ( "int_compare" | "str_compare" | "char_compare" | "bool_compare"
       | "unit_compare" ),
       [ a; b ] ) ->
-      assign fc (Call ("ls_ordering_of_cmp", [ compare_values fc (List.hd tys) a b ]))
+      assign fc (Call ("ls_ordering_of_cmp", [ compare_values fc Order (List.hd tys) a b ]))
   | _ -> unsupported ("internal: primitive " ^ p)
 
 let prim_wrappers : (string, known) Hashtbl.t = Hashtbl.create 16
@@ -915,31 +953,56 @@ and lower_bop fc env (t : Tast.ty) (op : c_bop) (a : expr) (b : expr) : operand 
       let av = lower fc env a in
       let bv = lower fc env b in
       let bin k = assign fc (Binop (k, av, bv)) in
+      let ordering what = assign fc (Call ("ls_ordering_of_cmp", [ compare_values ~plain:true fc what a.ty av bv ])) in
       let rel (c : icmp) (swap : bool) =
         match a.ty with
         | IntType | CharType -> assign fc (ICmp (c, (if swap then bv else av), if swap then av else bv))
         | _ ->
-            let r = if swap then compare_values fc a.ty bv av else compare_values fc a.ty av bv in
+            let r =
+              if swap then compare_values ~plain:true fc Order a.ty bv av
+              else compare_values ~plain:true fc Order a.ty av bv
+            in
             assign fc (ICmp (c, r, ConstI64 0))
       in
-      match op with
-      | CPlus -> bin Add
-      | CMinus -> bin Sub
-      | CMul -> bin Mul
-      | CDiv w -> divide fc "ls_idiv" w av bv
-      | CMod w -> divide fc "ls_imod" w av bv
-      | CCons -> assign fc (ListCons { elem_ty = ity a.ty; head = av; tail = bv })
-      | CConcat -> assign fc (Call ("str_concat", [ av; bv ]))
-      | CEQ -> equal_values fc a.ty av bv
-      | CNE -> (
-          match equal_values fc a.ty av bv with
-          | ConstI1 x -> ConstI1 (not x)
-          | eq -> assign fc (ICmp (Eq, eq, ConstI1 false)))
-      | CLT -> rel Slt false
-      | CLE -> rel Sle false
-      | CGE -> rel Sle true
-      | CGT -> rel Slt true
-      | CAnd | COr -> assert false)
+      let rec without_own op =
+        match op with
+        | CPlus -> bin Add
+        | CMinus -> bin Sub
+        | CMul -> bin Mul
+        | CDiv w -> divide fc "ls_idiv" w av bv
+        | CMod w -> divide fc "ls_imod" w av bv
+        | CCons -> assign fc (ListCons { elem_ty = ity a.ty; head = av; tail = bv })
+        | CConcat -> assign fc (Call ("str_concat", [ av; bv ]))
+        | CEQ -> equal_values ~plain:true fc a.ty av bv
+        | CNE -> (
+            match equal_values ~plain:true fc a.ty av bv with
+            | ConstI1 x -> ConstI1 (not x)
+            | eq -> assign fc (ICmp (Eq, eq, ConstI1 false)))
+        | CLT -> rel Slt false
+        | CLE -> rel Sle false
+        | CGE -> rel Sle true
+        | CGT -> rel Slt true
+        | CCompare -> ordering Total_order
+        | CPlain op -> without_own op
+        | CAnd | COr -> assert false
+      in
+      let own =
+        Stdlib.Option.bind (Forge_class_util.comparison_method op) (fun (cls, m) -> own_method cls m a.ty)
+      in
+      match own with
+      | None -> without_own op
+      | Some (f, defined) ->
+          let use = fresh "L" and early = fresh "L" and join = fresh "L" in
+          close fc (BrCond (assign fc (GlobalLoad (global_sym defined, I1)), use, early));
+          open_block fc use;
+          let r = call fc f.k_sym [ av; bv ] (ity f.k_ret) in
+          close fc (Br join);
+          open_block fc early;
+          let r' = without_own op in
+          let from = fc.label in
+          close fc (Br join);
+          open_block fc join;
+          phi fc t [ (use, r); (from, r') ])
 
 (** [\[a...b\]]: a loop consing from [b] down to [a]. *)
 and lower_range fc env a b =

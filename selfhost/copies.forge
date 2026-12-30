@@ -56,6 +56,17 @@ let (made_functions : Ref<List<(String, Typed)>>) = ref []
 let (made_steps : Ref<List<Computing>>) = ref []
 let (turn : Ref<Int>) = ref 0
 
+// The impls of Eq and Ord that the program has written are for the comparisons
+// too. compared: the comparisons in the copies that are still to be looked at,
+// each with its trait, the operator unless it is plain, and the type.
+let (has_own : Ref<Bool>) = ref false
+let (compared : Ref<List<(String, Option<String>, Mono)>>) = ref []
+
+// The functions that compare values of the types with such impls, by the keys,
+// each with the value that says whether the impl is defined yet
+let (own_methods : Ref<Map<String, (String, String)>>) = ref Map.empty
+let (turns_of_impls : Ref<Map<String, Int>>) = ref Map.empty
+
 let next_copy () = { copy_count := !copy_count + 1; !copy_count }
 let numbered n k = n ^ "@" ^ int_to_str k
 
@@ -94,6 +105,14 @@ let rec type_key t =
   | MTuple ts -> keys ts
   | MRecord (fs, _) -> "{" ^ join "," (map (fn (n, t) -> n ^ ":" ^ type_key t) fs) ^ "}"
   | _ -> "?"
+
+let own_key trait_name m t = trait_name ^ "." ^ m ^ " " ^ type_key t
+
+let note_comparison op t =
+  case trait_of_comparison op do
+  | Some trait_name when !has_own ->
+      compared := (trait_name, if is_plain op then None else Some op, t) :: !compared
+  | _ -> ()
 
 // What the variables in t stand for, when t is the type u
 let rec matched t u (types : Types) =
@@ -300,6 +319,12 @@ let rec copy (c : Around) (Typed_ (raw, s)) =
             let e = go e in same (YLet (plain p, [], e, go body))
           else local_value c t p names e body)
   | YLetRec (group, body) -> same (local_functions c group body)
+  | YOp (op, a, b, w) -> {
+      let a = go a;
+      let b = go b;
+      note_comparison op (type_of_typed a);
+      same (YOp (op, a, b, w))
+    }
   | _ -> same (map_parts go s)
 
 // The functions of a group that are not copied, or else those that are, for
@@ -432,9 +457,31 @@ and method c trait_name m raw t = {
         case instance_of trait_name !all_instances target do
         | Some i -> Some i
         | None -> if target == unit_m then instance_of trait_name !all_instances int_m else None;
-  let found_impl = case chosen do | Some (name, _) -> Map.get name !impls | None -> None;
-  case (chosen, found_impl) do
-  | (Some (_, found), Some place) ->
+  case chosen do
+  | Some (name, found) -> method_of_impl c name found trait_name m t
+  | None ->
+      // An impl of Eq that requires Eq<a> can be used by == for any a.
+      if contains trait_name ["Eq", "Ord"] && target != unit_m then any_comparison m target t
+      else no_impl trait_name t
+}
+
+and no_impl trait_name t =
+  fail ("the type at which `" ^ trait_name ^ "` is used is ambiguous here (add a type annotation)") (Typed_ (t, YNothing))
+
+and any_comparison op of_type t = {
+  let k = next_copy ();
+  let name n = Typed_ (of_type, YName (numbered n k, []));
+  let result = case t do | MFun (_, MFun (_, result)) -> result | _ -> bool_m;
+  let function n t body = Typed_ (t, YFunction (PatternOf (of_type, QName (numbered n k)), body));
+  note_comparison op of_type;
+  function "a" t (function "b" (MFun (of_type, result)) (Typed_ (result, YOp (op, name "a", name "b", ""))))
+}
+
+// The method m, of type t, of the impl with the record of that name. found: the
+// types for the variables in its head
+and method_of_impl c record_name found trait_name m t =
+  case Map.get record_name !impls do
+  | Some place ->
       let of_head types (v, u) =
         case find (fn (w, _) -> w == v) found do | Some (_, t) -> matched u t types | None -> types
       in
@@ -448,8 +495,88 @@ and method c trait_name m raw t = {
       | Some e ->
           copy {types_here: matched (type_of_typed e) t types, locals: Map.empty, seen_here: c.seen_here} e
       | None -> fail ("internal: no method " ^ m) (Typed_ (t, YNothing)))
-  | _ -> fail ("the type at which `" ^ trait_name ^ "` is used is ambiguous here (add a type annotation)") (Typed_ (t, YNothing))
+  | None -> no_impl trait_name t
+
+// ---------------------------------------------------------------------------
+// The program's own Eq and Ord
+
+let rec variables_in t =
+  let all_of ts = reduce_left (fn n -> fn t -> n + variables_in t) 0 ts in
+  case t do
+  | TVar _ -> 1
+  | THead (_, ts) -> 1 + all_of ts
+  | TCon (_, ts) | TTuple ts -> all_of ts
+  | TFun (a, b) -> all_of [a, b]
+  | TRecord fs -> all_of (map (fn (_, t) -> t) fs)
+
+// The program's impl of the trait for t: of more, the one for the fewest types
+let own_impl trait_name t =
+  let fitting (i : Instance) =
+    if i.own && i.trait_name == trait_name && Map.has i.record_name !impls then
+      (case fits_exactly i.head t do | Some found -> [(i, found)] | None -> [])
+    else []
+  in
+  let by_variables ((i : Instance), _) ((j : Instance), _) = compare (variables_in i.head) (variables_in j.head) in
+  case sort_by by_variables (flat_map fitting !all_instances) do
+  | first :: _ -> Some first
+  | [] -> None
+
+// The types of what a value of type t holds
+let types_inside t =
+  case t do
+  | MCon (n, ts) -> ts ++ flat_map (fn (_, t) -> case t do | Some t -> [ground [] t] | None -> []) (payloads n ts)
+  | MTuple ts -> ts
+  | MRecord (fs, _) -> map (fn (_, t) -> t) fs
+  | _ -> []
+
+// Copy the methods that the comparisons so far use, for the values compared
+// and for those inside them. seen: the types looked at
+let copy_own_methods (seen : Ref<Map<String, Bool>>) = {
+  let add_method trait_name m t =
+    case own_impl trait_name t do
+    | Some ((i : Instance), found) when not (Map.has (own_key trait_name m t) !own_methods) -> {
+        let k = next_copy ();
+        let result = if m == "compare" then MCon ("Ordering", []) else bool_m;
+        own_methods := Map.insert (own_key trait_name m t) (numbered "own" k, i.record_name) !own_methods;
+        turn := with_default 0 (Map.get i.record_name !turns_of_impls);
+        let c : Around = {types_here: [], locals: Map.empty, seen_here: !all_instances};
+        let of_one = MFun (t, result);
+        let f = method_of_impl c i.record_name found trait_name m (MFun (t, of_one));
+        let name n = Typed_ (t, YName (numbered n k, []));
+        let function n u body = Typed_ (u, YFunction (PatternOf (t, QName (numbered n k)), body));
+        let body = Typed_ (result, YApply (Typed_ (of_one, YApply (f, name "a")), name "b"));
+        made_functions := (numbered "own" k, function "a" (MFun (t, of_one)) (function "b" of_one body)) :: !made_functions
+      }
+    | _ -> ()
+  in
+  let rec look trait_name t =
+    let key = trait_name ^ " " ^ type_key t in
+    if Map.has key !seen then ()
+    else {
+      seen := Map.insert key true !seen;
+      add_method trait_name (if trait_name == "Eq" then "==" else "compare") t;
+      for_each (look trait_name) (types_inside t)
+    }
+  in
+  let one (trait_name, m, t) = {
+    case m do | Some m -> add_method trait_name m t | None -> ();
+    look trait_name t
+  } in
+  let rec each () =
+    case !compared do
+    | [] -> ()
+    | now -> { compared := []; for_each one now; each () }
+  in
+  each ()
 }
+
+// The steps that note when the impls in own_methods are defined
+let impls_defined () =
+  let step name : Computing = {
+    turn: with_default 0 (Map.get name !turns_of_impls),
+    pattern: PatternOf (bool_m, QName name), value: Typed_ (bool_m, YBool true)
+  } in
+  map step (distinct (map (fn (_, (_, name)) -> name) (Map.to_list !own_methods)))
 
 // ---------------------------------------------------------------------------
 // Programs
@@ -478,6 +605,7 @@ let add_place number instances d = {
   | TypedImpl (record_name, variables, own, record) -> {
       let trait_name = list_head (split "_" (str_slice record_name 13 (str_length record_name - 13)));
       impls := Map.insert record_name {variables: variables, record: record} !impls;
+      turns_of_impls := Map.insert record_name number !turns_of_impls;
       let rec parts (Typed_ (_, s)) =
         case s do
         | YLet (PatternOf (_, QName n), names, e, body) when is_function e -> {
@@ -501,6 +629,8 @@ let copies env (defns : List<(List<Instance>, TypedDefn)>) : Copies = {
   made_functions := []; made_steps := []; copy_count := 0;
   last_env := Some env;
   all_instances := env.instances;
+  has_own := any (fn (i : Instance) -> i.own) env.instances;
+  compared := []; own_methods := Map.empty; turns_of_impls := Map.empty;
   for_each (fn (i, (instances, d)) -> add_place i instances d) numbered_defns;
   let top instances : Around = {types_here: [], locals: Map.empty, seen_here: instances};
   let compute (i, (instances, d)) =
@@ -512,6 +642,8 @@ let copies env (defns : List<(List<Instance>, TypedDefn)>) : Copies = {
       }
     | _ -> ();
   for_each compute numbered_defns;
+  let seen = ref Map.empty;
+  copy_own_methods seen;
   // What no one uses is computed too.
   let compute_unused (i, (instances, d)) =
     case d do
@@ -527,6 +659,8 @@ let copies env (defns : List<(List<Instance>, TypedDefn)>) : Copies = {
         | _ -> ())
     | _ -> ();
   for_each compute_unused (reverse numbered_defns);
-  let in_turn = sort_by (fn (a : Computing) -> fn (b : Computing) -> compare a.turn b.turn) (reverse !made_steps);
+  copy_own_methods seen;
+  let steps = reverse !made_steps ++ impls_defined ();
+  let in_turn = sort_by (fn (a : Computing) -> fn (b : Computing) -> compare a.turn b.turn) steps;
   {functions: !made_functions, steps: in_turn}
 }

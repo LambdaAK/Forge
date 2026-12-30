@@ -210,7 +210,26 @@ let variant_payload v = part "{ i64, i8* }" (loaded "{ i64, i8* }" v) 1
 // ---------------------------------------------------------------------------
 // Comparing: negative, 0 or positive
 
-let rec comparison t a b =
+// The program's own impl of a comparison for values of the type t: its
+// function, and the value that says whether the impl is defined yet
+let own_method op t =
+  case trait_of_comparison op do
+  | Some trait_name when !has_own && not (is_plain op) ->
+      Map.get (own_key trait_name op t) !own_methods
+  | _ -> None
+
+// Call it for a and b, in a new block if the impl is defined. Then go on in the
+// block after, which is for when it is not.
+let use_own (function, defined) result t a b after = {
+  continue_if (set ("load i1, i1* " ^ symbol_of "value." defined)) after;
+  set ("call " ^ llvm result ^ " " ^ symbol_of "function." function ^ "(" ^ with_type t a ^ ", " ^ with_type t b ^ ")")
+}
+
+let ordering_m = MCon ("Ordering", [])
+
+// op: what it is for, as the values inside may have impls. It is ==, compare, or
+// < for all others.
+let rec comparison op t a b =
   let ordered u =
     let more = set ("icmp ugt " ^ u ^ " " ^ a ^ ", " ^ b) in
     let less = set ("icmp ult " ^ u ^ " " ^ a ^ ", " ^ b) in
@@ -227,16 +246,21 @@ let rec comparison t a b =
       difference (more, set ("icmp slt i64 " ^ a ^ ", " ^ b))
   | MCon ("Bool", []) -> difference (ordered "i1")
   | MCon ("Unit", []) -> "0"
-  | MCon ("Float", []) -> set ("call i64 @ls_cmp_float(double " ^ a ^ ", double " ^ b ^ ")")
+  | MCon ("Float", []) ->
+      set ("call i64 @" ^ (if without_plain op == "compare" then "ls_compare_float" else "ls_cmp_float") ^ "(double " ^ a ^ ", double " ^ b ^ ")")
   | MCon ("String", []) ->
       let c = set ("call i32 @ls_str_cmp(i8* " ^ a ^ ", i8* " ^ b ^ ")") in
       set ("sext i32 " ^ c ^ " to i64")
   | MFun _ -> { emit "call void @ls_compare_functions()"; "0" }
-  | _ -> set ("call i64 " ^ comparer t ^ "(" ^ with_type t a ^ ", " ^ with_type t b ^ ")")
+  | _ -> set ("call i64 " ^ comparer op t ^ "(" ^ with_type t a ^ ", " ^ with_type t b ^ ")")
 
 // The function that compares values of the type t
-and comparer t =
-  once ("compare " ^ type_key t) (fn note -> {
+and comparer op t =
+  let own = own_method (if op == "<" then "compare" else op) t in
+  // Without impls of the program's own, one function is for all.
+  let kind = if not !has_own then "" else (if own == None then without_plain op else "own " ^ op) ^ " " in
+  let comparison = comparison (without_plain op) in
+  once ("compare " ^ kind ^ type_key t) (fn note -> {
     let name = note ("@compare." ^ number ());
     let u = llvm t;
     // Return c unless it is 0.
@@ -253,7 +277,21 @@ and comparer t =
         (zip ts [0 ... list_length ts - 1]);
       emit "ret i64 0"
     };
-    define_function ("define internal i64 " ^ name ^ "(" ^ u ^ " %a, " ^ u ^ " %b)") (fn () ->
+    define_function ("define internal i64 " ^ name ^ "(" ^ u ^ " %a, " ^ u ^ " %b)") (fn () -> {
+      case own do
+      | Some own -> {
+          let after = new_label ();
+          (if op == "==" then
+            let equal = use_own own bool_m t "%a" "%b" after in
+            emit ("ret i64 " ^ set ("select i1 " ^ equal ^ ", i64 0, i64 1"))
+          else
+            // LT, EQ and GT have the numbers 0, 1 and 2.
+            let result = use_own own ordering_m t "%a" "%b" after in
+            emit ("ret i64 " ^ set ("sub i64 " ^ variant_number result ^ ", 1")));
+          start after
+        }
+      | None -> ();
+      let first = !here;
       case t do
       | MTuple ts -> fields ts
       | MRecord (fs, _) -> fields (map (fn (_, t) -> t) fs)
@@ -264,8 +302,8 @@ and comparer t =
           jump loop;
           start loop;
           let rest = number ();
-          let a = set ("phi i8* [ %a, %entry ], [ %rest.a." ^ rest ^ ", %again." ^ rest ^ " ]");
-          let b = set ("phi i8* [ %b, %entry ], [ %rest.b." ^ rest ^ ", %again." ^ rest ^ " ]");
+          let a = set ("phi i8* [ %a, %" ^ first ^ " ], [ %rest.a." ^ rest ^ ", %again." ^ rest ^ " ]");
+          let b = set ("phi i8* [ %b, %" ^ first ^ " ], [ %rest.b." ^ rest ^ ", %again." ^ rest ^ " ]");
           let has_a = set ("icmp ne i8* " ^ a ^ ", null");
           let has_b = set ("icmp ne i8* " ^ b ^ ", null");
           branch (set ("and i1 " ^ has_a ^ ", " ^ has_b)) more last;
@@ -300,7 +338,7 @@ and comparer t =
           let k = number ();
           jump loop;
           start loop;
-          let i = set ("phi i64 [ 0, %entry ], [ %next." ^ k ^ ", %again." ^ k ^ " ]");
+          let i = set ("phi i64 [ 0, %" ^ first ^ " ], [ %next." ^ k ^ ", %again." ^ k ^ " ]");
           let in_a = set ("icmp slt i64 " ^ i ^ ", " ^ length_of_a);
           let in_b = set ("icmp slt i64 " ^ i ^ ", " ^ length_of_b);
           branch (set ("and i1 " ^ in_a ^ ", " ^ in_b)) more last;
@@ -333,7 +371,8 @@ and comparer t =
           for_each one (payloads n ts);
           emit "ret i64 0"
         }
-      | _ -> emit "ret i64 0");
+      | _ -> emit "ret i64 0"
+    });
     name
   })
 
@@ -360,17 +399,41 @@ and map_entries t node_name k v =
     name
   })
 
+let ordering c = set ("call i8* @ls_ordering_of_cmp(i64 " ^ c ^ ")")
+
 let compared op t a b =
   let tests = [("==", "eq"), ("!=", "ne"), ("<", "slt"), (">", "sgt"), ("<=", "sle"), (">=", "sge")] in
-  let test = case find (fn (o, _) -> o == op) tests do | Some (_, test) -> test | None -> "eq" in
-  case t do
-  | MCon (("Int" | "Char"), []) -> set ("icmp " ^ test ^ " i64 " ^ a ^ ", " ^ b)
-  | MCon ("Bool", []) when op == "==" || op == "!=" -> set ("icmp " ^ test ^ " i1 " ^ a ^ ", " ^ b)
-  | _ ->
-      // A NaN is not less than, equal to or greater than anything.
-      if op == ">" || op == ">=" then
-        set ("icmp " ^ (if op == ">" then "slt" else "sle") ^ " i64 " ^ comparison t b a ^ ", 0")
-      else set ("icmp " ^ test ^ " i64 " ^ comparison t a b ^ ", 0")
+  let test = case find (fn (o, _) -> o == without_plain op) tests do | Some (_, test) -> test | None -> "eq" in
+  let own = own_method op t in
+  let op = without_plain op in
+  let what = if op == "==" || op == "!=" then "plain ==" else if op == "compare" then "plain compare" else "plain <" in
+  let plainly () =
+    case t do
+    | _ when op == "compare" -> ordering (comparison what t a b)
+    | MCon (("Int" | "Char"), []) -> set ("icmp " ^ test ^ " i64 " ^ a ^ ", " ^ b)
+    | MCon ("Bool", []) when op == "==" || op == "!=" -> set ("icmp " ^ test ^ " i1 " ^ a ^ ", " ^ b)
+    | _ ->
+        // A NaN is not less than, equal to or greater than anything.
+        if op == ">" || op == ">=" then
+          set ("icmp " ^ (if op == ">" then "slt" else "sle") ^ " i64 " ^ comparison what t b a ^ ", 0")
+        else set ("icmp " ^ test ^ " i64 " ^ comparison what t a b ^ ", 0")
+  in
+  case own do
+  | None -> plainly ()
+  | Some own -> {
+      let result = if op == "compare" then ordering_m else bool_m;
+      let after = new_label ();
+      let join = new_label ();
+      let used = use_own own result t a b after;
+      let block = !here;
+      jump join;
+      start after;
+      let other = plainly ();
+      let last = !here;
+      jump join;
+      start join;
+      phi (llvm result) [(block, used), (last, other)]
+    }
 
 // ---------------------------------------------------------------------------
 // Primitives
@@ -386,7 +449,6 @@ let primitive_arity n =
 let primitive n types args t =
   let given = join ", " (zip_with with_type types args) in
   let call name = set ("call " ^ llvm t ^ " @ls_" ^ name ^ "(" ^ given ^ ")") in
-  let ordering c = set ("call i8* @ls_ordering_of_cmp(i64 " ^ c ^ ")") in
   let type_of_first = list_head types in
   case (n, args) do
   | ("print", _) -> { emit ("call void @ls_print(" ^ given ^ ")"); "0" }
@@ -430,7 +492,7 @@ let primitive n types args t =
   | ("/.", [a, b]) -> set ("fdiv double " ^ a ^ ", " ^ b)
   | ("float_compare", _) -> ordering (set ("call i64 @ls_compare_float(" ^ given ^ ")"))
   | (_, [a, b]) when ends_with "_eq" n -> compared "==" type_of_first a b
-  | (_, [a, b]) when ends_with "_compare" n -> ordering (comparison type_of_first a b)
+  | (_, [a, b]) when ends_with "_compare" n -> ordering (comparison "plain <" type_of_first a b)
   | _ -> call n
 
 // ---------------------------------------------------------------------------

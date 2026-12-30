@@ -677,7 +677,11 @@ and condense_expr : expr -> c_expr = function
             (fun (pat, expr) ->
               let arm pat =
                 let p, check = condense_annotated_pat pat in
-                (p, check (condense_expr expr))
+                match condense_expr expr with
+                (* The arm must still be seen to have a guard. *)
+                | ETernary (guard, e, (EId (n, _) as next)) when String.equal n Env.next_arm ->
+                    (p, ETernary (check guard, e, next))
+                | e -> (p, check e)
               in
               match alternatives pat with
               | [ pat ] -> [ arm pat ]
@@ -891,8 +895,9 @@ and cons_from_list : c_expr list -> c_expr = function
   | e :: es -> EBop (CCons, e, cons_from_list es)
 
 (** Replace free [EId] keys in [sub] (mapping to arbitrary expressions). *)
-let rec subst_c_expr (sub : (string * c_expr) list) (e : c_expr) : c_expr =
-  let s = subst_c_expr sub in
+let rec subst_c_expr ?(op_of = fun _ op _ _ -> op) (sub : (string * c_expr) list) (e : c_expr) : c_expr =
+  let s = subst_c_expr ~op_of sub in
+  let subst_c_expr = subst_c_expr ~op_of in
   let remove_captured p =
     let bound = c_pat_bound_vars p in
     List.filter (fun (k, _) -> not (List.mem k bound)) sub
@@ -900,6 +905,7 @@ let rec subst_c_expr (sub : (string * c_expr) list) (e : c_expr) : c_expr =
   match e with
   | EId (x, _) -> (
       match List.assoc_opt x sub with
+      | Some (EId (y, None)) when String.equal x y -> e
       | Some e' -> e'
       | None -> e)
   | EApp (a, b) -> EApp (s a, s b)
@@ -917,7 +923,7 @@ let rec subst_c_expr (sub : (string * c_expr) list) (e : c_expr) : c_expr =
   | ETernary (a, b, c) -> ETernary (s a, s b, s c)
   | ESwitch (scr, brs, w) ->
       ESwitch (s scr, List.map (fun (p, e') -> (p, subst_c_expr (remove_captured p) e')) brs, w)
-  | EBop (op, a, b) -> EBop (op, s a, s b)
+  | EBop (op, a, b) -> EBop (op_of sub op a b, s a, s b)
   | EVector es -> EVector (List.map s es)
   | EListComprehension (e, gens) ->
       (* Each generator binds its names in the ones after it and in [e]. *)
@@ -936,6 +942,39 @@ let rec subst_c_expr (sub : (string * c_expr) list) (e : c_expr) : c_expr =
   | EListEnumeration (a, b) -> EListEnumeration (s a, s b)
   | (EBool _ | EString _ | EUnit | EInt _ | EChar _ | EFloat _ | ENil) as leaf
     -> leaf
+
+(** The method [meth] of an own instance of [cls], of which the program defines
+    the methods [defined]. Where it compares its two arguments with the operator
+    that it says the meaning of, as in [(==) a b = a == b] or in
+    [compare a b = if a < b then LT else ...], the values themselves are
+    compared ([CPlain]): the instance would use itself forever. *)
+let compares_own_arguments ~(cls : string) ~(defined : string list) (meth : string) (e : c_expr) : c_expr =
+  let itself op =
+    match comparison_method op with
+    | Some (c, m) ->
+        String.equal c cls
+        && (String.equal m meth
+           || ((String.equal meth "compare" || String.equal meth "==") && not (List.mem m defined)))
+    | None -> false
+  in
+  match e with
+  | EFunction (CIdPat a, _, EFunction (CIdPat b, _, _)) when not (String.equal a b) ->
+      let arguments sub x y =
+        match (x, y) with
+        | EId (x, _), EId (y, _) ->
+            ((String.equal x a && String.equal y b) || (String.equal x b && String.equal y a))
+            && List.mem_assoc x sub && List.mem_assoc y sub
+        | _ -> false
+      in
+      let op_of sub op x y = if itself op && arguments sub x y then CPlain op else op in
+      let rec body = function
+        | EFunction (p, t, e) when List.mem p [ CIdPat a; CIdPat b ] -> EFunction (p, t, body e)
+        | e ->
+            (* Each name stands for itself, where it is still the argument. *)
+            subst_c_expr ~op_of [ (a, EId (a, None)); (b, EId (b, None)) ] e
+      in
+      body e
+  | e -> e
 
 let sanitize_method_internal (s : string) : string =
   let buf = Buffer.create (String.length s * 3) in
@@ -1343,8 +1382,29 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
                   entry.impl_spec;
                 let dispatch_classes = [ cls ]
                 in
+                (* An instance that says how [==] or [<] compare *)
+                let own =
+                  let compares m result =
+                    match List.find_opt (fun (n, _, _, _) -> String.equal n m) entry.impl_spec with
+                    | Some (_, mt, d, _) ->
+                        String.equal d cls && subst mt = FunctionType (inst_mono, FunctionType (inst_mono, result))
+                    | None -> false
+                  in
+                  !defn_idx >= prelude_n
+                  &&
+                  match cls with
+                  | "Eq" -> compares "==" BoolType
+                  | "Ord" ->
+                      compares "compare" (CTypeApp ("Ordering", [])) || compares "compare" (TypeName "Ordering")
+                  | _ -> false
+                in
+                let derived = ref false in
                 let expr_for_method (meth : string) : c_expr =
                   match List.assoc_opt meth impls with
+                  | Some e when own ->
+                      let e = condense_expr e in
+                      (match e with EFunction (CIdPat "__x", _, _) -> derived := true | _ -> ());
+                      compares_own_arguments ~cls ~defined:impl_names meth e
                   | Some e -> condense_expr e
                   | None -> (
                       match
@@ -1483,8 +1543,16 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
                               acc (used c))
                           requires_mono requires_mono
                       in
+                      let own = own && not !derived in
+                      (match List.find_opt (fun (c, _) -> c <> "Eq" && c <> "Ord") requires_mono with
+                      | Some (c, _) when own ->
+                          failwith
+                            ("forge: impl of " ^ cls ^ " can only require Eq and Ord, not " ^ c
+                           ^ ": `==` and `<` use it for every type")
+                      | _ -> ());
                       register_instance
                         {
+                          inst_own = own;
                           inst_class = dispatch_d;
                           inst_head = inst_mono;
                           inst_dict = dict_name;

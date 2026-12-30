@@ -451,19 +451,129 @@ let rec map_entries (m : value) (rest : value list) : value list =
       map_entries l (VectorValue [ k; v ] :: map_entries r rest)
   | _ -> rest
 
-(** Structural comparison used by [==], [!=], [<], [<=], [>], [>=]:
-    lexicographic on tuples, lists and records (fields in name order);
-    constructors by declaration order, then payload. Comparing functions is
-    an error (as in OCaml).
+(** {2 The program's own [Eq] and [Ord]}
+
+    A comparison uses the instances the program has written, for the values it
+    is given and for those inside them. Types are gone here, so a value's shape
+    says which instance is for it. An instance counts once it is defined. *)
+
+type own_instance = {
+  own_class : string;
+  own_head : mono_type;
+  own_methods : (string * value) list;
+}
+
+(** Those with the fewest type variables first. *)
+let own_instances : own_instance list ref = ref []
+
+(** The type each constructor is of: its name, parameters, and the type of what
+    the constructor holds. *)
+let ctor_types : (string, string * string list * mono_type option) Hashtbl.t = Hashtbl.create 64
+
+(** Whether [v] can be of type [t]. Of a list, the first element is enough. *)
+let rec fits (v : value) (t : mono_type) : bool =
+  match (t, v) with
+  | (TypeVar _ | TCtorApp _), _ -> true
+  | IntType, IntegerValue _
+  | FloatType, FloatValue _
+  | BoolType, BooleanValue _
+  | StringType, StringValue _
+  | CharType, CharValue _
+  | UnitType, UnitValue
+  | ( FunctionType _,
+      ( FunctionClosure _ | RecursiveFunctionClosure _ | BuiltInFunction _ | TypeClassMethod _
+      | TypeClassMethodPending _ ) ) ->
+      true
+  | CListType t, ListValue vs | CTypeApp ("Array", [ t ]), ListValue vs -> ( match vs with [] -> true | v :: _ -> fits v t)
+  | CTypeApp ("Array", [ t ]), Elements vs -> Array.length vs = 0 || fits vs.(0) t
+  | CTypeApp ("Ref", [ t ]), Contents r -> fits !r t
+  | VectorType ts, VectorValue vs -> List.compare_lengths ts vs = 0 && List.for_all2 fits vs ts
+  | RecordType ts, RecordValue vs ->
+      let ts = List.filter (fun (f, _) -> not (String.equal f row_field)) ts in
+      List.compare_lengths ts vs = 0
+      && List.for_all (fun (f, t) -> match List.assoc_opt f vs with Some v -> fits v t | None -> false) ts
+  | FixedPoint (_, t), _ -> fits v t
+  | TypeName n, _ -> fits v (CTypeApp (n, []))
+  | CTypeApp (n, args), VariantValue (c, held) -> (
+      match Hashtbl.find_opt ctor_types c with
+      | Some (n', params, holds) when String.equal n n' -> (
+          match (held, holds) with
+          | Some v, Some t when List.compare_lengths params args = 0 ->
+              List.for_all (function TypeVar _ -> true | _ -> false) args
+              || fits_with (List.combine params args) v t
+          | _ -> true)
+      | _ -> false)
+  | _ -> false
+
+(** {!fits}, where the type variables of [t] stand for the types in [sub]. *)
+and fits_with (sub : (string * mono_type) list) (v : value) (t : mono_type) : bool =
+  let find x =
+    let is (p, _) = String.equal p x || String.equal ("$written(" ^ p ^ ")") x in
+    Stdlib.Option.map snd (List.find_opt is sub)
+  in
+  let rec put t =
+    match t with
+    | TypeVar x -> Stdlib.Option.value ~default:t (find x)
+    | FunctionType (a, b) -> FunctionType (put a, put b)
+    | VectorType ts -> VectorType (List.map put ts)
+    | CListType t -> CListType (put t)
+    | CTypeApp (n, ts) -> CTypeApp (n, List.map put ts)
+    | RecordType fs -> RecordType (List.map (fun (f, t) -> (f, put t)) fs)
+    | FixedPoint (n, t) -> FixedPoint (n, put t)
+    | t -> t
+  in
+  fits v (put t)
+
+(** The method [m] of the program's own instance of [cls] for [a] and [b]. *)
+let own_method (cls : string) (m : string) (a : value) (b : value) : value option =
+  match (!own_instances, a) with
+  | [], _ | _, (IntegerValue _ | StringValue _ | CharValue _ | BooleanValue _ | FloatValue _ | UnitValue) -> None
+  | all, _ ->
+      let is_for i =
+        String.equal i.own_class cls && fits a i.own_head && fits b i.own_head
+        &&
+        (* Two empty lists can be of any type. *)
+        match (a, b) with ListValue [], ListValue [] -> false | _ -> true
+      in
+      Stdlib.Option.bind (List.find_opt is_for all) (fun i -> List.assoc_opt m i.own_methods)
+
+exception Own_method_failed of eval_error
+
+(** Give a method two arguments ([eval_c_expr] is defined below). *)
+let call_method : (value -> value -> value -> value) ref = ref (fun _ _ _ -> UnitValue)
+
+(** What a comparison is for: [==], [<] and the others, or [compare]. *)
+type comparison = Equality | Order | Total_order
+
+(** The comparison used by [==], [!=], [<], [<=], [>], [>=]: in the way of the
+    values' own instance if there is one, else {!compare_parts}. *)
+let rec compare_values (what : comparison) (a : value) (b : value) : int =
+  let cls, m = match what with Equality -> ("Eq", "==") | Order | Total_order -> ("Ord", "compare") in
+  match own_method cls m a b with
+  | None -> compare_parts what a b
+  | Some f -> (
+      match !call_method f a b with
+      | BooleanValue equal -> if equal then 0 else 1
+      | VariantValue ("LT", _) -> -1
+      | VariantValue ("EQ", _) -> 0
+      | _ -> 1)
+
+(** Structural comparison: lexicographic on tuples, lists and records (fields
+    in name order); constructors by declaration order, then payload. Comparing
+    functions is an error (as in OCaml).
 
     A NaN is unordered: comparing it with anything, itself included, gives a
     positive result. Callers therefore only test [= 0], [< 0] and [<= 0], and
     get [>] and [>=] by swapping the operands, so that every operator except
-    [!=] is false on a NaN. *)
-let rec compare_values (a : value) (b : value) : int =
+    [!=] is false on a NaN. Only for [Total_order] is it equal to itself, and
+    below every other float. *)
+and compare_parts (what : comparison) (a : value) (b : value) : int =
+  let compare_values = compare_values what in
+  let compare_value_lists = compare_value_lists what in
   match (a, b) with
   | IntegerValue x, IntegerValue y -> Int64.compare x y
-  | FloatValue x, FloatValue y -> if x < y then -1 else if x = y then 0 else 1
+  | FloatValue x, FloatValue y ->
+      if what = Total_order then compare x y else if x < y then -1 else if x = y then 0 else 1
   | StringValue x, StringValue y -> compare x y
   | CharValue x, CharValue y -> compare x y
   | BooleanValue x, BooleanValue y -> compare x y
@@ -498,14 +608,14 @@ let rec compare_values (a : value) (b : value) : int =
       raise Compare_functions
   | _ -> compare a b
 
-and compare_value_lists (xs : value list) (ys : value list) : int =
+and compare_value_lists (what : comparison) (xs : value list) (ys : value list) : int =
   match (xs, ys) with
   | [], [] -> 0
   | [], _ -> -1
   | _, [] -> 1
   | x :: xt, y :: yt ->
-      let c = compare_values x y in
-      if c <> 0 then c else compare_value_lists xt yt
+      let c = compare_values what x y in
+      if c <> 0 then c else compare_value_lists what xt yt
 
 let resolve_tc_method_value (_env : env) (v : value) : value =
   (* Keep overloaded methods symbolic until we see call arguments. Eagerly
@@ -550,6 +660,7 @@ let global_dict_list : (string * value) list ref = ref []
 
 let reset_global_dicts () =
   Hashtbl.reset global_dicts;
+  own_instances := [];
   global_dict_list := []
 
 let is_instance_dict_name (name : string) : bool =
@@ -1237,18 +1348,27 @@ and eval_bop (op : c_bop) (e1 : c_expr) (e2 : c_expr) (env : env) :
           else IntegerValue (Int64.rem a b) |> return
       | CConcat, StringValue s1, StringValue s2 ->
           StringValue (s1 ^ s2) |> return
-      | (CEQ | CNE | CLT | CLE | CGT | CGE), a, b -> (
+      | (CEQ | CNE | CLT | CLE | CGT | CGE | CCompare | CPlain _), a, b -> (
+          let own =
+            match comparison_method op with Some (cls, m) -> own_method cls m a b | None -> None
+          in
+          let op = match op with CPlain op -> op | op -> op in
           match
-            match op with
-            | CEQ -> compare_values a b = 0
-            | CNE -> compare_values a b <> 0
-            | CLT -> compare_values a b < 0
-            | CLE -> compare_values a b <= 0
-            | CGT -> compare_values b a < 0
-            | _ -> compare_values b a <= 0
+            match (own, op) with
+            | Some f, _ -> !call_method f a b
+            | None, CEQ -> BooleanValue (compare_parts Equality a b = 0)
+            | None, CNE -> BooleanValue (compare_parts Equality a b <> 0)
+            | None, CLT -> BooleanValue (compare_parts Order a b < 0)
+            | None, CLE -> BooleanValue (compare_parts Order a b <= 0)
+            | None, CGT -> BooleanValue (compare_parts Order b a < 0)
+            | None, CGE -> BooleanValue (compare_parts Order b a <= 0)
+            | None, _ ->
+                let c = compare_parts Total_order a b in
+                VariantValue ((if c < 0 then "LT" else if c > 0 then "GT" else "EQ"), None)
           with
           | exception Compare_functions -> Error (OtherError "cannot compare functions")
-          | b -> BooleanValue b |> return)
+          | exception Own_method_failed e -> Error e
+          | v -> v |> return)
       | CCons, v, ListValue vs -> ListValue (v :: vs) |> return
       | _ -> Error (OtherError "eval_bop: unimplemented"))
 
@@ -1394,8 +1514,60 @@ and eval_defn (d : c_defn) (env : env) : env eval_result =
   match eval_defn_core d env with
   | Ok env' ->
       register_global_dicts env' env;
+      let* () = register_own_instance d in
       Ok env'
   | Error e -> Error e
+
+(** Let the operators use the instance that [d] defines, if it is one of the
+    program's own. *)
+and register_own_instance (d : c_defn) : unit eval_result =
+  match d with
+  | (CDefn (CIdPat name, _, _, _, _, _) | CDefnRec (CIdPat name, _, _, _, _, _)) when is_instance_dict_name name -> (
+      match
+        ( List.find_opt (fun i -> i.inst_own && String.equal i.inst_dict name) !Forge_class_util.instances,
+          Hashtbl.find_opt global_dicts name )
+      with
+      | Some i, Some dict -> (
+          (call_method :=
+             fun f a b ->
+               let result =
+                 let* f = apply_function_value [] f a in
+                 apply_function_value [] f b
+               in
+               match result with Ok v -> v | Error e -> raise (Own_method_failed e));
+          let rec given f = function
+            | [] -> return f
+            | (cls, _) :: rest ->
+                let* any = eval_c_expr (any_dict cls) [] in
+                let* f = apply_function_value [] f any in
+                given f rest
+          in
+          let* dict = given dict i.inst_requires in
+          match dict with
+          | RecordValue own_methods ->
+              let own = { own_class = i.inst_class; own_head = i.inst_head; own_methods } in
+              let others =
+                List.filter
+                  (fun o -> not (String.equal o.own_class own.own_class && o.own_head = own.own_head))
+                  !own_instances
+              in
+              let variables o = variables_in o.own_head in
+              own_instances := List.stable_sort (fun a b -> compare (variables a) (variables b)) (own :: others);
+              return ()
+          | _ -> return ())
+      | _ -> return ())
+  | _ -> return ()
+
+and mono_type_of_scheme (t : c_type) : mono_type =
+  match t with Mono t -> t | PolyType (_, t) | Constrained (_, t) -> mono_type_of_scheme t
+
+(** Note the constructors of a sum type: their order, and what they hold. *)
+and register_constructors ((name, params, ctors) : string * string list * (string * c_type option) list) : unit =
+  List.iteri
+    (fun i (c, holds) ->
+      Hashtbl.replace ctor_order c i;
+      Hashtbl.replace ctor_types c (name, params, Stdlib.Option.map mono_type_of_scheme holds))
+    ctors
 
 and eval_defn_core (d : c_defn) (env : env) : env eval_result =
   let rec backpatch_recursive_closures (new_bindings : env) (v : value) : unit =
@@ -1508,8 +1680,8 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
   | CTypeAlias _ ->
       (* doesn't do anything *)
       return []
-  | CSumType (_type_name, _type_params, constructors) ->
-      List.iteri (fun i (c, _) -> Hashtbl.replace ctor_order c i) constructors;
+  | CSumType (type_name, type_params, constructors) ->
+      register_constructors (type_name, type_params, constructors);
       (* Create constructor functions in the dynamic environment *)
       (* Each constructor is a function that creates a VariantValue *)
       (* For constructors with payload: function that takes payload and returns VariantValue *)
@@ -1538,8 +1710,8 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
           constructors
       in
       return constructor_bindings
-  | CSumTypeRec (_type_name, _type_params, constructors) ->
-      List.iteri (fun i (c, _) -> Hashtbl.replace ctor_order c i) constructors;
+  | CSumTypeRec (type_name, type_params, constructors) ->
+      register_constructors (type_name, type_params, constructors);
       (* Recursive sum types work the same way at runtime as regular sum types.
          The recursion is handled at the type level via FixedPoint. Constructors
          implicitly perform the "fold" operation, and pattern matching performs
@@ -1561,10 +1733,7 @@ and eval_defn_core (d : c_defn) (env : env) : env eval_result =
       in
       return constructor_bindings
   | CSumTypeRecMutRec types ->
-      List.iter
-        (fun (_, _, constructors) ->
-          List.iteri (fun i (c, _) -> Hashtbl.replace ctor_order c i) constructors)
-        types;
+      List.iter register_constructors types;
       (* Mutually recursive sum types work the same way at runtime as regular
          recursive sum types. Create constructor bindings for all types. *)
       let all_constructor_bindings =
@@ -1603,6 +1772,8 @@ and string_of_bop = function
   | CAnd -> "&&"
   | COr -> "||"
   | CCons -> "::"
+  | CCompare -> "compare"
+  | CPlain op -> string_of_bop op
 
 and string_of_pat = function
   | CUnitPat -> "()"

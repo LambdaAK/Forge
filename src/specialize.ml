@@ -764,12 +764,41 @@ let program (defs : c_defn list) : c_defn list =
     out := List.rev_append specs !out;
     out := d :: !out
   in
+  let any cls = "__forge_any_" ^ cls in
+  List.iter
+    (fun cls ->
+      Hashtbl.replace generics (any cls)
+        { g_base = any cls; g_params = []; g_body = Forge_class_util.any_dict cls; g_inst = true; g_sigma = []; g_n = 0 })
+    [ "Eq"; "Ord" ];
+  (* The operators use the methods of the program's own [Eq] and [Ord]. For
+     which types is only known later (in {!Mono}), so these are functions of
+     any type that the instance is for. *)
+  let emit_own name =
+    match
+      List.find_opt
+        (fun (i : Forge_class_util.instance) -> i.inst_own && String.equal i.inst_dict name)
+        !Forge_class_util.instances
+    with
+    | None -> ()
+    | Some i ->
+        let dict = { inst = name; args = List.map (fun (cls, _) -> { inst = any cls; args = [] }) i.inst_requires } in
+        let methods = Stdlib.Option.value ~default:[] (List.assoc_opt i.inst_class !Forge_class_util.class_methods) in
+        List.iter
+          (fun m ->
+            let x n = EId (n, None) in
+            let body = apply (method_ref dict m) [ x "__a"; x "__b" ] in
+            let f = EFunction (CIdPat "__a", None, EFunction (CIdPat "__b", None, body)) in
+            emit (CDefn (CIdPat (Forge_class_util.own_function name m), [], None, f, None, 0)))
+          methods;
+        emit (CDefn (CIdPat (Forge_class_util.own_defined name), [], None, EBool true, None, 0))
+  in
   List.iter
     (fun d ->
       match d with
       | (CDefn (CIdPat name, _, _, body, _, n) | CDefnRec (CIdPat name, _, _, body, _, n))
         when is_instance_name name || has_dict_params body ->
-          register name body n
+          register name body n;
+          emit_own name
       | CDefnMutRec ds when List.exists (fun (_, _, _, body, _, _) -> has_dict_params body) ds ->
           List.iter
             (fun (p, _, _, body, _, n) ->

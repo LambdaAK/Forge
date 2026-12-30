@@ -1242,6 +1242,34 @@ let nesting =
   ]
 
 (* What several long programs, written to look for bugs, turned up. *)
+(* [==] and [<] use a type's own [Eq] and [Ord]: see also large/comparisons.forge. *)
+let comparisons =
+  let k = "type K = | K of Int\nimpl Eq for K where (==) (K a) (K b) = " in
+  [
+    case "an own impl that fails" (k ^ "1 / (a - b) == 0 end\nlet () = println ([K 1] == [K 1])")
+      (Stops ("", "main.forge:2: runtime error: division by zero"));
+    case "an own impl for a function"
+      "type F = | F of (Int -> Int)\nimpl Eq for F where (==) (F f) (F g) = f 1 == g 1 end\n\
+       let () = println (F (fn x -> x) == F (fn x -> x * 1), [F (fn x -> x + 1)] != [F (fn x -> x)])\n\
+       let () = println (F (fn x -> x) < F (fn x -> x))"
+      (Stops ("(true, true)\n", "runtime error: cannot compare functions"));
+    case "an own impl that uses a polymorphic value"
+      "let empty = []\ntype H = | H of List<Int>\nimpl Eq for H where (==) (H a) (H b) = a == empty || b == empty end\n\
+       let eqs = {a: fn x -> fn y -> x == y}\nlet () = println (H [1] == H [], H [1] == H [1], eqs.a (H [1]) (H []))"
+      (Prints "(true, false, true)\n");
+    case "an own impl that requires another trait"
+      "type B<a> = | B of a\nimpl Eq for B<a> requires Show<a> where (==) (B a) (B b) = show a == show b end"
+      (Rejected "main.forge:2: impl of Eq can only require Eq and Ord, not Show: `==` and `<` use it for every type");
+    case "constructors of the same name are ordered by their own type"
+      "type A = | X | Y\nlet f () = X < Y\ntype B = | Y | X\nlet () = println (f (), X < Y)"
+      (Prints "(true, false)\n");
+    case "an annotation and a guard"
+      "type I = {own : Bool}\nlet g o =\n  case o do\n  | Some ((i : I), _) when i.own -> \"first\"\n\
+      \  | Some (_, (n : Int)) when n > 5 -> \"second\"\n  | Some _ -> \"third\"\n  | None -> \"none\"\n\
+       let () = println (g (Some ({own: true}, 1)), g (Some ({own: false}, 9)), g (Some ({own: false}, 1)), g None)"
+      (Prints "(first, second, third, none)\n");
+  ]
+
 let hunt =
   [
     case "fn, if and case after an operator"
@@ -1602,6 +1630,7 @@ let () =
            "arrays" >::: arrays;
            "more library" >::: more_library;
            "missing semicolons" >::: missing_semicolons;
+           "comparisons" >::: comparisons;
            "hunt" >::: hunt;
            "large programs" >::: large;
          ])

@@ -1,5 +1,5 @@
-// The comparison operators are structural and work on any type except
-// functions; the Eq and Ord traits expose the same comparisons as methods.
+// The comparison operators work on any type except functions; the Eq and Ord
+// traits have the same comparisons as methods.
 let () = println ((2, "b") > (2, "a"))
 let () = println ([1, 2] < [1, 2, 3])
 let () = println (compare 3 7)

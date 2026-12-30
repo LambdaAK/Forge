@@ -238,7 +238,8 @@ matches $v$, and is undefined otherwise.
 Section~\ref{sec:operators}: by value for numbers and characters,
 lexicographic for strings, lists and tuples, field by field (in name order)
 for records, by constructor declaration order and then payload for sum types,
-and undefined (a run-time error) for functions. A guard $c$ in a comprehension
+and undefined (a run-time error) for functions. Where a value's type has its
+own instance of \fc|Eq| or \fc|Ord|, that instance compares it instead. A guard $c$ in a comprehension
 keeps the current combination when $c \Downarrow \kw{true}$. When no rule
 applies --- division by zero, a failed \fc|case| or refutable \fc|let|, a
 comparison of functions --- evaluation stops with a run-time error.

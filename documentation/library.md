@@ -91,7 +91,7 @@ Each is also a function when written in parentheses: `(+)`, `(::)`.
 
 **Strings**: `^` (concatenation)
 
-**Comparison**: `==`, `!=`, `<`, `>`, `<=`, `>=` — structural, on values of any type except functions (records field by field, constructors in declaration order)
+**Comparison**: `==`, `!=`, `<`, `>`, `<=`, `>=` — on values of any type except functions: with the type's own `impl` of `Eq` or `Ord` if it has one, else structural (records field by field, constructors in declaration order)
 
 **Logical**: `&&`, `||`; the right side is evaluated only when needed
 

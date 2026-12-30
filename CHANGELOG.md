@@ -3,6 +3,18 @@
 Before version 1.0 the language can still change between versions. What changes, and how to update a program, is
 written here.
 
+## Not released yet
+
+- **Changed:** `==`, `!=`, `<`, `>`, `<=` and `>=` use a type's own `impl` of `Eq` or `Ord`, also for values inside
+  lists, tuples, records and other types. They used to compare the structure of values always. Types without such an
+  `impl`, and those with `deriving Eq, Ord`, are compared as before.
+  - To update a program: where `==` must compare everything in a value whose type has its own `impl` of `Eq`, compare
+    the parts, or derive `Eq` and give the other comparison a name of its own.
+  - An `impl` of `Eq` or `Ord` can now only require `Eq` and `Ord`.
+- **Fixed:** a `case` arm with both a type annotation and a guard, as in `| Some (x : Int) when x > 0 -> ...`. It gave
+  a false warning, and did not run.
+- **Fixed:** `forge run` could order the constructors of a type wrongly when another type has one with the same name.
+
 ## 0.3.0
 
 The first release with downloads, for Macs with Apple Silicon and for 64-bit Linux on Intel or AMD.
@@ -24,7 +36,7 @@ The first release with downloads, for Macs with Apple Silicon and for 64-bit Lin
 
 **Known gaps**
 
-- `==` and `<` compare the structure of values: they do not use your own `impl` of `Eq` or `Ord`.
+- `==` and `<` compare the structure of values: they do not use your own `impl` of `Eq` or `Ord`. (Fixed after 0.3.0.)
 - There is no `Result` type, and there are no `as` patterns.
 - The compiler written in Forge has no macros.
 - `forge build` needs Clang and the Boehm garbage collector. `forge run` and `forge repl` need nothing else.

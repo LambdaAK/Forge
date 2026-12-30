@@ -272,13 +272,14 @@ module Core = struct
     | EApp (f, x) -> node "apply" [ expr f; expr x ]
     | EBop (op, a, b) ->
         let at op w = op ^ "@" ^ quoted w in
-        let op =
-          match op with
+        let rec name = function
+          | CPlain op -> "plain " ^ name op
+          | CCompare -> "compare"
           | CPlus -> "+" | CMinus -> "-" | CMul -> "*" | CDiv w -> at "/" w | CMod w -> at "%" w
           | CEQ -> "==" | CNE -> "!=" | CLT -> "<" | CGT -> ">" | CLE -> "<=" | CGE -> ">="
           | CAnd -> "&&" | COr -> "||" | CCons -> "::" | CConcat -> "^"
         in
-        node op [ expr a; expr b ]
+        node (name op) [ expr a; expr b ]
     | EVector es -> node "tuple" (List.map expr es)
     | EListEnumeration (a, b) -> node "range" [ expr a; expr b ]
     | EListComprehension (e, gs) -> node "comprehension" [ expr e; arms gs ]
@@ -607,6 +608,29 @@ let _ = {
   println (G {v: Some 3});
   println (X {y: Some (Y [{x: X {y: None}}])})
 }
+|x};
+    {x|type I = {own : Bool}
+let g o =
+  case o do
+  | Some ((i : I), _) when i.own -> "first"
+  | Some (_, (n : Int)) when n > 5 -> "second"
+  | Some _ -> "third"
+  | None -> "none"
+let () = println (g (Some ({own: true}, 1)), g (Some ({own: false}, 9)), g (Some ({own: false}, 1)), g None)
+|x};
+    {x|type K = | K of Int
+impl Eq for K where (==) (K a) (K b) = 1 / (a - b) == 0 end
+let () = println ([K 1] == [K 3], [K 1] == [K 1])
+|x};
+    {x|let empty = []
+type H = | H of List<Int>
+impl Eq for H where (==) (H a) (H b) = a == empty || b == empty end
+let eqs = {a: fn x -> fn y -> x == y}
+let () = println (H [1] == H [], H [1] == H [1], eqs.a (H [1]) (H []))
+type F = | F of (Int -> Int)
+impl Eq for F where (==) (F f) (F g) = f 1 == g 1 end
+let () = println (F (fn x -> x) == F (fn x -> x * 1), {r: ref (F (fn x -> x))} == {r: ref (F (fn x -> x))})
+let () = println (F (fn x -> x) < F (fn x -> x))
 |x};
     {x|type Card = {rank : Int, suit : String} deriving Show
 impl Eq for Card where (==) a b = a == b end
@@ -1129,6 +1153,7 @@ let core_programs =
     "type E<a, b> = | L of a | R of b trait C<f> where val m : f<a> -> Int end impl C for E where m _ = 1 end"; "type E<a, b> = | L of a | R of b trait C<f> where val m : f<a> -> Int end impl C for E<Int> where m _ = 1 end";
     "trait D<f<_, _>> where val m : f<a, b> -> Int end impl D for [u] where m _ = 1 end impl D for Map where m _ = 1 end"; "trait A<a> where val x : a end trait B<a> requires A<a> where val y : a end impl B for Int where x = 1\n y = 2 end";
     "trait A<a> where val x : a end trait B<a> requires A<a> where val y : a end impl B for Int where y = 2 end"; "impl Show for Nope where show x = \"\" end impl Eq for (Int -> Int) where eq a b = true end";
+    "type B<a> = | B of a\nimpl Eq for B<a> requires Show<a> where (==) (B a) (B b) = show a == show b end";
     "impl Show for (a, b, c) requires Show<a>, Nope<b> where show x = \"\" end"; "trait T<a> where val (+++) : a -> a -> a end impl T for Int where (+++) a b = a + b end let x = 1 +++ 2";
     "let x = { trait T<a> where val x : a end; 1 }"; "let x = { impl Show for Int where show x = \"\" end; 1 }";
     (* imports *)
