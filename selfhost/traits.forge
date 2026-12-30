@@ -253,6 +253,22 @@ let record_of trait_name (methods : List<(String, Type_, Core)>) =
   | Some l -> reduce_right bind l record
   | None -> XLetRec (map (fn (m, t, e) -> (PName (inner m), Some (own_variables m t), e, None, 0)) methods, record)
 
+// The method m of an own impl of the trait, which defines those in defined.
+// Where it compares its two arguments with the operator that it says the
+// meaning of, as in (==) a b = a == b or in compare a b = if a < b then LT else
+// ..., the values themselves are compared: the impl would use itself forever.
+let compares_own_arguments trait_name defined m e =
+  let itself op =
+    trait_of_comparison op == Some trait_name
+      && (op == m || ((m == "compare" || m == "==") && not (contains op defined)))
+  in
+  case e do
+  | XFunction (PName a, t, XFunction (PName b, u, body)) when a != b ->
+      XFunction (PName a, t, XFunction (PName b, u, made_plain itself [a, b] body))
+  | _ -> e
+
+let is_derived e = case e do | XFunction (PName "__x", _, _) -> true | _ -> false
+
 let add_impl line (n, head, needs, given) (state : State) =
   case Map.get n state.traits do
   | None -> fail ("forge: impl for unknown trait '" ^ n ^ "' - declare the trait above this impl") state
@@ -286,13 +302,27 @@ let add_impl line (n, head, needs, given) (state : State) =
         | _ -> fail ("forge: impl of " ^ n ^ " is missing method: " ^ k.method) None;
       let bodies = map (fn (k : Method) -> (k, body k)) own;
       let types = map (fn (k : Method) -> (k.method, method_type info.parameter info.takes head k.signature)) own;
-      let value (((k : Method), e), (_, t)) = (k.method, t, case e do | Some e -> core e | None -> XUnit);
+      // Whether it says how == or < compare
+      let compares m result = any (fn (k, t) -> k == m && t == TFun (head, TFun (head, result))) types;
+      let own_impl =
+        line >= file_size
+          && ((n == "Eq" && compares "==" bool_t) || (n == "Ord" && compares "compare" (TCon ("Ordering", []))));
+      let value (((k : Method), e), (_, t)) =
+        let e = case e do | Some e -> core e | None -> XUnit in
+        (k.method, t, if own_impl && contains k.method names then compares_own_arguments n names k.method e else e);
       let name = instance_record n head;
       if any (fn (i : Instance) -> i.record_name == name) state.instances then
         fail ("forge: duplicate impl of " ^ n ^ " for " ^ shown_type head) ()
       else ();
-      let record = record_of n (map value (zip bodies types));
-      let instance = {trait_name: n, head: head, record_name: name, needs: needs};
+      let methods = map value (zip bodies types);
+      let record = record_of n methods;
+      let own_impl = own_impl && not (any (fn (m, _, e) -> contains m names && is_derived e) methods);
+      case find (fn (m, _) -> m != "Eq" && m != "Ord") needs do
+      | Some (m, _) when own_impl ->
+          fail ("forge: impl of " ^ n ^ " can only require Eq and Ord, not " ^ m
+            ^ ": `==` and `<` use it for every type") ()
+      | _ -> ();
+      let instance = {trait_name: n, head: head, record_name: name, needs: needs, own: own_impl};
       let defn = DLet (PName name, needs, Some (TRecord types), record, None, 0);
       {state with instances = instance :: state.instances, made = (line, defn) :: state.made}
     }

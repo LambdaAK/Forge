@@ -138,6 +138,12 @@ constrained function per tuple of dictionaries it is used with, and replaces
 each method of a known dictionary by that instance's implementation. No
 dictionaries remain at run time.
 
+The comparison operators do not add constraints. The interpreter looks for a
+type's own \fc|Eq| or \fc|Ord| by the shape of the values it compares. The
+native back end finds, once every type is known (\texttt{mono.ml}), the
+instances for the types compared and for those inside them, and its comparison
+functions call them.
+
 \section{Exhaustiveness}
 \label{sec:impl-exhaustiveness}
 

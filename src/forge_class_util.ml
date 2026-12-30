@@ -48,9 +48,60 @@ type instance = {
   inst_head : mono_type;
   inst_dict : string;
   inst_requires : (string * mono_type) list;
+  inst_own : bool;
+      (** an [impl] of [Eq] or [Ord] that the program has written, for the
+          operators to use: the prelude's and the derived ones do what [==]
+          and [<] do anyway *)
 }
 
 let instances : instance list ref = ref []
+
+(** The [Eq] or [Ord] of any type at all, whose methods are the operators
+    [==], [<], ... They compare each value in its type's own way, so an own
+    instance that requires [Eq<a>] can be given this whatever [a] is. *)
+let any_dict (cls : string) : c_expr =
+  let method_of (name, op) =
+    let x n = EId (n, None) in
+    (name, EFunction (CIdPat "__a", None, EFunction (CIdPat "__b", None, EBop (op, x "__a", x "__b"))))
+  in
+  ERecordLit
+    (List.map method_of
+       (match cls with
+       | "Eq" -> [ ("==", CEQ); ("!=", CNE) ]
+       | "Ord" -> [ ("compare", CCompare); ("<", CLT); ("<=", CLE); (">", CGT); (">=", CGE) ]
+       | _ -> invalid_arg "any_dict"))
+
+(** The trait's method that a comparison is. *)
+let comparison_method (op : c_bop) : (string * string) option =
+  match op with
+  | CEQ -> Some ("Eq", "==")
+  | CNE -> Some ("Eq", "!=")
+  | CLT -> Some ("Ord", "<")
+  | CLE -> Some ("Ord", "<=")
+  | CGT -> Some ("Ord", ">")
+  | CGE -> Some ("Ord", ">=")
+  | CCompare -> Some ("Ord", "compare")
+  | _ -> None
+
+(** In a compiled program: the function that is the method [m] of the own
+    instance [dict], and the value that is [true] once [dict] is defined (a
+    comparison computed before that does not use it). *)
+let own_function (dict : string) (m : string) : string = "__forge_own_" ^ dict ^ "_" ^ m
+
+let own_defined (dict : string) : string = "__forge_own_" ^ dict
+
+(** The number of type variables in [t]: of the instances that fit a type, the
+    one with the fewest is for the fewest types. *)
+let rec variables_in (t : mono_type) : int =
+  let all ts = List.fold_left (fun n t -> n + variables_in t) 0 ts in
+  match t with
+  | TypeVar _ -> 1
+  | TCtorApp (_, ts) -> 1 + all ts
+  | CTypeApp (_, ts) | VectorType ts -> all ts
+  | CListType t | FixedPoint (_, t) -> variables_in t
+  | FunctionType (a, b) -> all [ a; b ]
+  | RecordType fs -> all (List.map snd fs)
+  | IntType | BoolType | StringType | CharType | UnitType | FloatType | TypeName _ -> 0
 
 let register_instance (i : instance) : unit =
   instances :=

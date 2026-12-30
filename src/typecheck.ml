@@ -950,6 +950,8 @@ and generate_e_bop (env : static_env) (type_env : type_env) (op : c_bop)
   | CGE | CGT | CLE | CLT | CEQ | CNE ->
       (* comparisons and equality: operands must be same type, result is bool *)
       return (BoolType, ((t1, t2) :: c1) @ c2, [])
+  | CPlain _ -> return (BoolType, ((t1, t2) :: c1) @ c2, [])
+  | CCompare -> return (CTypeApp ("Ordering", []), ((t1, t2) :: c1) @ c2, [])
   | CAnd | COr ->
       (* logical: both operands must be bool, result is bool *)
       return (BoolType, ((t1, BoolType) :: (t2, BoolType) :: c1) @ c2, [])

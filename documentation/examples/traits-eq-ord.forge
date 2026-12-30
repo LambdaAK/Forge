@@ -1,0 +1,18 @@
+type Card =
+  | Card of {rank : Int, suit : String}
+deriving Show
+
+// Only the rank counts.
+impl Eq for Card where
+  (==) (Card a) (Card b) = a.rank == b.rank
+end
+
+impl Ord for Card where
+  compare (Card a) (Card b) = compare a.rank b.rank
+end
+
+let king = Card {rank: 13, suit: "hearts"}
+let other = Card {rank: 13, suit: "spades"}
+let two = Card {rank: 2, suit: "clubs"}
+
+let () = println (king == other, two < king, [two, king] == [two, other])

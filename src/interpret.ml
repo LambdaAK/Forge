@@ -37,7 +37,8 @@ let interpret (filename : string) =
              ((if n mod 16 = 15 then Ceval.index_env env else env), n + 1)
          | Ceval.Error e -> Diag.die (Diag.runtime_error_message e))
        (Ceval.index_env dynamic_env, 0)
-       (List.rev elaborated))
+       (* Values only know the names of their constructors. *)
+       (Specialize.rename_duplicate_constructors (List.rev elaborated)))
 
 (** Run [filename]; [args] is what the program's [args ()] gives. *)
 let run ?(args = []) (filename : string) : unit =

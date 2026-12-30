@@ -71,8 +71,9 @@ characters are shown as they are (without quotes); lists as
 \sig{(<), (<=), (>), (>=)}{Ord a => a -> a -> Bool} Defined from
 \tc{compare} by default.
 \end{siglist}
-\noindent The operators \tc{==}, \tc{<}, \dots\ in expressions are
-structural and do not go through these traits (Section~\ref{sec:operators}).
+\noindent The operators \tc{==}, \tc{<}, \dots\ in expressions need no
+instance, and use the one a type has of its own
+(Section~\ref{sec:operators}).
 \forgeexample{prelude-eq-ord}
 
 \subsection{Semigroup and Monoid}

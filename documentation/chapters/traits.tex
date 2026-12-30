@@ -64,12 +64,30 @@ interpreter stops when the value is needed. An annotation resolves it:
 \end{notebox}
 
 \section{Equality and ordering}
-The operators \fc|==|, \fc|<| and friends are structural and do not use the
-\fc|Eq| and \fc|Ord| traits (Section~\ref{sec:operators}). The traits' methods
-are available as functions: \fc|(==)|, \fc|compare|, and the defaults of
-\fc|Ord| (\fc|(<)| and the others, defined from \fc|compare|). An instance of
-\fc|Eq| or \fc|Ord| for a user type therefore affects \fc|compare| and the
-method values, not the operators.
+The operators \fc|==|, \fc|<| and friends work on every type but functions,
+without an instance (Section~\ref{sec:operators}). When a type has an
+instance of \fc|Eq| or \fc|Ord| of its own, they use it: \fc|==| and \fc|!=|
+the methods of \fc|Eq|, and \fc|<|, \fc|>|, \fc|<=| and \fc|>=| those of
+\fc|Ord|. This holds wherever the values are: directly, inside lists, tuples,
+records and other types, and in functions that work on any type. For a value
+inside another, only \fc|(==)| and \fc|compare| are used.
+
+\forgeexample{traits-eq-ord}
+
+Some details:
+\begin{itemize}
+\item In the instance itself, comparing the method's two arguments with the
+operator that is being defined compares what they hold, since the instance
+would otherwise use itself forever: \fc|(==) a b = a == b| is the equality
+the type has without an instance, and so is \fc|a < b| in
+\fc|compare a b = if a < b then LT else ...|.
+\item An instance counts from where it is written. A comparison that is
+computed before that does not use it.
+\item An instance of \fc|Eq| or \fc|Ord| can only require \fc|Eq| and
+\fc|Ord|.
+\item With an instance of \fc|Eq| alone, \fc|<| does not use it. Define both
+to keep them consistent.
+\end{itemize}
 
 \section{How traits are implemented}
 The interpreter passes \emph{dictionaries} --- records of method

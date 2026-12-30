@@ -201,7 +201,13 @@ and list_of es = reduce_right (fn e -> fn l -> XOp ("::", e, l, "")) es XNil
 
 // An arm for each alternative of the pattern
 and core_arm (p, e) =
-  let arm p = let (p, _, check) = checked_pattern p in (p, check (core e)) in
+  let arm p =
+    let (p, _, check) = checked_pattern p in
+    case core e do
+    // The arm must still be seen to have a guard.
+    | XIf (guard, e, XName "__next_arm") -> (p, XIf (check guard, e, XName "__next_arm"))
+    | e -> (p, check e)
+  in
   let made = map arm (alternatives_of p) in
   let names (p, _) = distinct (filter (fn n -> n != "_") (bound_names p)) in
   if any (fn a -> names a != names (list_head made)) made then

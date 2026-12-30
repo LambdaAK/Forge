@@ -110,7 +110,7 @@ let merge_prelude (static_env : static_env) (dynamic_env : env) (type_env : TC.t
           Ok (static_env, dynamic_env, type_env))
         else
           (try
-             let c_defns = condense_program program in
+             let c_defns = condense_program ~prelude:(List.length program) program in
              prelude_defns_for_condense := Some program;
              prelude_condensed_defn_count := List.length c_defns;
              match process_condensed_defns static_env dynamic_env type_env c_defns with

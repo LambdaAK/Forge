@@ -267,6 +267,17 @@ let funs : item list ref = ref []
 (** Top-level names whose definition may print, directly or not. *)
 let printing : (string, unit) Hashtbl.t = Hashtbl.create 64
 
+(** The functions for the comparison of values of the types in the program that
+    have their own [Eq] or [Ord], by {!own_key}, each with the value that says
+    whether the instance is defined yet. *)
+let own_functions : (string, string * string) Hashtbl.t = Hashtbl.create 16
+
+let own_key (cls : string) (meth : string) (t : mono_type) : string = cls ^ "." ^ meth ^ "|" ^ type_key t
+
+(** The comparisons in the copies so far that are still to be looked at: the
+    trait, the method if the operator itself uses it, and the type. *)
+let compared : (string * string option * mono_type) list ref = ref []
+
 let counter = ref 0
 
 let fresh (base : string) : string =
@@ -656,6 +667,13 @@ and conv ?expect (ctx : ctx) (e : c_expr) : expr =
           let a' = if a = ENil then None else Some (conv ctx a) in
           let b' = conv ?expect:(Stdlib.Option.map (fun (x : expr) -> x.ty) a') ctx b in
           let a' = match a' with Some x -> x | None -> conv ~expect:b'.ty ctx a in
+          (match (op, Forge_class_util.comparison_method op) with
+          | _, Some (cls, m) -> compared := (cls, Some m, a'.ty) :: !compared
+          | CPlain op, None ->
+              Stdlib.Option.iter
+                (fun (cls, _) -> compared := (cls, None, a'.ty) :: !compared)
+                (Forge_class_util.comparison_method op)
+          | _ -> ());
           { e = Bop (op, a', b'); ty = t })
   | EVector es -> (
       match ty () with
@@ -860,6 +878,83 @@ and conv_pat ?(rename = true) ?(names = []) (ctx : ctx) (p : c_pat) (ty : mono_t
   (tp, { ctx with scope = !scope })
 
 (* ------------------------------------------------------------------------ *)
+(* The program's own Eq and Ord                                             *)
+(* ------------------------------------------------------------------------ *)
+
+(** Whether an instance of [head] is for the concrete type [t]. *)
+let rec head_fits (head : mono_type) (t : mono_type) : bool =
+  let all hs ts = List.compare_lengths hs ts = 0 && List.for_all2 head_fits hs ts in
+  match (head_form head, t) with
+  | (TypeVar _ | TCtorApp _), _ -> true
+  | CTypeApp (n, hs), CTypeApp (n', ts) -> String.equal n n' && all hs ts
+  | CListType h, CListType t -> head_fits h t
+  | VectorType hs, VectorType ts -> all hs ts
+  | FunctionType (a, b), FunctionType (c, d) -> head_fits a c && head_fits b d
+  | RecordType hs, RecordType ts ->
+      let hs = List.filter (fun (f, _) -> f <> row_field) (T.flatten_record_fields hs) in
+      List.compare_lengths hs ts = 0
+      && List.for_all (fun (f, h) -> match List.assoc_opt f ts with Some t -> head_fits h t | None -> false) hs
+  | h, t -> h = t
+
+(** The own instance of [cls] for [t], if the program has one. *)
+let own_instance (cls : string) (t : mono_type) : Forge_class_util.instance option =
+  let fitting =
+    List.filter
+      (fun (i : Forge_class_util.instance) ->
+        i.inst_own && String.equal i.inst_class cls
+        && Hashtbl.mem tops (Forge_class_util.own_defined i.inst_dict)
+        && head_fits i.inst_head t)
+      !Forge_class_util.instances
+  in
+  let variables (i : Forge_class_util.instance) = Forge_class_util.variables_in i.inst_head in
+  match List.stable_sort (fun i j -> compare (variables i) (variables j)) fitting with
+  | i :: _ -> Some i
+  | [] -> None
+
+(** The types of what a value of type [t] holds. *)
+let types_inside (t : mono_type) : mono_type list =
+  match t with
+  | CListType a -> [ a ]
+  | VectorType ts -> ts
+  | RecordType fs -> List.map snd fs
+  | CTypeApp (name, args) -> (
+      match List.find_opt (fun (n, _, _) -> String.equal n name) !ctor_env with
+      | Some (_, _, ctors) ->
+          args @ List.filter_map (fun (c, p) -> if p = None then None else ctor_payload c t) ctors
+      | None -> args)
+  | _ -> []
+
+(** Make the copies of own methods that the comparisons in {!compared} use, for
+    the values compared and for those inside them. [seen]: the types looked at. *)
+let copy_own_methods (seen : (string, unit) Hashtbl.t) : unit =
+  let use cls m t =
+    match own_instance cls t with
+    | Some i when not (Hashtbl.mem own_functions (own_key cls m t)) -> (
+        let name = Forge_class_util.own_function i.inst_dict m in
+        let result = if String.equal m "compare" then CTypeApp ("Ordering", []) else BoolType in
+        match (request (Hashtbl.find tops name) (FunctionType (t, FunctionType (t, result)))).e with
+        | Global f -> Hashtbl.replace own_functions (own_key cls m t) (f, Forge_class_util.own_defined i.inst_dict)
+        | _ -> unsupported "internal: a method is not a function")
+    | _ -> ()
+  in
+  let rec look cls t =
+    let key = cls ^ "|" ^ type_key t in
+    if not (Hashtbl.mem seen key) then (
+      Hashtbl.replace seen key ();
+      use cls (if String.equal cls "Eq" then "==" else "compare") t;
+      List.iter (look cls) (types_inside t))
+  in
+  while !compared <> [] do
+    let now = !compared in
+    compared := [];
+    List.iter
+      (fun (cls, m, t) ->
+        Stdlib.Option.iter (fun m -> use cls m t) m;
+        look cls t)
+      now
+  done
+
+(* ------------------------------------------------------------------------ *)
 (* Programs                                                                 *)
 (* ------------------------------------------------------------------------ *)
 
@@ -921,6 +1016,8 @@ let program (defs : c_defn list) : program =
   Hashtbl.reset generated;
   funs := [];
   Hashtbl.reset printing;
+  Hashtbl.reset own_functions;
+  compared := [];
   counter := 0;
   T.NodeTbl.reset T.node_types;
   T.NodeTbl.reset T.node_bindings;
@@ -1048,6 +1145,13 @@ let program (defs : c_defn list) : program =
                     ds
               | CClassDecl _ | CTypeAlias _ | CSumType _ | CSumTypeRec _ | CSumTypeRecMutRec _ -> ()))
         defs;
+      if Hashtbl.fold (fun name _ any -> any || String.starts_with ~prefix:"__forge_own_" name) tops false then (
+        (* A method may use a polymorphic value, and a value a method, so
+           everything is known only after the values have been built once. *)
+        let seen = Hashtbl.create 16 in
+        copy_own_methods seen;
+        List.iter (fun item -> ignore (item ())) !items;
+        copy_own_methods seen);
       (* Last first: building one may use the polymorphic values before it. *)
       List.iter (fun item -> vals := item () @ !vals) !items);
   !vals @ List.rev !funs

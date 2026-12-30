@@ -62,7 +62,24 @@ type CoreDefn =
   | DSumRec of List<(String, List<String>, List<(String, Option<Type_>)>)>
 
 // An impl: its trait and type, the name of its record, and what it requires.
-type Instance = {trait_name : String, head : Type_, record_name : String, needs : List<(String, Type_)>}
+// own: whether it is one of Eq or Ord that the program has written, for the
+// operators to use. Those of the prelude and the derived ones do what == and <
+// do anyway.
+type Instance = {
+  trait_name : String, head : Type_, record_name : String, needs : List<(String, Type_)>, own : Bool
+}
+
+// The comparisons, which are methods too, and the trait of each. With "plain "
+// before it, one does not use an impl for the type itself, only those for the
+// types of its parts.
+let comparisons = [("==", "Eq"), ("!=", "Eq"), ("<", "Ord"), (">", "Ord"), ("<=", "Ord"), (">=", "Ord")]
+let is_plain op = starts_with "plain " op
+let without_plain op = if is_plain op then str_slice op 6 (str_length op - 6) else op
+
+let trait_of_comparison op =
+  let op = without_plain op in
+  if op == "compare" then Some "Ord"
+  else case find (fn (o, _) -> o == op) comparisons do | Some (_, trait_name) -> Some trait_name | None -> None
 
 let int_t = TCon ("Int", [])
 let bool_t = TCon ("Bool", [])
@@ -106,6 +123,41 @@ let rec uses_free wanted bound e =
       let ps = map (fn (p, _, _, _, _) -> p) bs in
       any (fn (_, _, e, _, _) -> under ps e) bs || under ps body
   | _ -> false
+
+// The comparisons in e of two of the names with each other, where they are not
+// bound again, made plain if they are such as own says
+let rec made_plain own names e =
+  let go = made_plain own names in
+  let under ps =
+    let bound = flat_map bound_names ps in
+    made_plain own (filter (fn n -> not (contains n bound)) names)
+  in
+  let fields fs = map (fn (n, e) -> (n, go e)) fs in
+  case e do
+  | XOp (op, XName x, XName y, w) when x != y && contains x names && contains y names && own op ->
+      XOp ("plain " ^ op, XName x, XName y, w)
+  | XApply (a, b) -> XApply (go a, go b)
+  | XOp (op, a, b, w) -> XOp (op, go a, go b, w)
+  | XTuple es -> XTuple (map go es)
+  | XRange (a, b) -> XRange (go a, go b)
+  | XComprehension (e, gs) ->
+      let rec generators ps l =
+        case l do
+        | [] -> []
+        | (p, source) :: rest -> (p, under ps source) :: generators (p :: ps) rest
+      in
+      XComprehension (under (map (fn (p, _) -> p) gs) e, generators [] gs)
+  | XRecord fs -> XRecord (fields fs)
+  | XUpdate (e, fs) -> XUpdate (go e, fields fs)
+  | XField (e, n) -> XField (go e, n)
+  | XFunction (p, t, e) -> XFunction (p, t, under [p] e)
+  | XIf (a, b, c) -> XIf (go a, go b, go c)
+  | XCase (e, arms, w) -> XCase (go e, map (fn (p, e) -> (p, under [p] e)) arms, w)
+  | XLet (p, t, e, body, result) -> XLet (p, t, go e, under [p] body, result)
+  | XLetRec (bs, body) ->
+      let ps = map (fn (p, _, _, _, _) -> p) bs in
+      XLetRec (map (fn (p, t, e, result, n) -> (p, t, under ps e, result, n)) bs, under ps body)
+  | _ -> e
 
 // A type as a program writes it, for messages
 let rec shown_type t =

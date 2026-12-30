@@ -1,0 +1,158 @@
+// == and < use a type's own impl of Eq and Ord, wherever its values are.
+
+// Equal when they end in the same digit; the larger ones come first.
+type K =
+  | K of Int
+deriving Show
+
+impl Eq for K where
+  (==) a b = case (a, b) do | (K x, K y) -> x % 10 == y % 10
+end
+
+impl Ord for K where
+  compare a b = case (a, b) do | (K x, K y) -> compare (y % 10) (x % 10)
+end
+
+let same x y = x == y
+let less x y = x < y
+let k n = K n
+
+let () = {
+  println ("direct", [k 13 == k 23, k 13 != k 23, k 13 == k 24]);
+  println ("order", [k 1 < k 2, k 2 < k 1, k 1 > k 2, k 12 <= k 2, k 12 >= k 2]);
+  println ("any type", [same (k 13) (k 23), less (k 2) (k 1), same 13 23]);
+  println ("list", [[k 1, k 2] == [k 11, k 12], [k 1, k 2] == [k 11], [k 1] < [k 2], [k 2] < [k 1]]);
+  println ("tuple", [(1, k 5) == (1, k 15), (2, k 5) == (1, k 15), (1, k 5) < (1, k 4)]);
+  println ("option", [Some (k 5) == Some (k 15), None == Some (k 5), Some (k 5) < Some (k 4)]);
+  println ("record", [{a: 1, b: k 7} == {a: 1, b: k 17}, {a: 1, b: k 7} != {a: 1, b: k 17}, {b: k 7} < {b: k 6}]);
+  println ("array", [Array.from_list [k 1] == Array.from_list [k 11]]);
+  println ("map", [Map.from_list [(1, k 1)] == Map.from_list [(1, k 11)], Map.from_list [(1, k 1)] < Map.from_list [(1, k 0)]]);
+  println ("library", contains (k 21) [k 0, k 1], sort [k 1, k 13, k 2]);
+  println ("methods", (==) (k 1) (k 11), (<) (k 2) (k 1), compare (k 1) (k 11))
+}
+
+// With a type variable, whose values are compared in their own way too
+type Box<a> =
+  | Empty
+  | Box of (String, a)
+deriving Show
+
+impl Eq for Box<a> requires Eq<a> where
+  (==) x y =
+    case (x, y) do
+    | (Empty, Empty) -> true
+    | (Box (_, a), Box (_, b)) -> a == b
+    | _ -> false
+end
+
+impl Ord for Box<a> requires Ord<a> where
+  compare x y =
+    case (x, y) do
+    | (Empty, Empty) -> EQ
+    | (Empty, _) -> GT
+    | (_, Empty) -> LT
+    | (Box (_, a), Box (_, b)) -> compare a b
+end
+
+let () = {
+  println ("box", [Box ("a", 1) == Box ("b", 1), Box ("a", 1) == Box ("a", 2), Box ("a", k 1) == Box ("b", k 11)]);
+  println ("box order", [Box ("z", 1) < Box ("a", 2), Box ("a", k 1) < Box ("a", k 2), Empty < Box ("a", 1)]);
+  println ("boxes", [Box ("a", Box ("b", k 1)) == Box ("c", Box ("d", k 21)), [Empty, Box ("a", 1)] == [Empty, Box ("b", 1)]]);
+  println ("no impl for what it holds", [Box ("a", (1, 2, 3, 4)) == Box ("b", (1, 2, 3, 4))])
+}
+
+// Derived, around one that is not
+type Pair =
+  | Pair of (Int, K)
+deriving Show, Eq, Ord
+
+type Wrapped =
+  | Wrapped of K
+
+let () = {
+  println ("derived", Pair (1, k 3) == Pair (1, k 13), (==) (Pair (1, k 3)) (Pair (1, k 13)), compare (Pair (1, k 3)) (Pair (1, k 2)));
+  println ("no impl", [Wrapped (k 3) == Wrapped (k 13), Wrapped (k 3) < Wrapped (k 2)])
+}
+
+// A comparison of an impl's own arguments compares what they hold.
+type J =
+  | N of Int
+  | L of List<J>
+
+impl Eq for J where (==) a b = a == b end
+impl Ord for J where compare a b = if a < b then LT else if a > b then GT else EQ end
+
+let () = println ("whole", [N 1 == N 1, L [N 1] == L [N 2], L [N 1] < L [N 2], compare (N 2) (N 1) == GT, N 2 >= N 1])
+
+// The other operators come from the one that is defined.
+type V =
+  | V of Int
+
+impl Eq for V where
+  (==) (V a) (V b) = a % 5 == b % 5
+end
+impl Ord for V where
+  (<) a b = case (a, b) do | (V x, V y) -> x % 5 < y % 5
+  compare a b = if a < b then LT else if b < a then GT else EQ
+end
+
+let () = println ("from <", [V 6 < V 2, V 6 == V 11, V 7 > V 6, V 7 <= V 12])
+
+// A type that uses itself
+type rec Tree<a> =
+  | Leaf
+  | Node of (Tree<a>, a, Tree<a>)
+
+let rec items t = case t do | Leaf -> [] | Node (l, x, r) -> items l ++ [x] ++ items r
+
+impl Eq for Tree<a> requires Eq<a> where
+  (==) s t = items s == items t
+end
+
+let one x = Node (Leaf, x, Leaf)
+let left = Node (one 1, 2, Leaf)
+let right = Node (Leaf, 1, one 2)
+let () = println ("tree", [left == right, left == one 1, (left, 1) == (right, 1), Node (one (k 1), k 2, Leaf) == Node (Leaf, k 11, one (k 12))])
+
+// Records, tuples and one type of a type's many
+type Point = {px : Int, label : String}
+impl Eq for Point where
+  (==) p q = p.px == q.px
+end
+
+impl Eq for (a, b, c, d) requires Eq<a>, Eq<b>, Eq<c>, Eq<d> where
+  (==) (a, _, _, _) (b, _, _, _) = a == b
+end
+
+type Tagged<a> =
+  | Tagged of (Int, a)
+impl Eq for Tagged<Bool> where
+  (==) a b = true
+end
+
+let () = {
+  println ("point", [{px: 1, label: "a"} == {px: 1, label: "b"}, [{px: 1, label: "a"}] == [{px: 2, label: "a"}]]);
+  println ("four", [(k 1, 2, 3, 4) == (k 11, 5, 6, 7), (1, 2, 3, 4) == (2, 2, 3, 4)]);
+  println ("tagged", [Tagged (1, true) == Tagged (2, false), Tagged (1, 1) == Tagged (2, 1)])
+}
+
+// Two types with a constructor of the same name
+type A1 = | Same of Int | Other
+type A2 = | Other | Same of Int
+impl Eq for A2 where (==) a b = true end
+let () = println ("same name", [Other == Same 1, Other < Same 1])
+
+// Before its impl, a type has none.
+type Late =
+  | Late of Int
+let limit = 1 + 1
+let late () = Late 1 == Late 5
+let before = late ()
+let table = map (fn x -> x * 2) [1, 2, 3]
+impl Eq for Late where
+  (==) a b = list_length table == 3
+end
+let () = println ("late", [before, late ()])
+
+let nan = 0.0 /. 0.0
+let () = println ("nan", [nan == nan, [nan] == [nan], [nan] < [1.0], Box ("a", nan) == Box ("a", nan), Box ("a", nan) < Box ("a", 1.0)])

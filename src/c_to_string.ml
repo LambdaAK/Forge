@@ -247,8 +247,8 @@ let rec string_of_expr : c_expr -> string = function
              branches)
   | EApp (e1, e2) -> "(" ^ string_of_expr e1 ^ ") (" ^ string_of_expr e2 ^ ")"
   | EBop (op, e1, e2) ->
-      let op_str =
-        match op with
+      let rec op_str =
+        function
         | CPlus -> "+"
         | CMinus -> "-"
         | CMul -> "*"
@@ -264,8 +264,10 @@ let rec string_of_expr : c_expr -> string = function
         | CAnd -> "&&"
         | COr -> "||"
         | CCons -> "::"
+        | CCompare -> "`compare`"
+        | CPlain op -> op_str op
       in
-      "(" ^ string_of_expr e1 ^ ") " ^ op_str ^ " (" ^ string_of_expr e2 ^ ")"
+      "(" ^ string_of_expr e1 ^ ") " ^ op_str op ^ " (" ^ string_of_expr e2 ^ ")"
   | EVector es -> "(" ^ String.concat ", " (List.map string_of_expr es) ^ ")"
   | EListEnumeration (e1, e2) ->
       "[" ^ string_of_expr e1 ^ ".." ^ string_of_expr e2 ^ "]"

@@ -30,6 +30,12 @@ type c_bop =
   | COr
   | CCons
   | CConcat
+  | CCompare
+      (** [compare] at any type, which the program cannot write: as [CLT] and
+          the others, but with an order for NaN too *)
+  | CPlain of c_bop
+      (** a comparison that does not use the operands' own [Eq] or [Ord], only
+          those of their parts: see {!Condense.compares_own_arguments} *)
 
 (* Type variables are represented as strings *)
 type type_var = string
