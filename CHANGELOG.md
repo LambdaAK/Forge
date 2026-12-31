@@ -3,7 +3,9 @@
 Before version 1.0 the language can still change between versions. What changes, and how to update a program, is
 written here.
 
-## Not released yet
+## 0.4.0
+
+`==` and `<` now follow your own `impl`s, and functions that can fail can say why.
 
 - **New:** the type `Result<e, a>`, with `Ok` and `Err`, for what can fail and should say why. It works with `>>=`, and
   the module `Result` has `map`, `map_error`, `with_default`, `from_option`, `to_option` and `all`. A program that
@@ -18,6 +20,14 @@ written here.
   a false warning, and did not run.
 - **Fixed:** `forge run` could order the constructors of a type wrongly when another type has one with the same name.
 - **Fixed:** some type errors were reported at the line of a later definition.
+
+**Known gaps**
+
+- In `forge repl`, an `impl` for a `Result` type of your own is rejected as a duplicate. In a file it works.
+- There are no `as` patterns.
+- The compiler written in Forge has no macros.
+- `forge build` needs Clang and the Boehm garbage collector. `forge run` and `forge repl` need nothing else.
+- There are no downloads for Windows or for Macs with an Intel processor.
 
 ## 0.3.0
 
@@ -40,8 +50,8 @@ The first release with downloads, for Macs with Apple Silicon and for 64-bit Lin
 
 **Known gaps**
 
-- `==` and `<` compare the structure of values: they do not use your own `impl` of `Eq` or `Ord`. (Fixed after 0.3.0.)
-- There is no `Result` type (added after 0.3.0), and there are no `as` patterns.
+- `==` and `<` compare the structure of values: they do not use your own `impl` of `Eq` or `Ord`. (Fixed in 0.4.0.)
+- There is no `Result` type (added in 0.4.0), and there are no `as` patterns.
 - The compiler written in Forge has no macros.
 - `forge build` needs Clang and the Boehm garbage collector. `forge run` and `forge repl` need nothing else.
 - There are no downloads for Windows or for Macs with an Intel processor.
