@@ -23,8 +23,8 @@ mod Right where
   end
 end
 
-let l <Left.RenderLeft Int> x = render_left x
-let r <Right.RenderRight Int> x = render_right x
+let l <Left.RenderLeft Int> x = Left.render_left x
+let r <Right.RenderRight Int> x = Right.render_right x
 
 let () = println (l 1)
 let () = println (r 1)

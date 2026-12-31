@@ -255,9 +255,15 @@ let modules =
            "    let two = nm 1";
            "  end";
            "end";
-           "let () = println (A.nm 1, map A.nm [1, 2], A.B.two, nm 5)";
+           "let () = println (A.nm 1, map A.nm [1, 2], A.B.two)";
+           "use A";
+           "let () = println (nm 5)";
          ])
-      (Prints "(2, [2, 3], 2, 6)\n");
+      (Prints "(2, [2, 3], 2)\n6\n");
+    case "a trait method of a module without its name"
+      "mod A where\n  trait N<a> where\n    val nm : a -> Int\n  end\n  impl N for Int where nm x = x end\nend\nlet () = \
+       println (nm 5)\n"
+      (Rejected "main.forge:7: type error: Unbound variable: nm");
     case "a type error in an imported file"
       ~others:[ ("lib.forge", "let ok = 1\n\nlet lib_bad x = x + \"a\"\n") ]
       import

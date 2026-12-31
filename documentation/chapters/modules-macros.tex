@@ -14,6 +14,12 @@ module. Everywhere, a name can be used only below its definition: above it, the
 same name stands for what it did before.
 Modules nest: \fc|A.B.x|, \fc|use A.B|.
 
+The methods of a trait belong to its module like its other names: outside
+\fc|A|, the method \fc|size| of a trait in \fc|A| is \fc|A.size|, or
+\fc|size| after \fc|use A|. In an \fc|impl|, wherever it is, methods are
+defined by their short names: \fc|impl A.Area for Int where size x = x end|.
+Instances have no names, and hold in the whole program.
+
 \forgeexample{modules}
 
 \section{Imports}

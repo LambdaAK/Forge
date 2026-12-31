@@ -10,8 +10,10 @@ type symbols = {
   ctors : (string, string) Hashtbl.t;
   traits : (string, string) Hashtbl.t;
   methods : (string, string) Hashtbl.t;
-      (** trait methods keep their own name everywhere, but [A.m] may be
-          written for a method of a trait of module [A] *)
+      (** for a trait's full name and the name of a method, the method's full
+          name; methods are among the [values] too *)
+  own_methods : (string * string) list;
+      (** in a trait or an impl, its methods and their full names *)
   modules : (string, unit) Hashtbl.t;
   seen : symbols option;
       (** what is declared above the definition being expanded: a name does
@@ -25,6 +27,7 @@ let make_symbols ?seen () =
     ctors = Hashtbl.create 256;
     traits = Hashtbl.create 128;
     methods = Hashtbl.create 64;
+    own_methods = [];
     modules = Hashtbl.create 128;
     seen;
   }
@@ -35,8 +38,7 @@ let table_of (sym : symbols) (kind : string) : (string, string) Hashtbl.t =
   | "value" -> sym.values
   | "constructor" -> sym.ctors
   | "type" -> sym.types
-  | "trait" -> sym.traits
-  | _ -> sym.methods
+  | _ -> sym.traits
 
 let path_to_key (path : string list) : string = String.concat "." path
 
@@ -173,10 +175,7 @@ let resolve_value_or_ctor_name (sym : symbols) (path : string list)
             segs
         with
         | Some fq -> fq
-        | None -> (
-            match resolve_qualified_from_tbl sym.methods ~kind:"method" sym path uses segs with
-            | Some m -> m
-            | None -> name)))
+        | None -> name))
   else
     match
       resolve_unqualified_from_tbl sym.values ~kind sym path uses name
@@ -196,14 +195,7 @@ let resolve_qualified_value_or_ctor_name (sym : symbols) (path : string list)
     resolve_qualified_from_tbl sym.values ~kind:"value" sym path uses segments
   with
   | Some fq -> Some fq
-  | None -> (
-      match
-        resolve_qualified_from_tbl sym.ctors ~kind:"constructor" sym path uses
-          segments
-      with
-      | Some fq -> Some fq
-      | None ->
-          resolve_qualified_from_tbl sym.methods ~kind:"method" sym path uses segments)
+  | None -> resolve_qualified_from_tbl sym.ctors ~kind:"constructor" sym path uses segments
 
 let resolve_use_path_exn (sym : symbols) (path : string list) (raw : string list)
     : string list =
@@ -273,7 +265,9 @@ let rec collect_declared_symbols (path : string list) (sym : symbols)
           List.iter
             (function
               | TraitVal (m, _) | TraitLet (m, _) ->
-                  Hashtbl.replace sym.methods (scoped_key path m) m)
+                  let full = qualify path m in
+                  Hashtbl.replace sym.methods (scoped_key [ qualify path name ] m) full;
+                  Hashtbl.replace sym.values (scoped_key path m) full)
             items
       | InstanceDef _ -> ()
       | UseDef _ -> ()
@@ -389,7 +383,10 @@ and qualify_pat_top (sym : symbols) (path : string list) (uses : string list lis
 let rewrite_id (sym : symbols) (path : string list) (uses : string list list)
     (bound : StringSet.t) (name : string) : string =
   if StringSet.mem name bound then name
-  else resolve_value_or_ctor_name sym path uses name
+  else
+    match List.assoc_opt name sym.own_methods with
+    | Some full -> full
+    | None -> resolve_value_or_ctor_name sym path uses name
 
 let first_segment_is_bound (bound : StringSet.t) (segments : string list) : bool =
   match segments with h :: _ -> StringSet.mem h bound | [] -> false
@@ -706,12 +703,13 @@ and local_defn_bound_ids (d : defn) : string list =
   | MacroDef _ -> []
   | _ -> []
 
-let method_names_of_trait_items (items : trait_item list) : StringSet.t =
-  List.fold_left
-    (fun acc item ->
-      match item with
-      | TraitVal (m, _) | TraitLet (m, _) -> StringSet.add m acc)
-    StringSet.empty items
+(** The full name of the method [m] of [trait]. One that it does not have is an
+    error, which can say what else has that name. *)
+let method_name (sym : symbols) (path : string list) (uses : string list list) (trait : string) (m : string) :
+    string =
+  match Hashtbl.find_opt sym.methods (scoped_key [ trait ] m) with
+  | Some full -> full
+  | None -> resolve_value_or_ctor_name sym path uses m
 
 let qualify_decl_name (path : string list) (name : string) : string =
   if String.contains name '.' then name else qualify path name
@@ -802,14 +800,16 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
              groups);
       ]
   | ClassDef (name, params, requires, items) ->
-      let method_names = method_names_of_trait_items items in
+      let full = qualify path in
+      let own_methods = List.map (function TraitVal (m, _) | TraitLet (m, _) -> (m, full m)) items in
+      let sym_in = { sym with own_methods } in
       let items' =
         List.map
           (function
             | TraitVal (m, ty) ->
-                TraitVal (m, rewrite_compound_type sym path uses ty)
+                TraitVal (full m, rewrite_compound_type sym path uses ty)
             | TraitLet (m, e) ->
-                TraitLet (m, rewrite_expr sym path uses method_names e))
+                TraitLet (full m, rewrite_expr sym_in path uses StringSet.empty e))
           items
       in
       [
@@ -820,18 +820,17 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
             items' );
       ]
   | InstanceDef (cls, head_ty, requires, impls) ->
-      let method_names =
-        List.fold_left (fun acc (m, _) -> StringSet.add m acc) StringSet.empty
-          impls
-      in
+      let trait = resolve_trait_name sym.traits ~kind:"trait" sym path uses cls in
+      let full = method_name sym path uses trait in
+      let sym_in = { sym with own_methods = List.map (fun (m, _) -> (m, full m)) impls } in
       let impls' =
         List.map
-          (fun (m, e) -> (m, rewrite_expr sym path uses method_names e))
+          (fun (m, e) -> (full m, rewrite_expr sym_in path uses StringSet.empty e))
           impls
       in
       [
         InstanceDef
-          ( resolve_trait_name sym.traits ~kind:"trait" sym path uses cls,
+          ( trait,
             rewrite_compound_type sym path uses head_ty,
             rewrite_constraints sym path uses requires,
             impls' );

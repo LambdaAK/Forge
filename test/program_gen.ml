@@ -122,7 +122,7 @@ let mk t d = { t; d }
 
 type printer = {
   rnd : Random.State.t;
-  homes : (string, string list) Hashtbl.t;  (** of types and constructors *)
+  homes : (string, string list) Hashtbl.t;  (** of types, constructors and traits *)
   mutable inside : string list;
   mutable used : string list list;
 }
@@ -360,12 +360,13 @@ let rec item_text p item =
         ("  val " ^ m ^ " : " ^ ty_text p ty)
         :: (match default with None -> [] | Some d -> [ "  let " ^ equation_text p d ])
       in
+      Hashtbl.replace p.homes t.trname p.inside;
       String.concat "\n" (("trait " ^ t.trname ^ "<a> where") :: List.concat_map line t.methods @ [ "end" ])
   | Impl i ->
-      "impl " ^ i.itrait ^ " for " ^ ty_text p i.itype
+      "impl " ^ qualified p i.itrait ^ " for " ^ ty_text p i.itype
       ^ (match i.requires with
         | [] -> ""
-        | l -> " requires " ^ String.concat ", " (List.map (fun (t, a) -> t ^ "<" ^ a ^ ">") l))
+        | l -> " requires " ^ String.concat ", " (List.map (fun (t, a) -> qualified p t ^ "<" ^ a ^ ">") l))
       ^ " where\n"
       ^ String.concat "\n" (List.map (fun d -> "  " ^ equation_text p d) i.equations)
       ^ "\nend"
@@ -1060,9 +1061,10 @@ let rec run_item w env item : value ref Env.t * (string * value ref) list =
   | Types decls -> declare w decls; (env, [])
   | Trait t ->
       let env = List.fold_left (fun env (m, ty, _) -> Env.add m (ref (method_value w t.trname m (place_of ty))) env) env t.methods in
+      let methods = List.map (fun (m, _, _) -> (m, Env.find m env)) t.methods in
       Hashtbl.replace w.defaults t.trname
         (List.map (fun (m, ty, d) -> (m, place_of ty, Stdlib.Option.map (fun d -> closure w env d.params d.body) d)) t.methods);
-      (env, [])
+      (own (List.map fst methods) env, methods)
   | Impl i ->
       let table = List.fold_left (fun m (d : def) -> Env.add d.name (closure w env d.params d.body) m) Env.empty i.equations in
       Hashtbl.replace w.impls (i.itrait, ty_head i.itype) table;
@@ -1125,6 +1127,7 @@ type gen = {
   mutable rigid : (string * cap list) list;  (** the type variables of the functions around *)
   mutable banned : string list;
   mutable pure : bool;
+  mutable taken : (string list * string) list;  (** modules, with those of [shared_names] they define *)
 }
 
 let int g n = Random.State.int g.st n
@@ -1144,6 +1147,14 @@ let fresh g prefix = Printf.sprintf "%s%d" prefix (next g)
 let new_name g prefix =
   if percent g 78 then fresh g prefix
   else pick g [ "x"; "y"; "f"; "go"; "acc"; "x"; "y"; "sum"; "map"; "max"; "abs"; "reverse"; "take"; "join"; "words"; "n"; "rest"; "filter"; "sort"; "find" ]
+
+(* Names for methods and values that several modules may have, each once. *)
+let shared_names = [ "size"; "area"; "look"; "mix" ]
+
+let shared_name g home prefix =
+  match List.filter (fun n -> not (List.mem (home, n) g.taken)) shared_names with
+  | _ :: _ as l when percent g 60 -> let n = pick g l in g.taken <- (home, n) :: g.taken; n
+  | _ -> fresh g prefix
 
 let rec subst s t =
   match t with
@@ -2016,13 +2027,15 @@ let own_instances g scope : item list =
           show @ eq @ ord)
   | _ -> []
 
-let new_trait g scope : item list * entry list =
+let new_trait g scope home : item list * entry list * entry list =
   let trname = Printf.sprintf "C%d" (next g) in
   let a = Var "a" in
   let before = g.rigid in
   let signature () = pick g [ Fun (a, Int); Fun (a, Str); Fun (a, Fun (a, Bool)); Fun (Int, Fun (a, a)); Fun (a, Fun (a, a)); Fun (a, List a); Fun (a, Fun (Int, Int)) ] in
-  let library_only = List.filter (fun e -> not e.local) (visible g scope) in
-  let methods = List.init (1 + int g 3) (fun _ -> (fresh g "m", signature ())) in
+  let library = List.filter (fun e -> not e.local) (visible g scope) in
+  let methods = List.init (1 + int g 3) (fun _ -> (shared_name g home "m", signature ())) in
+  (* In the trait and its impls, these names stand for the methods. *)
+  let library_only = List.filter (fun e -> not (List.mem_assoc e.ename methods)) library in
   let method_entries l = List.map (fun (m, t) -> entry g ~vars:[ ("a", [ Can trname ]) ] ~pins:false ~effects:true m t) l in
   let define ?(rigid = []) scope name ty depth =
     g.rigid <- rigid @ before;
@@ -2062,13 +2075,13 @@ let new_trait g scope : item list * entry list =
   let impls = List.filter_map (fun t -> try Some (impl t) with No_way -> None) targets in
   g.traits <- trait :: g.traits;
   let entries = List.map (fun (m, t) -> entry g ~vars:[ ("a", [ Can trname ]) ] ~pins:false ~effects:true m t) methods in
-  (Trait trait :: impls, entries @ scope)
+  (Trait trait :: impls, entries @ scope, entries)
 
 let prefixed name e = { e with ename = name ^ "." ^ e.ename }
 
 (* Some items, with the scope after them and what they define. *)
 let rec new_items g scope depth home : item list * entry list * entry list =
-  let kind = weighted g [ (6, `Functions); (4, `Value); (14, `Print); (2, `Types); ((if home = [] then 1 else 0), `Trait); ((if depth > 0 then 1 else 0), `Module) ] in
+  let kind = weighted g [ (6, `Functions); (4, `Value); (14, `Print); (2, `Types); ((if home = [] then 1 else 5), `Trait); ((if depth > 0 then 3 else 0), `Module) ] in
   match kind with
   | `Functions ->
       let defs, after = functions g scope 3 in
@@ -2078,7 +2091,7 @@ let rec new_items g scope depth home : item list * entry list * entry list =
       let t = random_type g 2 in
       let annotate = has_fun g t || percent g 50 in
       let e = exp g scope annotate 3 t in
-      let p, names = if percent g 75 then (let x = new_name g "g" in (PVar x, [ (x, t) ])) else pattern g ~sure:true ~notes:false 2 t in
+      let p, names = if percent g 75 then (let x = if percent g 15 then shared_name g home "g" else new_name g "g" in (PVar x, [ (x, t) ])) else pattern g ~sure:true ~notes:false 2 t in
       if names = [] then raise No_way;
       let after = bind g ~pins:annotate names scope in
       ([ Value (p, (if annotate then Some t else None), e) ], after, take (List.length names) after)
@@ -2088,7 +2101,7 @@ let rec new_items g scope depth home : item list * entry list * entry list =
   | `Types ->
       let types = new_types g home in
       (types @ own_instances g scope, scope, [])
-  | `Trait -> let items, after = new_trait g scope in (items, after, [])
+  | `Trait -> new_trait g scope home
   | `Module ->
       let name = Printf.sprintf "M%d" (next g) in
       let rec go n scope items added =
@@ -2104,7 +2117,7 @@ let rec new_items g scope depth home : item list * entry list * entry list =
 
 (** The program of a seed. *)
 let generate ?(size = 14) (seed : int) : program =
-  let g = { st = Random.State.make [| seed |]; count = 0; decls = []; traits = []; instances = []; rigid = []; banned = []; pure = false } in
+  let g = { st = Random.State.make [| seed |]; count = 0; decls = []; traits = []; instances = []; rigid = []; banned = []; pure = false; taken = [] } in
   let w = new_world 0 in
   let env = ref (first_env w) in
   let stops = percent g 8 in

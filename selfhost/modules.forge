@@ -12,14 +12,18 @@ type Symbols = {
   types : Table,
   constructors : Table,
   traits : Table,
-  methods : Table,  // the methods of traits keep their own name, but may be written M.show
+  methods : Table,  // for a trait's full name and a method; methods are among the values too
   modules : Map<String, List<String>>
 }
 
 // Where a name is: in a module (from the outermost in), after some uses. Of
 // the symbols of the program, those declared above are seen: a name does not
 // hide another of a module around it, or of a used one, before.
-type Scope = {symbols : Symbols, seen : Symbols, inside : List<String>, uses : List<List<String>>}
+// In a trait or an impl, own_methods has its methods, with their full names.
+type Scope = {
+  symbols : Symbols, seen : Symbols, inside : List<String>, uses : List<List<String>>,
+  own_methods : List<(String, String)>
+}
 
 let empty_symbols = {
   values: Map.empty, types: Map.empty, constructors: Map.empty, traits: Map.empty, methods: Map.empty,
@@ -59,8 +63,12 @@ let rec declare inside (symbols : Symbols) (_, d) =
   | SumD s -> sum symbols s
   | SumRecD ss -> reduce_left sum symbols ss
   | TraitD (n, _, _, members) ->
-      let method (t : Table) m = case m do | ValM (n, _) | LetM (n, _) -> Map.insert (place, n) n t in
-      {symbols with traits = add symbols.traits n, methods = reduce_left method symbols.methods members}
+      let names = map (fn m -> case m do | ValM (n, _) | LetM (n, _) -> n) members in
+      let whole = full_name inside n in
+      let method (t : Table) m = Map.insert (whole, m) (full_name inside m) t in
+      {symbols with
+        traits = add symbols.traits n, methods = reduce_left method symbols.methods names,
+        values = reduce_left add symbols.values names}
   | ModD (n, ds) ->
       let inner = inside ++ [n] in
       reduce_left (declare inner) {symbols with modules = Map.insert (dotted inner) inner symbols.modules} ds
@@ -138,8 +146,7 @@ let constructor_name (scope : Scope) name = resolve constructors_of "constructor
 
 let lookup_dotted (scope : Scope) parts =
   or_else (lookup_qualified scope.symbols.values "value" scope parts) (fn () ->
-    or_else (lookup_qualified scope.symbols.constructors "constructor" scope parts) (fn () ->
-      lookup_qualified scope.symbols.methods "method" scope parts))
+    lookup_qualified scope.symbols.constructors "constructor" scope parts)
 
 let value_name (scope : Scope) name =
   with_default name (
@@ -207,7 +214,13 @@ let is_fixed_operator op =
 let rec full_expr scope bound e =
   let go = full_expr scope bound in
   let fields fs = map (fn (n, e) -> (n, go e)) fs in
-  let name n = if contains n bound then n else value_name scope n in
+  let name n =
+    if contains n bound then n
+    else
+      case find (fn (m, _) -> m == n) scope.own_methods do
+      | Some (_, full) -> full
+      | None -> value_name scope n
+  in
   case e do
   | NameE n -> NameE (name n)
   | ParenE e -> ParenE (go e)
@@ -298,17 +311,22 @@ let full_definition (scope : Scope) d =
   | SumD s -> SumD (sum s)
   | SumRecD ss -> SumRecD (map sum ss)
   | TraitD (n, ps, supers, members) ->
-      let methods = map (fn m -> case m do | ValM (n, _) | LetM (n, _) -> n) members in
+      let full = full_name scope.inside in
+      let methods = map (fn m -> case m do | ValM (n, _) | LetM (n, _) -> (n, full n)) members in
       let member m =
         case m do
-        | ValM (n, t) -> ValM (n, full_ty scope t)
-        | LetM (n, e) -> LetM (n, full_expr scope methods e)
+        | ValM (n, t) -> ValM (full n, full_ty scope t)
+        | LetM (n, e) -> LetM (full n, full_expr {scope with own_methods = methods} [] e)
       in
       TraitD (own n, ps, full_constraints scope supers, map member members)
   | ImplD (n, t, supers, methods) ->
-      let names = map (fn (n, _) -> n) methods in
-      ImplD (trait_name scope n, full_ty scope t, full_constraints scope supers,
-        map (fn (n, e) -> (n, full_expr scope names e)) methods)
+      let whole = trait_name scope n in
+      // One that the trait does not have is an error, which can say what else
+      // has that name
+      let full m = case Map.get (whole, m) scope.symbols.methods do | Some n -> n | None -> value_name scope m in
+      let within = {scope with own_methods = map (fn (m, _) -> (m, full m)) methods} in
+      ImplD (whole, full_ty scope t, full_constraints scope supers,
+        map (fn (m, e) -> (full m, full_expr within [] e)) methods)
   | _ -> d
 
 let below (scope : Scope) d = {scope with seen = declare scope.inside scope.seen d}
@@ -379,7 +397,7 @@ let expand_modules prelude user =
     | _ -> s
   in
   let symbols = reduce_left rename symbols (declared_types prelude) in
-  let first = flatten_modules {symbols: symbols, seen: empty_symbols, inside: [], uses: []} prelude in
+  let first = flatten_modules {symbols: symbols, seen: empty_symbols, inside: [], uses: [], own_methods: []} prelude in
   let seen = reduce_left (declare []) (visible_symbols symbols user) user in
-  let second = flatten_modules {symbols: seen, seen: empty_symbols, inside: [], uses: []} user in
+  let second = flatten_modules {symbols: seen, seen: empty_symbols, inside: [], uses: [], own_methods: []} user in
   (first, second)

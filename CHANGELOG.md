@@ -3,6 +3,14 @@
 Before version 1.0 the language can still change between versions. What changes, and how to update a program, is
 written here.
 
+## Not released yet
+
+- **Changed:** the methods of a trait belong to its module, like all other names. Two modules can have traits with
+  methods of the same name; `A.size 1` used to run the method of the last one, with no warning. Your own `size` no
+  longer breaks `A.size`.
+  - To update a program: outside the module `A`, write `A.size` for the method `size` of a trait in `A`, or `use A`
+    first. Without that, `size` is now an unbound variable. An `impl` still defines `size`.
+
 ## 0.4.1
 
 Bug fixes. The interpreter and both compilers are now tested with random programs, thousands of them, which found

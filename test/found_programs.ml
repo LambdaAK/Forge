@@ -114,4 +114,57 @@ let f v = case v do | Int n -> n | String s -> str_length s | Unit -> 0
 let () = println (map f [Int 3, String "ab", Unit])
 |x},
       "(Int 3, String a b, Unit, false)\n[3, 2, 0]\n" );
+    ( "methods with the same name in several modules",
+{x|mod A where
+trait Area<a> where
+val size : a -> Int
+val twice : a -> Int
+let twice x = size x * 2
+end
+impl Area for Int where size x = x + 1 end
+impl Area for List<b> requires Area<b> where size xs = sum (map size xs) end
+let of_one x = size x
+mod Inner where
+trait Deep<a> requires Area<a> where
+val deep : a -> (Int, Int)
+let deep x = (size x, twice x)
+end
+impl Deep for Int where deep x = (size x, 100) end
+end
+end
+mod B where
+trait Weight<a> where
+val size : a -> String
+val (<+>) : a -> a -> a
+end
+type Box = | Box of Int deriving Show, Eq
+impl Weight for Int where
+size x = "heavy"
+(<+>) x y = x * y
+end
+impl Weight for Box where
+size b = case b do | Box n -> size n ^ show n
+(<+>) a b = a
+end
+impl A.Area for Box where
+size b = case b do | Box n -> if n > 9 then size (Box 9) else n
+end
+let show_size x = size x
+end
+let size = "mine"
+let twice x = x
+let total <A.Area a> x = A.size x + A.twice x
+let () = println (A.size 1, B.size 1, size, twice 5, A.twice 5)
+let () = println (A.of_one [1, 2], B.show_size (B.Box 3), A.size (B.Box 30), A.twice [B.Box 3])
+let () = println (map A.size [1, 2], total 4, A.Inner.deep 3)
+let () = println (let size = 7 in size, case 8 do | size -> size)
+use B
+let () = println (2 <+> 5, Box 1 <+> Box 2, size, A.size 3)
+|x},
+      {x|(2, heavy, mine, 5, 12)
+(5, heavy3, 9, 6)
+([2, 3], 15, (4, 100))
+(7, 8)
+(10, Box 1, mine, 4)
+|x} );
   ]

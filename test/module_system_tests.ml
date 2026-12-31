@@ -491,7 +491,7 @@ mod M where
   end
 end
 
-let out <M.Render Int> x = render x
+let out <M.Render Int> x = M.render x
 let y = out 9
 |}
            in
