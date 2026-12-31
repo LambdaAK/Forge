@@ -177,7 +177,7 @@ let derived_show (group : List<Declared>) : Derived = {
         let s = print_type t x in
         let shown =
           case t do
-          | Named (n, _) when contains n params -> "__show_some (" ^ s ^ ")"
+          | Named (n, _) when contains n params -> "__shown " ^ x
           | Named (n, _) when n != "" && n != "List" -> "__show_argument (" ^ s ^ ")"
           | _ -> s
         in

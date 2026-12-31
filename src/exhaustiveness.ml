@@ -55,7 +55,7 @@ let payload_ty (cx : ctx) (c : string) (t : mono_type) : mono_type =
       | FunctionType (p, result) ->
           let theta = Hashtbl.create 4 in
           Mono.match_ty theta result t;
-          Mono.resolve theta p
+          Mono.subst_named (List.of_seq (Hashtbl.to_seq theta)) p
       | _ -> TypeVar "?")
   | None -> TypeVar "?"
 

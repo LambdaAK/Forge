@@ -106,6 +106,6 @@ Each is also a function when written in parentheses: `(+)`, `(::)`.
 
 **List**: `::` (cons)
 
-**Passing on**: `x |> f` is `f x`; `m >>= f` goes on with what is inside an `Option`, a `Result`, a list or another `Monad`
+**Passing on**: `x |> f` is `f x`; `m >>= f` goes on with what is inside an `Option`, a `Result` or another `Monad`
 
 **References**: `ref x` makes a mutable place, `!r` is what it holds, `r := x` replaces it

@@ -90,9 +90,20 @@
     val fold_right : (a -> b -> b) -> b -> f<a> -> b
   end
   
+  // The argument of Some, in parentheses if it is a constructor with an
+  // argument of its own. (A text with spaces is left as it is.)
+  let __show_some s =
+    let rec has_space i = i < str_length s && (str_slice s i 1 == " " || has_space (i + 1)) in
+    let first = str_slice s 0 1 in
+    let applied = str_compare first "A" != LT && str_compare first "Z" != GT || str_slice s 0 4 == "ref " in
+    if applied && has_space 1 then "(" ^ s ^ ")" else s
+
   // Show provides a human-readable string representation of a type.
   trait Show<a> where
     val show : a -> String
+    // show x as it is written after a constructor: a text is left as it is
+    val __shown : a -> String
+    let __shown x = __show_some (show x)
   end
   
   // Eq provides equality comparison for a type.
@@ -195,6 +206,7 @@
   
   impl Show for String where
     show s = s
+    __shown s = s
   end
   
   impl Eq for String where
@@ -233,6 +245,7 @@
   
   impl Show for Char where
     show c = char_to_str c
+    __shown c = char_to_str c
   end
   
   impl Eq for Char where
@@ -394,20 +407,12 @@
     empty = None
   end
   
-  // The argument of Some, in parentheses if it is a constructor with an
-  // argument of its own. (A text with spaces is left as it is.)
-  let __show_some s =
-    let rec has_space i = i < str_length s && (str_slice s i 1 == " " || has_space (i + 1)) in
-    let first = str_slice s 0 1 in
-    let applied = str_compare first "A" != LT && str_compare first "Z" != GT || str_slice s 0 4 == "ref " in
-    if applied && has_space 1 then "(" ^ s ^ ")" else s
-
   impl Show for Ref<a> requires Show<a> where
-    show r = "ref " ^ __show_some (show (!r))
+    show r = "ref " ^ __shown (!r)
   end
 
   impl Show for Option<a> requires Show<a> where
-    show o = case o do | None -> "None" | Some x -> "Some " ^ __show_some (show x)
+    show o = case o do | None -> "None" | Some x -> "Some " ^ __shown x
   end
 
   impl Eq for Option<a> requires Eq<a> where
@@ -440,7 +445,7 @@
   end
 
   impl Show for Result<e, a> requires Show<e>, Show<a> where
-    show r = case r do | Ok x -> "Ok " ^ __show_some (show x) | Err e -> "Err " ^ __show_some (show e)
+    show r = case r do | Ok x -> "Ok " ^ __shown x | Err e -> "Err " ^ __shown e
   end
 
   impl Eq for Result<e, a> requires Eq<e>, Eq<a> where

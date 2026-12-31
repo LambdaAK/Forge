@@ -85,6 +85,11 @@ be made in `selfhost/`, since `selfhost_tests` compares the two compilers on eve
 - Every program in the manual is a file in `documentation/examples/`, and every sample in the README and the guide that is
   followed by its output is checked: `test/manual_tests.ml` runs them all.
 - `FORGE_FUZZ_SEED` and `FORGE_FUZZ_COUNT` make `fuzz_tests` try other random programs.
+- `dune exec test/fuzz.exe -- -count 10000` writes random programs that use the whole language, runs them in the
+  interpreter and compiled, and compares what they print with what an evaluator in `test/program_gen.ml` says they must.
+  With `-selfhost COMPILER`, also with the compiler written in Forge. A program that fails is made small and saved in
+  `fuzz-failures`. Fix the cause, and add the program to `test/found_programs.ml`. A new part of the language must also
+  be added to the evaluator and the generator.
 - On a slow machine, `FORGE_TEST_TIME_SCALE=6 dune test -j 2` gives each program more time.
 - To run one suite: `dune build && _build/default/test/both_backends_tests.exe`.
 

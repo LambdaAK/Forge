@@ -13,9 +13,12 @@ type symbols = {
       (** trait methods keep their own name everywhere, but [A.m] may be
           written for a method of a trait of module [A] *)
   modules : (string, unit) Hashtbl.t;
+  seen : symbols option;
+      (** what is declared above the definition being expanded: a name does
+          not hide another of a module around it, or of a used one, before *)
 }
 
-let make_symbols () =
+let make_symbols ?seen () =
   {
     values = Hashtbl.create 256;
     types = Hashtbl.create 256;
@@ -23,7 +26,17 @@ let make_symbols () =
     traits = Hashtbl.create 128;
     methods = Hashtbl.create 64;
     modules = Hashtbl.create 128;
+    seen;
   }
+
+(** The table for names of [kind]. *)
+let table_of (sym : symbols) (kind : string) : (string, string) Hashtbl.t =
+  match kind with
+  | "value" -> sym.values
+  | "constructor" -> sym.ctors
+  | "type" -> sym.types
+  | "trait" -> sym.traits
+  | _ -> sym.methods
 
 let path_to_key (path : string list) : string = String.concat "." path
 
@@ -42,12 +55,12 @@ let split_qualified_name (s : string) : string list =
 let module_exists (sym : symbols) (path : string list) : bool =
   Hashtbl.mem sym.modules (path_to_key path)
 
-let rec resolve_scoped (tbl : (string, string) Hashtbl.t) (path : string list)
+let rec resolve_scoped ?(among = fun _ -> true) (tbl : (string, string) Hashtbl.t) (path : string list)
     (name : string) : string option =
-  match Hashtbl.find_opt tbl (scoped_key path name) with
-  | Some fq -> Some fq
-  | None ->
-      if path = [] then None else resolve_scoped tbl (drop_last path) name
+  let key = scoped_key path name in
+  match Hashtbl.find_opt tbl key with
+  | Some fq when among key -> Some fq
+  | _ -> if path = [] then None else resolve_scoped ~among tbl (drop_last path) name
 
 let rec find_module_path_from_scope (sym : symbols) (scope : string list)
     (rel : string list) : string list option =
@@ -71,10 +84,13 @@ let resolve_from_uses_exn ~(kind : string) (name : string)
        ^ String.concat ", " providers)
 
 let resolve_unqualified_from_tbl (tbl : (string, string) Hashtbl.t)
-    ~(kind : string) (_sym : symbols) (path : string list)
+    ~(kind : string) (sym : symbols) (path : string list)
     (uses : string list list)
     (name : string) : string option =
-  match resolve_scoped tbl path name with
+  let above key =
+    match sym.seen with Some seen -> Hashtbl.mem (table_of seen kind) key | None -> true
+  in
+  match resolve_scoped ~among:above tbl path name with
   | Some fq -> Some fq
   | None ->
       let candidates =
@@ -198,6 +214,7 @@ let resolve_use_path_exn (sym : symbols) (path : string list) (raw : string list
         ("forge: unknown module in use: " ^ String.concat "." raw)
 
 let rec bound_ids_in_sub_pat : sub_pat -> string list = function
+  | IdPat "_" -> []
   | IdPat s | InfixPat s -> [ s ]
   | Pat p -> bound_ids_in_pat p
   | VectorPat ps -> List.concat (List.map bound_ids_in_pat ps)
@@ -341,6 +358,7 @@ and rewrite_pat_local (sym : symbols) (path : string list)
 let rec qualify_sub_pat_top (sym : symbols) (path : string list)
     (uses : string list list) (sp : sub_pat) : sub_pat =
   match sp with
+  | IdPat "_" -> IdPat "_"
   | IdPat s -> IdPat (qualify path s)
   | InfixPat s -> InfixPat (qualify path s)
   | VariantPat (name, payload) ->
@@ -827,6 +845,7 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
 
 let rec rewrite_top_defns (sym : symbols) (path : string list)
     (uses : string list list) (defns : defn list) : defn list =
+  let declare d = match sym.seen with Some seen -> collect_declared_symbols path seen [ d ] | None -> () in
   let rec go active_uses acc = function
     | [] -> List.rev acc
     | ImportDef _ :: _ ->
@@ -841,7 +860,11 @@ let rec rewrite_top_defns (sym : symbols) (path : string list)
         go active_uses (List.rev_append nested_defs acc) rest
     | d :: rest ->
         Loc.enter d;
+        (* Only the names of a plain [let] are not known in it. *)
+        let plain = match d with Defn _ -> true | _ -> false in
+        if not plain then declare d;
         let defs = rewrite_top_defn_non_mod sym path active_uses d in
+        if plain then declare d;
         List.iter (Loc.copy d) defs;
         go active_uses (List.rev_append defs acc) rest
   in
@@ -863,8 +886,8 @@ let take_drop (n : int) (l : 'a list) : 'a list * 'a list =
 (** The names of the program [user], and those of the modules of [prelude] it
     does not declare again. The top-level names of the prelude stand for
     themselves, so that any name of the program goes before them. *)
-let user_symbols (prelude : symbols) (user : defn list) : symbols =
-  let sym = make_symbols () in
+let user_symbols ?seen (prelude : symbols) (user : defn list) : symbols =
+  let sym = make_symbols ?seen () in
   let declared = List.filter_map (function ModDef (name, _) -> Some name | _ -> None) user in
   let visible key =
     let path = List.hd (String.split_on_char '|' key) in
@@ -903,7 +926,7 @@ let expand_program_with_prelude ?(rename_replaced = false) ~(prelude : int) (def
   let pre, user = take_drop prelude (Macro_expand.expand_program defns) in
   if not (has_expandables pre || has_expandables user) then (pre @ user, prelude)
   else
-    let sym = make_symbols () in
+    let sym = make_symbols ~seen:(make_symbols ()) () in
     collect_declared_symbols [] sym pre;
     if rename_replaced then (
       let user_types = sum_types user in
@@ -915,7 +938,7 @@ let expand_program_with_prelude ?(rename_replaced = false) ~(prelude : int) (def
           | _ -> ())
         (sum_types pre));
     let pre' = rewrite_top_defns sym [] [] pre in
-    (pre' @ rewrite_top_defns (user_symbols sym user) [] [] user, List.length pre')
+    (pre' @ rewrite_top_defns (user_symbols ~seen:(make_symbols ()) sym user) [] [] user, List.length pre')
 
 let expand_program (defns : defn list) : defn list =
   fst (expand_program_with_prelude ~prelude:0 defns)

@@ -593,8 +593,8 @@ and simple (toks : List<At>) =
   | {kind: Id n} :: rest -> Some (NameE n, rest)
   | {kind: IntegerType | BooleanType | StringType | CharType | UnitType | FloatType} :: rest ->
       Some (NameE (kind_text (list_head toks).kind), rest)
-  | {kind: Opposite} :: rest -> convert NegateE simple rest
-  | {kind: Deref} :: rest -> convert (fn e -> ParenE (ApplyE (NameE "!", e))) simple rest
+  | {kind: Opposite} :: rest -> convert NegateE operand_name rest
+  | {kind: Deref} :: rest -> convert (fn e -> ParenE (ApplyE (NameE "!", e))) operand_name rest
   | {kind: LParen} :: rest ->
       (case parenthesized_operator toks do
       | Some (op, rest) -> Some (NameE op, rest)
@@ -616,6 +616,21 @@ and simple (toks : List<At>) =
       | {kind: Id _} :: {kind: Colon} :: _ -> convert RecordE (ended fields RBrace) rest
       | _ -> either (convert UpdateE (ended update RBrace)) (convert RecordE (ended fields RBrace)) rest)
   | _ -> failed toks
+
+// What - or ! is for: a factor without its fields, but with its modules, as
+// !M.r.x is (!M.r).x
+and operand_name (toks : List<At>) =
+  let is_module n = is_capital (list_head (string_to_list n)) in
+  let rec go e rest =
+    case rest do
+    | {kind: Dot} :: {kind: Id n} :: rest ->
+        let e = FieldE (e, n, line_of toks) in
+        if is_module n then go e rest else Some (e, rest)
+    | _ -> simple toks
+  in
+  case toks do
+  | {kind: Id m} :: rest when is_module m -> go (NameE m) rest
+  | _ -> simple toks
 
 // p <- e, or a condition c, which is true <- [c]
 and generator toks =

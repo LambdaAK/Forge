@@ -254,7 +254,10 @@ let counter : int ref = ref 0
 let fresh_type_var : unit -> mono_type =
  fun () ->
   counter := !counter + 1;
-  TypeVar ("t" ^ string_of_int !counter)
+  (* Predicates are sorted by these names, which must be the order the
+     variables were made in each time a definition is inferred: "t1000" would
+     come before "t999". *)
+  TypeVar (Printf.sprintf "t%012d" !counter)
 
 (** [t123]-style names from {!fresh_type_var}; remapped to [a], [b], … for display. *)
 let is_internal_metavar_name (v : string) : bool =

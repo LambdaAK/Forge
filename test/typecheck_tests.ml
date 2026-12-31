@@ -348,9 +348,24 @@ let cli_rejections =
       ("cli: annotation with a type variable", "let f (x : a) : String = x + 1");
     ]
 
+(* The traits a function needs are passed in the order of these names, for its
+   definition and for each use: they must sort as they were made. *)
+let names_in_order _ =
+  let counter = Language.Cexpr.counter in
+  let before = !counter in
+  Fun.protect ~finally:(fun () -> counter := before) (fun () ->
+      List.iter
+        (fun n ->
+          counter := n;
+          let a = Language.Cexpr.fresh_type_var () in
+          let b = Language.Cexpr.fresh_type_var () in
+          assert_bool (string_of_int n) (compare a b < 0))
+        [ 8; 98; 998; 9998; 99998; 999998 ])
+
 let suite =
   "typecheck"
   >::: [
+         "names of type variables" >:: names_in_order;
          "literals" >::: literal_types;
          "functions" >::: function_types;
          "builtins" >::: builtin_types;
