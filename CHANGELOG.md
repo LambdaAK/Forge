@@ -3,21 +3,30 @@
 Before version 1.0 the language can still change between versions. What changes, and how to update a program, is
 written here.
 
-## Not released yet
+## 0.4.1
 
-Random programs, thousands of them, now test the interpreter and both compilers. They found these, all **fixed**:
+Bug fixes. The interpreter and both compilers are now tested with random programs, thousands of them, which found
+these.
 
-- `println (Some "Hello world")` printed `Some (Hello world)`. A text in a value of any type is now shown as it is.
-- `!M.r` and `-M.n`, for names of a module, were read as `(!M).r` and `(-M).n`.
-- A name defined later in the file, or in the same module, already hid the same name of a used module, of a module
-  around it, or of the library. A module could not define `let max a b = max a b + 1`.
-- A pattern with several `_`, at the top level or in a module, was an error or did not compile.
-- `_`, `Int` and the names of other types could be used as values.
-- `(5 | 0)` next to `(_ : Int)` in a pattern was an error.
-- Some `case`s on a recursive type with a parameter stopped the compiler with a stack overflow.
-- In a large program, a function that needs several traits could use the wrong ones, depending on the number of types
-  before it.
-- `forge build` rejected some correct uses of a trait's default methods.
+- **Changed:** a string inside another value is shown without parentheses: `println (Some "Hello world")` prints
+  `Some Hello world`, and no longer `Some (Hello world)`. Output that a program compares or reads again can differ.
+- **Fixed:** `!M.r` and `-M.n`, for names of a module, were read as `(!M).r` and `(-M).n`.
+- **Fixed:** a name defined later in the file, or in the same module, already hid the same name of a used module, of a
+  module around it, or of the library. A module could not define `let max a b = max a b + 1`.
+- **Fixed:** a pattern with several `_` in a definition of a module was an error.
+- **Fixed:** `_`, `Int` and the names of other types could be used as values. They are now type errors.
+- **Fixed:** `(5 | 0)` next to `(_ : Int)` in a pattern was an error.
+- **Fixed:** some `case`s on a recursive type with a parameter stopped the compiler with a stack overflow.
+- **Fixed:** in a large program, a function that needs several traits could use the wrong ones, depending on the number
+  of types before it.
+- **Fixed:** `forge build` rejected some correct uses of a trait's default methods.
+
+**Known gaps**, besides those of 0.4.0
+
+- A value whose type is another name for `String`, as in `type Name = String`, is still shown with parentheses inside
+  a type with `deriving Show`.
+- Showing `{pa: "s", pb: []}`, when both fields use the same parameter of the record's type, ends with an error about
+  an ambiguous type, or an internal error of `forge build`. A type annotation solves it.
 
 ## 0.4.0
 
