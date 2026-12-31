@@ -52,7 +52,20 @@ let rec defn_line (fr : front) (d : Cexpr.c_defn) : (string * int) option =
   match start with
   | Some (f, _) when not (String.equal f fr.file) -> start
   | _ -> (
-      match user_defn_line fr d with Some l -> Some (fr.file, l) | None -> start)
+      match (user_defn_line fr d, start) with
+      | Some l, Some (_, first) when l < first || l >= next_defn_line fr first -> start
+      | Some l, _ -> Some (fr.file, l)
+      | None, _ -> start)
+
+(** Where the definition after the one at line [first] of the user's file
+    starts. The spans can be those of a later use of the same names. *)
+and next_defn_line (fr : front) (first : int) : int =
+  Loc.CDefnTbl.fold
+    (fun _ l next ->
+      match source_line ~file:fr.file ~prefix_lines:fr.prefix_lines l with
+      | f, line when String.equal f fr.file && line > first -> min line next
+      | _ -> next)
+    Loc.c_defns max_int
 
 (** {!defn_line} for a definition of the user's own file, from the spans. *)
 and user_defn_line (fr : front) (d : Cexpr.c_defn) : int option =

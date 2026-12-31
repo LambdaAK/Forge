@@ -895,7 +895,9 @@ let sum_types (defns : defn list) : (string * string list) list =
     prelude's. Also gives the number of definitions these become.
     [rename_replaced]: a type of the prelude that the program declares in
     another way is renamed, so that the instances for it are not taken for
-    instances of the program's type. *)
+    instances of the program's type. One declared in the same way is the same
+    type, since functions of the prelude give an [Option], say; but not
+    [Result], which only its own module uses. *)
 let expand_program_with_prelude ?(rename_replaced = false) ~(prelude : int) (defns : defn list) :
     defn list * int =
   let pre, user = take_drop prelude (Macro_expand.expand_program defns) in
@@ -908,7 +910,7 @@ let expand_program_with_prelude ?(rename_replaced = false) ~(prelude : int) (def
       List.iter
         (fun (n, ctors) ->
           match List.assoc_opt n user_types with
-          | Some ctors' when ctors <> ctors' ->
+          | Some ctors' when ctors <> ctors' || String.equal n "Result" ->
               Hashtbl.replace sym.types (scoped_key [] n) ("Prelude." ^ n)
           | _ -> ())
         (sum_types pre));

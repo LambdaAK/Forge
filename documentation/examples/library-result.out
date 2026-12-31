@@ -1,0 +1,6 @@
+[Ok 5, Err not a number: two, Err division by zero]
+Ok [1, 2, 3]
+Err not a number: x
+(Ok 42, Err 15)
+(0, Some 5)
+no ratio: division by zero

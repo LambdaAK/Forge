@@ -5,6 +5,9 @@ written here.
 
 ## Not released yet
 
+- **New:** the type `Result<e, a>`, with `Ok` and `Err`, for what can fail and should say why. It works with `>>=`, and
+  the module `Result` has `map`, `map_error`, `with_default`, `from_option`, `to_option` and `all`. A program that
+  declares its own `Result`, `Ok` or `Err` uses its own, as before.
 - **Changed:** `==`, `!=`, `<`, `>`, `<=` and `>=` use a type's own `impl` of `Eq` or `Ord`, also for values inside
   lists, tuples, records and other types. They used to compare the structure of values always. Types without such an
   `impl`, and those with `deriving Eq, Ord`, are compared as before.
@@ -14,6 +17,7 @@ written here.
 - **Fixed:** a `case` arm with both a type annotation and a guard, as in `| Some (x : Int) when x > 0 -> ...`. It gave
   a false warning, and did not run.
 - **Fixed:** `forge run` could order the constructors of a type wrongly when another type has one with the same name.
+- **Fixed:** some type errors were reported at the line of a later definition.
 
 ## 0.3.0
 
@@ -37,7 +41,7 @@ The first release with downloads, for Macs with Apple Silicon and for 64-bit Lin
 **Known gaps**
 
 - `==` and `<` compare the structure of values: they do not use your own `impl` of `Eq` or `Ord`. (Fixed after 0.3.0.)
-- There is no `Result` type, and there are no `as` patterns.
+- There is no `Result` type (added after 0.3.0), and there are no `as` patterns.
 - The compiler written in Forge has no macros.
 - `forge build` needs Clang and the Boehm garbage collector. `forge run` and `forge repl` need nothing else.
 - There are no downloads for Windows or for Macs with an Intel processor.
