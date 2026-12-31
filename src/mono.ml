@@ -81,9 +81,15 @@ let is_sum_def (name : string) (def : mono_type) : bool =
   | _ -> false
 
 let rec subst_named (sub : (string * mono_type) list) (t : mono_type) : mono_type =
-  let h = Hashtbl.create 4 in
-  List.iter (fun (v, ty) -> Hashtbl.replace h v ty) sub;
-  resolve h t
+  (* [resolve] goes on inside what it puts in, and the types in [sub] can have
+     variables of the same names: rename those of [t] first. *)
+  let apart = Hashtbl.create 4 and h = Hashtbl.create 4 in
+  List.iter
+    (fun (v, ty) ->
+      Hashtbl.replace apart v (TypeVar ("parameter " ^ v));
+      Hashtbl.replace h ("parameter " ^ v) ty)
+    sub;
+  resolve h (resolve apart t)
 
 (** The canonical concrete form of a type (see {!Tast}). *)
 and norm (t : mono_type) : mono_type =
@@ -389,6 +395,7 @@ let sharing_of (t : mono_type) : sharing =
 (** The variables of [p], matched against type [t], with their types. *)
 let rec pat_var_types (p : c_pat) (t : mono_type) : (string * mono_type) list =
   match (p, head_form t) with
+  | CIdPat "_", _ -> []
   | CIdPat x, _ -> [ (x, t) ]
   | CConsPat (a, b), CListType e | CVariantPat ("::", Some (CVectorPat [ a; b ])), CListType e ->
       pat_var_types a e @ pat_var_types b t
@@ -827,6 +834,7 @@ and conv_pat ?(rename = true) ?(names = []) (ctx : ctx) (p : c_pat) (ty : mono_t
   let rec go p ty =
     let mk d = { p = d; pty = ty } in
     match p with
+    | CIdPat "_" -> mk PWild
     | CIdPat x -> mk (PVar (var x))
     | CWildcardPat -> mk PWild
     | CUnitPat -> mk PUnit

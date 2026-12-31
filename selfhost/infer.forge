@@ -324,7 +324,7 @@ let rec infer (env : Env) e : Typed =
   | XNil -> made (list_m (fresh ())) YNil
   | XName "__next_arm" -> made (fresh ()) YNextArm
   | XName n ->
-      (case Map.get n env.values do
+      (case if n == "_" then None else Map.get n env.values do
       | None -> fail ("Unbound variable: " ^ n) (made (fresh ()) YUnit)
       | Some e -> {
           let (t, needs, at) = instantiate e.scheme;

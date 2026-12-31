@@ -158,14 +158,15 @@ immutable.
 
 The right side of \fc|:=| is a whole expression. \fc|!r.x| is
 \fc|(!r).x|, the field of a record that \fc|r| holds; write \fc|!(s.r)| for
-the contents of a reference in a field. There must be no name directly before
+the contents of a reference in a field. A module is not a field: \fc|!M.r| is
+what the reference \fc|r| of the module \fc|M| holds. There must be no name directly before
 the \fc|!|: \fc|f !r| applies \fc|f|, and \fc|f!(r)| calls a macro. Comparing references
 compares what they hold. A reference has a single type
 (\S\ref{sec:inference}).
 
 \section{Pipelines}
 \index{pipeline}
-\fc!x |> f! applies \fc|f| to \fc|x|. Chains of transformations read from
+\fc!x |> f! is \fc|f x|: it applies \fc|f| to \fc|x|, and evaluates \fc|f| first. Chains of transformations read from
 left to right:
 
 \forgeexample{expr-pipeline}

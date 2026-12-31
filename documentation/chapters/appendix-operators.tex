@@ -55,8 +55,9 @@ multiplication.
 
 \paragraph{Expression forms} \fc|fn|, \fc|if|, \fc|let ... in| and
 \fc|case| extend as far to the right as possible: \fc|if c then 1 else 2 + 3|
-is \fc|if c then 1 else (2 + 3)|. They cannot appear directly as the operand
-of an operator: write \fc|1 + (if c then 2 else 3)|.
+is \fc|if c then 1 else (2 + 3)|. They can be the right operand of
+an operator, except \fc|let ... in|, but the left one only in parentheses:
+\fc|(if c then 2 else 3) + 1|.
 
 \paragraph{Other symbols} \fc|->| separates a parameter from the body of
 a function, a pattern from the arm of a \fc|case|, and the argument from the

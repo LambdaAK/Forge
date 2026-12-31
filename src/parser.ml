@@ -826,15 +826,31 @@ end = struct
     let* () = expect_token RParen in
     return (ParenFactor expr)
 
+  (* What [-] or [!] is for: a factor without its fields, but with its modules,
+     as [!M.r.x] is [(!M.r).x]. *)
+  and operand_parser () : factor parser =
+   fun tokens ->
+    let is_module n = n <> "" && n.[0] >= 'A' && n.[0] <= 'Z' in
+    let field = let* () = expect_token Dot in expect_token_get_data (function Id n -> Some n | _ -> None) in
+    let rec go base =
+      let* n = field in
+      let e = FieldAccess (base, n, position tokens) in
+      if is_module n then go e else return e
+    in
+    ((let* m = expect_token_get_data (function Id n when is_module n -> Some n | _ -> None) in
+      go (Id m))
+    <|> factor_parser ())
+      tokens
+
   and opposite_parser () : factor parser =
     let* () = expect_token Opposite in
-    let* factor = factor_parser () in
+    let* factor = operand_parser () in
     return (Opposite factor)
 
   and deref_parser () : factor parser =
     (* [!r] is [(!) r] *)
     let* () = expect_token Deref in
-    let* factor = factor_parser () in
+    let* factor = operand_parser () in
     return (ParenFactor (app_factor_to_expr (Application (FactorUnderApplication (Id "!"), factor))))
 
   and vector_parser () : factor parser =

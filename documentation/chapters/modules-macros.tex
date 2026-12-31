@@ -8,7 +8,10 @@
 \fc|mod Name where ... end| groups definitions, types, traits and nested
 modules under a name. Outside the module, its items are written with a
 qualified name, \fc|Name.item|; inside, they are used directly.
-\fc|use Name| brings a module's items into scope for the rest of the file.
+\fc|use Name| brings a module's items into scope for the rest of the file; a
+name that the file itself defines, before or after, goes before that of a used
+module. Everywhere, a name can be used only below its definition: above it, the
+same name stands for what it did before.
 Modules nest: \fc|A.B.x|, \fc|use A.B|.
 
 \forgeexample{modules}

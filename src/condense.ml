@@ -252,6 +252,7 @@ let pat_annots : (string * compound_type) list ref = ref []
 let annot_counter = ref 0
 
 let rec c_pat_bound_vars : c_pat -> string list = function
+  | CIdPat "_" -> []
   | CIdPat x -> [ x ]
   | CUnitPat | CWildcardPat | CNilPat | CIntPat _ | CBoolPat _
   | CStringPat _ | CCharPat _ -> []
@@ -696,7 +697,9 @@ and condense_expr : expr -> c_expr = function
                       pats
                   in
                   let vars (p, _) =
-                    List.sort_uniq String.compare (List.filter (( <> ) "_") (c_pat_bound_vars p))
+                    (* Without the names made for [(_ : Int)], which each copy has of its own *)
+                    let written x = x <> "_" && not (String.starts_with ~prefix:"__annot_" x) in
+                    List.sort_uniq String.compare (List.filter written (c_pat_bound_vars p))
                   in
                   if List.exists (fun a -> vars a <> vars (List.hd arms)) arms then
                     failwith "the alternatives of a pattern must bind the same variables";

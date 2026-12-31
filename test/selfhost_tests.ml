@@ -4,6 +4,7 @@
 
 open OUnit2
 open Forge_test_util
+open Program_damage
 open Language.Expr
 module Lex = Language.Lex
 
@@ -540,7 +541,8 @@ let compiles_itself () : unit =
 
 (** Programs about what the back end decides. *)
 let back_end_programs =
-  [
+  List.map (fun (_, program, _) -> program) Found_programs.all
+  @ [
     (* from the hunt for bugs; see both_backends_tests.ml *)
     {x|let _ = println (1 + if true then 2 else 3 + 4)
 let _ = println ("a" ^ case 1 do | 1 -> "x" | _ -> "y" ^ "z")
@@ -1135,48 +1137,6 @@ let type_programs =
     "let f (r : {a: Bool, b: Int}) = case r do | {a: true} -> 1"; "let f x = case x do | a when a > 1 -> 1"; "let f x = case x do | a when a > 1 -> 1 | a -> 2 | b -> 3"; "let f x = case x do | Some a when a -> 1 | Some _ -> 2 | None -> 3"; "let f x = case [] do | [] -> 1"; "let f x = case () do | () -> 1"; "let f x = case x do | () -> 1 | () -> 2"; "let f x = case x do | (a, b) -> 1 | _ -> 2";
     "type T = | A | B of T | C of (Int, T) let f x = case x do | A -> 1 | B (B _) -> 2 | C (1, _) -> 3"; "type T<a> = | A of a | B let f x = case x do | A (Some 1) -> 1 | B -> 2 let g x = case x do | A true -> 1 | B -> 2 | A false -> 3"; "let f x = case x do | Some y -> case y do | true -> 1"; "let f x = case (case x do | 1 -> true) do | true -> 1"; "let f x = (case x do | 1 | 2 | 1 -> 1 | _ -> 2)"; "let f x y = case (x, y) do | (LT, LT) -> 1 | (EQ, _) -> 2";
   ]
-
-(** [source] with some names in the place of others, so that most programs
-    still parse, and few are right. *)
-let rewired (state : Random.State.t) (source : string) : string =
-  let is_name c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || c = '.' in
-  let keywords =
-    [ "let"; "rec"; "in"; "fn"; "if"; "then"; "else"; "case"; "do"; "when"; "end"; "where"; "type"; "of"; "and"; "with";
-      "trait"; "impl"; "for"; "val"; "requires"; "mod"; "use"; "import" ]
-  in
-  let rec split i acc =
-    if i >= String.length source then List.rev acc
-    else
-      let kind = is_name source.[i] in
-      let j = ref i in
-      while !j < String.length source && is_name source.[!j] = kind do incr j done;
-      split !j (String.sub source i (!j - i) :: acc)
-  in
-  let parts = Array.of_list (split 0 []) in
-  let names =
-    List.filter (fun i -> is_name parts.(i).[0] && not (List.mem parts.(i) keywords)) (List.init (Array.length parts) Fun.id)
-    |> Array.of_list
-  in
-  let pick () = names.(Random.State.int state (Array.length names)) in
-  if Array.length names > 1 then
-    for _ = 0 to Random.State.int state 2 do
-      parts.(pick ()) <- parts.(pick ())
-    done;
-  String.concat "" (Array.to_list parts)
-
-(** Whether two lines say the same. The compilers find the errors of one
-    definition in another order, so which types do not match can differ; and
-    when [first] is false, which error comes first. *)
-let same_types ~(first : bool) (x : string) (y : string) : bool =
-  let cut text s =
-    let n = String.length text in
-    let rec find i =
-      if i + n > String.length s then None else if String.sub s i n = text then Some (String.sub s 0 (i + n)) else find (i + 1)
-    in
-    find 0
-  in
-  let rest s = if first then cut "cannot match" s else cut ": type error" s in
-  String.equal x y || (String.starts_with ~prefix:"error: " x && rest x <> None && rest x = rest y)
 
 (** Files that import each other, with their names. *)
 let import_files =

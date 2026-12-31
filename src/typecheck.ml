@@ -914,6 +914,7 @@ and generate_e_nil () = return (CListType (fresh_type_var ()), [], [])
 and generate_e_id ?(node : c_expr = EUnit) (env : static_env) (x : string) :
     (mono_type * type_equations * type_env) type_check_result =
   match Env_index.find_opt x env with
+  | _ when String.equal x "_" -> Error (UnboundVariable x)
   | Some sch when scheme_has_class_constraint sch ->
       let m, preds = instantiate_infer_scheme sch in
       pending_expression_class_preds := preds @ !pending_expression_class_preds;
@@ -3454,7 +3455,7 @@ let rec reduce_preds ~(static_env : static_env) (preds : (string * mono_type) li
     corresponding parts of [t] (its instantiation at a use site). *)
 let rec match_scheme_ty (sub : (string * mono_type) list) (pat : mono_type) (t : mono_type) :
     (string * mono_type) list =
-  match (pat, t) with
+  match (normalize_inst_ty pat, normalize_inst_ty t) with
   | TypeVar v, _ -> if List.mem_assoc v sub then sub else (v, t) :: sub
   | TCtorApp (w, ps), TCtorApp (w', ts) when List.length ps = List.length ts ->
       List.fold_left2 match_scheme_ty
@@ -3570,13 +3571,20 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
             | EId (n, _) -> Some n
             | _ -> None
           in
+          (* The schemes of the local definitions of methods around here. A
+             method called through its trait can be used at another type than
+             the definition that calls it, even within a recursive group. *)
+          let slots : (string * c_type) list ref = ref [] in
+          let with_slots schemes f =
+            let saved = !slots in
+            slots := List.filter (fun (x, _) -> String.starts_with ~prefix:"__forge_tc_" x) schemes @ saved;
+            Fun.protect ~finally:(fun () -> slots := saved) f
+          in
           (* The local definition [slot] of a method, at type [ty]: with the
              dictionaries that its own scheme needs there. *)
           let own_slot scope recs slot ty =
             let apply args = List.fold_left (fun acc a -> EApp (acc, a)) (EId (slot, None)) args in
-            match (List.assoc_opt slot recs, List.assoc_opt slot !locals) with
-            | Some args, _ -> Some (apply args)
-            | None, Some sch ->
+            let at_scheme sch =
                 let rec body = function PolyType (_, t) | Constrained (_, t) -> body t | Mono t -> t in
                 let sub = match_scheme_ty [] (resolve_ty (body sch)) (resolve_ty ty) in
                 let args =
@@ -3588,8 +3596,15 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                       | _ -> None)
                     (List.sort_uniq compare (reduce_preds ~static_env (scheme_preds sch)))
                 in
-                if List.mem None args then None else Some (apply (List.map Stdlib.Option.get args))
-            | None, None -> if List.mem slot !defined_slots then Some (apply []) else None
+                if List.mem None args then None else Some (List.map Stdlib.Option.get args)
+            in
+            match (List.assoc_opt slot recs, List.assoc_opt slot !slots, List.assoc_opt slot !locals) with
+            | Some args, sch, _ -> (
+                match Stdlib.Option.bind sch at_scheme with
+                | Some known when List.for_all (function ERecordLit _ -> false | _ -> true) known -> Some (apply known)
+                | _ -> Some (apply args))
+            | None, _, Some sch -> Stdlib.Option.map apply (at_scheme sch)
+            | None, _, None -> if List.mem slot !defined_slots then Some (apply []) else None
           in
           let define_slot = function
             | CIdPat x when String.starts_with ~prefix:"__forge_tc_" x -> defined_slots := x :: !defined_slots
@@ -3714,7 +3729,10 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                 | CIdPat x, Some [ (_, sch) ] when scheme_has_class_constraint sch ->
                     let params = dict_params_of sch in
                     let self_args = List.map (fun (_, prm) -> EId (prm, None)) params in
-                    let e1' = elab (scope_of params @ scope) ((x, self_args) :: without names) e1 in
+                    let e1' =
+                      with_slots [ (x, sch) ] (fun () ->
+                          elab (scope_of params @ scope) ((x, self_args) :: without names) e1)
+                    in
                     locals := (x, sch) :: !locals;
                     let e2' = elab scope (without names) e2 in
                     locals := List.remove_assoc x !locals;
@@ -3736,11 +3754,12 @@ let elaborate_defn_with_evidence (static_env : static_env) (type_env : type_env)
                 in
                 let all_params = List.map (fun (p, _, _, _, _) -> (p, params_of p)) bs in
                 let bs =
-                  List.map2
-                    (fun (p, t, e1, r, n) (_, params) ->
-                      let scope = scope_of params @ scope in
-                      (p, t, wrap params (elab scope (group_recs scope all_params @ without names) e1), r, n))
-                    bs all_params
+                  with_slots schemes (fun () ->
+                      List.map2
+                        (fun (p, t, e1, r, n) (_, params) ->
+                          let scope = scope_of params @ scope in
+                          (p, t, wrap params (elab scope (group_recs scope all_params @ without names) e1), r, n))
+                        bs all_params)
                 in
                 let saved = !locals in
                 locals := List.filter (fun (_, sch) -> scheme_has_class_constraint sch) schemes @ saved;

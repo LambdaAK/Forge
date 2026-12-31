@@ -85,14 +85,6 @@ let built_ins : (string * value * c_type) list =
     ( "str_slice",
       BuiltInFunction StrSlice,
       Mono (StringType => (IntType => (IntType => StringType))) );
-    (* Built-in type constructors - these represent the types themselves when used as values *)
-    (* Using a fresh type variable that will be unified during type checking *)
-    ("Bool", UnitValue, Mono BoolType);
-    ("Int", UnitValue, Mono IntType);
-    ("String", UnitValue, Mono StringType);
-    ("Char", UnitValue, Mono CharType);
-    ("Float", UnitValue, Mono FloatType);
-    ("Unit", UnitValue, Mono UnitType);
     (* Equality primitives for Eq typeclass *)
     ("int_eq", BuiltInFunction GenericEq, Mono (IntType => (IntType => BoolType)));
     ( "float_eq",

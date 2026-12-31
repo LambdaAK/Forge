@@ -68,8 +68,7 @@ let builtins : List<(String, Type_)> =
     same [list_t a, list_t a] ["list_tail"],
     same [list_t a, int, a] ["list_nth"],
     same [TTuple [a, b], a] ["tuple_fst"],
-    same [TTuple [a, b], b] ["tuple_snd"],
-    map (fn n -> (n, TCon (n, []))) ["Bool", "Int", "String", "Char", "Float", "Unit"]
+    same [TTuple [a, b], b] ["tuple_snd"]
   ]
 
 // Those written in Forge, as the first definitions of a compiled program

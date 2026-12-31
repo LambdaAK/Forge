@@ -211,7 +211,28 @@ let generator_sanity =
       assert_bool "seeds 1 and 2 differ" (gen_program 1 <> gen_program 2) );
   ]
 
+(* Programs that use the whole language, against an evaluator that follows the
+   manual. [fuzz.exe] runs as many of these as there is time for. *)
+let whole_language_case i =
+  let seed = base_seed + i in
+  Printf.sprintf "seed %d" seed >:: fun _ ->
+  let program = Program_gen.generate seed in
+  match Program_gen.run program with
+  | None -> ()
+  | Some expected ->
+      let src = Program_gen.text ~style:seed program in
+      let check what (r : result) =
+        let msg = what ^ ": " ^ describe r ^ show_src src in
+        assert_equal ~msg ~printer:string_of_status (Exited (if expected.stops = None then 0 else 1)) r.status;
+        assert_equal ~msg ~printer:(Printf.sprintf "%S") expected.output r.out
+      in
+      check "interpreter" (interp src);
+      match native src with
+      | Ok r -> check "native" r
+      | Error r -> assert_failure ("native compilation failed: " ^ describe r ^ show_src src)
+
 let suite =
-  "fuzz_differential" >::: [ "sanity" >::: generator_sanity; "programs" >::: List.init count fuzz_case ]
+  "fuzz_differential" >::: [ "sanity" >::: generator_sanity; "programs" >::: List.init count fuzz_case;
+                            "whole language" >::: List.init (count / 2) whole_language_case ]
 
 let () = run_test_tt_main suite

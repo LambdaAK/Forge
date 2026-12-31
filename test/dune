@@ -135,7 +135,7 @@
   fuzz_tests
   both_backends_tests
   ide_tests)
- (libraries Language ounit2 unix forge_test_util)
+ (libraries Language ounit2 unix forge_test_util program_gen)
  (deps
   ../bin/interpreter.exe
   ../bin/compile_forge.exe
@@ -168,7 +168,7 @@
 (test
  (name selfhost_tests)
  (modules selfhost_tests)
- (libraries Language ounit2 unix forge_test_util)
+ (libraries Language ounit2 unix forge_test_util program_gen)
  (deps
   (glob_files ../selfhost/*.forge)
   (source_tree compiler_cases)
@@ -184,3 +184,13 @@
   ../bin/forge.exe)
  (action
   (chdir %{workspace_root} (run %{test} -runner processes -shards 4))))
+
+(library
+ (name program_gen)
+ (wrapped false)
+ (modules program_gen program_damage found_programs))
+
+(executable
+ (name fuzz)
+ (modules fuzz)
+ (libraries unix str forge_test_util program_gen))

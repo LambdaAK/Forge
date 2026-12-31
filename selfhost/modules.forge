@@ -16,8 +16,10 @@ type Symbols = {
   modules : Map<String, List<String>>
 }
 
-// Where a name is: in a module (from the outermost in), after some uses.
-type Scope = {symbols : Symbols, inside : List<String>, uses : List<List<String>>}
+// Where a name is: in a module (from the outermost in), after some uses. Of
+// the symbols of the program, those declared above are seen: a name does not
+// hide another of a module around it, or of a used one, before.
+type Scope = {symbols : Symbols, seen : Symbols, inside : List<String>, uses : List<List<String>>}
 
 let empty_symbols = {
   values: Map.empty, types: Map.empty, constructors: Map.empty, traits: Map.empty, methods: Map.empty,
@@ -34,6 +36,7 @@ let rec all_but_last l = case l do | [] | [_] -> [] | x :: rest -> x :: all_but_
 
 let rec pat_names p =
   case p do
+  | NameP "_" -> []
   | NameP n | OperatorP n -> [n]
   | ConsP (p, q) -> pat_names p ++ pat_names q
   | TupleP ps | OrP ps -> flat_map pat_names ps
@@ -87,21 +90,24 @@ let choose kind name found =
   | many ->
       fail ("forge: ambiguous " ^ kind ^ " '" ^ name ^ "' from use: " ^ join ", " (unique (sort (map (fn (m, _) -> m) many)))) None
 
+let or_else o other = case o do | None -> other () | found -> found
+
 let in_module (table : Table) path name =
   let place = dotted path in
   case Map.get (place, name) table do
   | Some n -> [(place, n)]
   | None -> []
 
-let lookup_simple (table : Table) kind (scope : Scope) name =
+let lookup_simple (table_of : Symbols -> Table) kind (scope : Scope) name =
+  let table = table_of scope.symbols in
+  let seen = table_of scope.seen in
   let rec around inside =
-    case Map.get (dotted inside, name) table do
+    let place = (dotted inside, name) in
+    case if Map.has place seen then Map.get place table else None do
     | Some n -> Some n
     | None -> if inside == [] then None else around (all_but_last inside)
   in
-  case around scope.inside do
-  | Some n -> Some n
-  | None -> choose kind name (flat_map (fn path -> in_module table path name) scope.uses)
+  or_else (around scope.inside) (fn () -> choose kind name (flat_map (fn path -> in_module table path name) scope.uses))
 
 // M.N.name, as its parts
 let lookup_qualified (table : Table) kind (scope : Scope) parts =
@@ -114,18 +120,21 @@ let lookup_qualified (table : Table) kind (scope : Scope) parts =
 
 let parts_of name = filter (fn p -> p != "") (split "." name)
 
-let resolve table kind scope name =
+let resolve (table_of : Symbols -> Table) kind (scope : Scope) name =
   let found =
-    if str_contains "." name then lookup_qualified table kind scope (parts_of name)
-    else lookup_simple table kind scope name
+    if str_contains "." name then lookup_qualified (table_of scope.symbols) kind scope (parts_of name)
+    else lookup_simple table_of kind scope name
   in
   with_default name found
 
-let type_name (scope : Scope) name = resolve scope.symbols.types "type" scope name
-let trait_name (scope : Scope) name = resolve scope.symbols.traits "trait" scope name
-let constructor_name (scope : Scope) name = resolve scope.symbols.constructors "constructor" scope name
+let types_of (s : Symbols) = s.types
+let traits_of (s : Symbols) = s.traits
+let constructors_of (s : Symbols) = s.constructors
+let values_of (s : Symbols) = s.values
 
-let or_else o other = case o do | None -> other () | found -> found
+let type_name (scope : Scope) name = resolve types_of "type" scope name
+let trait_name (scope : Scope) name = resolve traits_of "trait" scope name
+let constructor_name (scope : Scope) name = resolve constructors_of "constructor" scope name
 
 let lookup_dotted (scope : Scope) parts =
   or_else (lookup_qualified scope.symbols.values "value" scope parts) (fn () ->
@@ -136,8 +145,8 @@ let value_name (scope : Scope) name =
   with_default name (
     if str_contains "." name then lookup_dotted scope (parts_of name)
     else
-      or_else (lookup_simple scope.symbols.values "value" scope name) (fn () ->
-        lookup_simple scope.symbols.constructors "constructor" scope name))
+      or_else (lookup_simple values_of "value" scope name) (fn () ->
+        lookup_simple constructors_of "constructor" scope name))
 
 // ---------------------------------------------------------------------------
 // The same code with full names
@@ -162,6 +171,7 @@ let full_constraints scope cs = map (fn (n, t) -> (trait_name scope n, full_ty s
 let rec full_pat scope rename p =
   let go = full_pat scope rename in
   case p do
+  | NameP "_" -> NameP "_"
   | NameP n -> NameP (rename n)
   | OperatorP n -> OperatorP (rename n)
   | ConstructorP (n, p) -> ConstructorP (constructor_name scope n, some go p)
@@ -301,6 +311,8 @@ let full_definition (scope : Scope) d =
         map (fn (n, e) -> (n, full_expr scope names e)) methods)
   | _ -> d
 
+let below (scope : Scope) d = {scope with seen = declare scope.inside scope.seen d}
+
 // The definitions of a module, or of a program, one after the other
 let rec flatten_modules (scope : Scope) (defns : List<(Int, Defn)>) : List<(Int, Defn)> =
   case defns do
@@ -313,14 +325,17 @@ let rec flatten_modules (scope : Scope) (defns : List<(Int, Defn)>) : List<(Int,
         | None -> fail ("forge: unknown module in use: " ^ dotted path) [];
       flatten_modules {scope with uses = used :: scope.uses} rest
     }
-  | (_, ModD (n, ds)) :: rest ->
+  | (line, ModD (n, ds)) :: rest ->
       let inner = flatten_modules {scope with inside = scope.inside ++ [n]} ds in
-      inner ++ flatten_modules scope rest
+      inner ++ flatten_modules (below scope (line, ModD (n, ds))) rest
   | (_, MacroD _) :: rest -> flatten_modules scope rest
   | (line, d) :: rest -> {
       enter line;
-      let d = full_definition scope d;
-      (line, d) :: flatten_modules scope rest
+      let after = below scope (line, d);
+      // Only the names of a plain let are not known in it
+      let within = case d do | LetD _ -> scope | _ -> after;
+      let d = full_definition within d;
+      (line, d) :: flatten_modules after rest
     }
 
 // The types declared outside modules, with their constructors
@@ -364,7 +379,7 @@ let expand_modules prelude user =
     | _ -> s
   in
   let symbols = reduce_left rename symbols (declared_types prelude) in
-  let first = flatten_modules {symbols: symbols, inside: [], uses: []} prelude in
+  let first = flatten_modules {symbols: symbols, seen: empty_symbols, inside: [], uses: []} prelude in
   let seen = reduce_left (declare []) (visible_symbols symbols user) user in
-  let second = flatten_modules {symbols: seen, inside: [], uses: []} user in
+  let second = flatten_modules {symbols: seen, seen: empty_symbols, inside: [], uses: []} user in
   (first, second)

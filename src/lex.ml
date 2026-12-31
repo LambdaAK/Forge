@@ -946,7 +946,7 @@ let derived_show (group : declared list) : string =
               let s = print t x in
               let shown =
                 match t with
-                | Named (n, _) when List.mem n d.params -> Printf.sprintf "__show_some (%s)" s
+                | Named (n, _) when List.mem n d.params -> Printf.sprintf "__shown %s" x
                 | Named (n, _) when n <> "" && n <> "List" -> Printf.sprintf "__show_argument (%s)" s
                 | _ -> s
               in

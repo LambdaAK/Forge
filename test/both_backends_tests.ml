@@ -1308,7 +1308,7 @@ let () = println (r1 == Ok (K 13), r1 == Ok (K 4))
 (Ok 3, Err (Not_a_number b), Err (Not_a_number a))
 (Ok [1, 2, 3], Err (Negative -2))
 (Ok 42, Err (Not_a_number q))
-(Err (Negative -1), 0, 7)
+(Err Negative -1, 0, 7)
 (Some 5, None)
 [true, true, false, true, true, false]
 (LT, GT, true, Ok 2)
@@ -1770,6 +1770,8 @@ let large =
          assert_equal ~msg:(describe r) ~printer:string_of_status (Exited 0) r.status;
          check "native" (run_process ~timeout:60.0 ~stdin ~cwd:dir exe []))
 
+let random = List.map (fun (name, program, output) -> case name program (Prints output)) Found_programs.all
+
 let () =
   run_test_tt_main
     ("both back ends"
@@ -1795,5 +1797,6 @@ let () =
            "comparisons" >::: comparisons;
            "results" >::: results;
            "hunt" >::: hunt;
+           "random" >::: random;
            "large programs" >::: large;
          ])

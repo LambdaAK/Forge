@@ -66,3 +66,6 @@ documentation/*.pdf
 # Downloads made by scripts/release/package.sh
 /_build_release/
 /dist/
+
+# What test/fuzz.exe finds
+fuzz-failures/
