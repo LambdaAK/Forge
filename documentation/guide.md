@@ -227,6 +227,33 @@ abc is not a number
 Some 5
 ```
 
+## When something can fail
+
+`None` does not say why. A `Result` does: it is `Ok` with a value, or `Err` with what went wrong.
+
+```ocaml
+let number text = Result.from_option (text ^ " is not a number") (str_to_int text)
+let divide a b = if b == 0 then Err "cannot divide by zero" else Ok (a / b)
+
+let ratio a b =
+  number a >>= fn x ->
+  number b >>= fn y ->
+  divide x y
+
+let () = {
+  println (ratio "10" "2");
+  println (ratio "10" "two");
+  println (case ratio "10" "0" do | Ok n -> show n | Err why -> "Sorry: " ^ why)
+}
+```
+```text
+Ok 5
+Err two is not a number
+Sorry: cannot divide by zero
+```
+
+`>>=` passes the value on to the next step, and stops at the first `Err`.
+
 ## Doing things in order
 
 Between braces, steps are separated by `;`, and the last one is the result:

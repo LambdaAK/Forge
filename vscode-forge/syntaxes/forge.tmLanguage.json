@@ -171,7 +171,7 @@
       "patterns": [
         { "name": "constant.language.boolean.forge", "match": "\\b(true|false)\\b" },
         { "name": "constant.language.unit.forge", "match": "\\(\\)" },
-        { "name": "support.constant.forge", "match": "\\b(Some|None|LT|EQ|GT)\\b" }
+        { "name": "support.constant.forge", "match": "\\b(Some|None|Ok|Err|LT|EQ|GT)\\b" }
       ]
     },
     "modules": {

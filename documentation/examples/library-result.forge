@@ -1,0 +1,12 @@
+let number s = Result.from_option ("not a number: " ^ s) (str_to_int s)
+let divide a b = if b == 0 then Err "division by zero" else Ok (a / b)
+
+// Goes on to the next step while there is no error.
+let ratio s t = number s >>= fn a -> number t >>= fn b -> divide a b
+
+let () = println [ratio "10" "2", ratio "10" "two", ratio "10" "0"]
+let () = println (Result.all (map number ["1", "2", "3"]))
+let () = println (Result.all (map number ["1", "x", "y"]))
+let () = println (Result.map (fn n -> n * 2) (number "21"), Result.map_error str_length (number "z"))
+let () = println (Result.with_default 0 (number "z"), Result.to_option (number "5"))
+let () = println (case ratio "1" "0" do | Ok n -> show n | Err why -> "no ratio: " ^ why)

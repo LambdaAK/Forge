@@ -7,7 +7,7 @@ All of this is there without importing anything. Its source, with a comment on e
 
 - `print : String -> Unit` - print a string without a newline
 - `println : a -> Unit` (for any `a` with a `Show` instance) - print `show x` followed by a newline
-- `show : a -> String` (from the trait `Show`) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Map`, `Set`, `Array` and tuples; write `deriving Show` after a type declaration to get one for your own type (`Eq` and `Ord` can be derived too: `deriving Show, Eq, Ord`)
+- `show : a -> String` (from the trait `Show`) - instances for `Int`, `Float`, `Bool`, `Char`, `String`, `Unit`, `Ordering`, lists, `Option`, `Result`, `Map`, `Set`, `Array` and tuples; write `deriving Show` after a type declaration to get one for your own type (`Eq` and `Ord` can be derived too: `deriving Show, Eq, Ord`)
 - `eprint`, `eprintln` - the same on the standard error
 - `read_line : Unit -> Option<String>`, `read_lines : Unit -> List<String>` - the standard input
 - `read_file : String -> Option<String>`, `write_file`, `append_file : String -> String -> Bool`
@@ -71,6 +71,15 @@ All of this is there without importing anything. Its source, with a comment on e
 - `min`, `max : a -> a -> a`, `abs : Int -> Int`, `not : Bool -> Bool`
 - `with_default : a -> Option<a> -> a` - what is in the option, or the first argument if there is nothing
 
+## Results
+
+`Result<e, a>` is `Ok` with a value of type `a`, or `Err` with an error of type `e`. `>>=` goes on while there is no error.
+
+- `Result.map`, `Result.map_error` - apply a function to the value, or to the error
+- `Result.with_default : a -> Result<e, a> -> a`
+- `Result.from_option : e -> Option<a> -> Result<e, a>`, `Result.to_option : Result<e, a> -> Option<a>`
+- `Result.all : List<Result<e, a>> -> Result<e, List<a>>` - all the values, or the first error
+
 ## Pairs
 
 - `tuple_fst : (a, b) -> a` - first element of pair
@@ -97,6 +106,6 @@ Each is also a function when written in parentheses: `(+)`, `(::)`.
 
 **List**: `::` (cons)
 
-**Passing on**: `x |> f` is `f x`; `m >>= f` goes on with what is inside an `Option`, a list or another `Monad`
+**Passing on**: `x |> f` is `f x`; `m >>= f` goes on with what is inside an `Option`, a `Result`, a list or another `Monad`
 
 **References**: `ref x` makes a mutable place, `!r` is what it holds, `r := x` replaces it

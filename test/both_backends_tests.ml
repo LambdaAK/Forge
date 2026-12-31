@@ -1270,6 +1270,168 @@ let comparisons =
       (Prints "(first, second, third, none)\n");
   ]
 
+(* The type [Result] of the prelude. *)
+let results =
+  [
+    case "results"
+{x|type Problem =
+  | Not_a_number of String
+  | Negative of Int
+deriving Show, Eq, Ord
+
+let number s = Result.from_option (Not_a_number s) (str_to_int s)
+let positive n = if n < 0 then Err (Negative n) else Ok n
+let read s = number s >>= positive
+
+let add a b = read a >>= fn x -> read b >>= fn y -> Ok (x + y)
+
+let () = println [read "12", read "x y", read "-3"]
+let () = println (add "1" "2", add "1" "b", add "a" "-1")
+let () = println (Result.all (map read ["1", "2", "3"]), Result.all (map read ["1", "-2", "z"]))
+let () = println (fmap (fn n -> n * 2) (read "21"), Result.map (fn n -> n * 2) (read "q"))
+let () = println (Result.map_error show (read "-1"), Result.with_default 0 (read "-1"), Result.with_default 0 (read "7"))
+let () = println (Result.to_option (read "5"), Result.to_option (read "-5"))
+let () = println [read "1" == Ok 1, read "x" == Err (Not_a_number "x"), read "x" == Ok 1, read "1" < read "2", read "9" < read "x", read "-1" < read "x"]
+let ok : Result<String, Int> = Ok 1
+let () = println (compare ok (Err "e"), compare (Err "e") ok, (==) ok ok, ap (Ok (fn x -> x + 1)) ok)
+let (e : Result<String, Int>) = Err "a file is missing"
+let () = println (e, Some e, [Ok (Some 1), Err "no"])
+let rec sum_to n (acc : Result<String, Int>) = if n == 0 then acc else sum_to (n - 1) (acc >>= fn a -> Ok (a + n))
+let () = println (sum_to 100000 (Ok 0))
+let () = println (Result.all (map (fn n -> if n > 0 then Ok n else Err "zero") (replicate 100000 1)) == Ok (replicate 100000 1))
+type K = | K of Int
+impl Eq for K where (==) (K a) (K b) = a % 10 == b % 10 end
+let r1 : Result<String, K> = Ok (K 3)
+let () = println (r1 == Ok (K 13), r1 == Ok (K 4))
+|x}
+      (Prints {x|[Ok 12, Err (Not_a_number x y), Err (Negative -3)]
+(Ok 3, Err (Not_a_number b), Err (Not_a_number a))
+(Ok [1, 2, 3], Err (Negative -2))
+(Ok 42, Err (Not_a_number q))
+(Err (Negative -1), 0, 7)
+(Some 5, None)
+[true, true, false, true, true, false]
+(LT, GT, true, Ok 2)
+(Err a file is missing, Some (Err a file is missing), [Ok (Some 1), Err no])
+Ok 5000050000
+true
+(true, false)
+|x});
+    case "results in types, sets and files"
+{x|type Tree =
+  | Leaf of Result<String, Int>
+  | Two of (Result<String, Tree>, Option<Tree>)
+deriving Show, Eq, Ord
+let a = Two (Ok (Leaf (Ok 1)), None)
+let () = println (a, a == a, a < Leaf (Err "x"))
+let rec eval l = case l do | [] -> Err "empty" | [x] -> Ok x | x :: rest -> eval rest >>= fn y -> if y == 0 then Err ("division of " ^ show x ^ " by zero") else Ok (x / y)
+let () = for_each (fn l -> println (eval l)) [[], [8], [8, 2], [8, 0]]
+let load path = Result.from_option ("cannot read " ^ path) (read_file path)
+let () = println (load "/nope/x")
+let () = println (case load "/nope/x" >>= fn t -> Ok (str_length t) do | Ok n -> "read " ^ show n | Err e -> "problem: " ^ e)
+let () = println (Set.from_list [Ok 1, Err "a", Ok 1, Err "b"])
+let () = println (Map.from_list [(Ok 1, "one"), (Err 'c', "c")])
+|x}
+      (Prints {x|(Two (Ok (Leaf (Ok 1)), None), true, false)
+Err empty
+Ok 8
+Ok 4
+Err division of 8 by zero
+Err cannot read /nope/x
+problem: cannot read /nope/x
+Set [Ok 1, Err a, Err b]
+{Ok 1: one, Err c: c}
+|x});
+    case "a Result of the program's own"
+{x|type Result<a, e> = | Ok of a | Err of e deriving Show, Eq, Ord
+let f x : Result<Int, String> = if x > 0 then Ok x else Err "neg"
+impl Functor for Result<Int> where
+  fmap g r = case r do | Ok x -> Ok x | Err e -> Err (g e)
+end
+let () = println (f 1, f 0, f 1 == Ok 1, f 1 < f 0)
+let () = println (fmap str_length (f 0))
+let () = println (with_default 1 None)
+|x}
+      (Prints {x|(Ok 1, Err neg, true, true)
+Err 3
+1
+|x});
+    case "another type named Result, and a module"
+{x|type Result = | Ok | Err of Int
+let good = Ok
+let () = println (case Err 3 do | Ok -> 0 | Err n -> n)
+let () = println (good == Ok)
+mod Result where
+  let all x = x + 1
+end
+let () = println (Result.all 1)
+|x}
+      (Prints {x|3
+true
+2
+|x});
+    case "a Result like that of the prelude, with its own impls"
+{x|type Result<e, a> = | Ok of a | Err of e
+
+impl Functor for Result<e> where
+  fmap f r = case r do | Ok v -> Ok (f v) | Err e -> Err e
+end
+
+let () = case fmap (fn x -> x + 1) (Ok 4) do | Ok v -> println ("Ok " ^ show v) | Err e -> println e
+impl Applicative for Result<e> where
+  pure x = Ok x
+  ap f r = case f do | Ok g -> fmap g r | Err e -> Err e
+end
+impl Monad for Result<e> where
+  bind r f = case r do | Ok x -> f x | Err e -> Err e
+end
+impl Show for Result<e, a> requires Show<e>, Show<a> where
+  show r = case r do | Ok x -> "good " ^ show x | Err e -> "bad " ^ show e
+end
+impl Eq for Result<e, a> requires Eq<e>, Eq<a> where
+  (==) a b = case (a, b) do | (Ok x, Ok y) -> x == y | (Err _, Err _) -> true | _ -> false
+end
+let all l = reduce_right (fn r -> fn acc -> r >>= fn x -> acc >>= fn xs -> Ok (x :: xs)) l (Ok [])
+let () = println (all [Ok 1, Ok 2], all [Ok 1, Err "a", Err "b"])
+let () = println (Err "a" == all [Err "b", Ok 1], [Ok 1] == [Ok 2])
+|x}
+      (Prints {x|Ok 5
+(good [1, 2], bad a)
+(true, false)
+|x});
+    case "a Result in a module, beside that of the prelude"
+{x|mod R where
+  type Result<e, a> = | Ok of a | Err of e deriving Show
+  impl Functor for Result<e> where
+    fmap f r = case r do | Ok v -> Ok (f v) | Err e -> Err e
+  end
+  let good x = Ok x
+end
+let () = println (fmap (fn x -> x + 1) (R.Ok 1))
+let () = println (Ok 3, Result.map (fn x -> x + 1) (Ok 1))
+|x}
+      (Prints {x|Ok 2
+(Ok 3, Ok 2)
+|x});
+    case "constructors of one's own named Ok and Err" "type A = | Ok | Bad deriving Show\nlet () = println (Ok, Bad)"
+      (Prints "(Ok, Bad)\n");
+    case "no instance of the prelude for a type of the program" "type Result = | Ok | Err of Int\nlet () = println Ok"
+      (Rejected "main.forge:2: type error: No instance `Show` for type Result");
+    case "a type error is at its own line"
+{x|type Problem =
+  | Not_a_number of String
+  | Negative of Int
+deriving Show, Eq, Ord
+let number s = Result.from_option (Not_a_number s) (str_to_int s)
+let positive n = if n < 0 then Err (Negative n) else Ok n
+let read s = number s >>= positive
+let add a b = read a >>= fn x -> read b >>= fn y -> Ok (x + y)
+let () = println (read "1" == Ok 1, read "x" == Err (Not_a_number "x"), read "x" == Ok 1, read "1" < read "2", read "9" < read "x", read "-1" < read "x")
+let () = println (r1 == Ok (K 13), r1 == Ok (K 4))
+|x}
+      (Rejected "main.forge:9: type error: No instance `Show` for type (Bool, Bool, Bool, Bool, Bool, Bool)");
+  ]
+
 let hunt =
   [
     case "fn, if and case after an operator"
@@ -1631,6 +1793,7 @@ let () =
            "more library" >::: more_library;
            "missing semicolons" >::: missing_semicolons;
            "comparisons" >::: comparisons;
+           "results" >::: results;
            "hunt" >::: hunt;
            "large programs" >::: large;
          ])

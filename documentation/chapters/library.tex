@@ -19,6 +19,7 @@ definition applies from that point on, and the prelude keeps using its own.
 \toprule
 \tc{type rec List<a> = | [] | (::) of (a, List<a>)} & lists, written \tc{[1, 2]} and \tc{1 :: []} \\
 \tc{type Option<a> = | None | Some of a} & an optional value \\
+\tc{type Result<e, a> = | Ok of a | Err of e} & a value, or what went wrong (\S\ref{sec:result}) \\
 \tc{type Ordering = | LT | EQ | GT} & the result of \tc{compare} \\
 \tc{Ref<a>} & a reference, made by \tc{ref} (\S\ref{sec:references}) \\
 \tc{Map<k, v>} & a map from ordered keys to values (\S\ref{sec:map}) \\
@@ -35,14 +36,14 @@ definition applies from that point on, and the prelude keeps using its own.
 \toprule
 \textbf{Trait} & \textbf{Methods} & \textbf{Instances} \\
 \midrule
-\tc{Show<a>} & \tc{show : a -> String} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, \tc{Ordering}, \tc{List<a>}, \tc{Option<a>}, \tc{Ref<a>}, tuples of 2 to 5 \\
-\tc{Eq<a>} & \tc{(==)}, \tc{(!=)} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, \tc{Ordering}, pairs, triples, \tc{List<a>}, \tc{Option<a>} \\
-\tc{Ord<a>} (requires \tc{Eq}) & \tc{compare}, \tc{(<)}, \tc{(<=)}, \tc{(>)}, \tc{(>=)} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, pairs, triples, \tc{List<a>}, \tc{Option<a>} \\
+\tc{Show<a>} & \tc{show : a -> String} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, \tc{Ordering}, \tc{List<a>}, \tc{Option<a>}, \tc{Result<e, a>}, \tc{Ref<a>}, tuples of 2 to 5 \\
+\tc{Eq<a>} & \tc{(==)}, \tc{(!=)} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, \tc{Ordering}, pairs, triples, \tc{List<a>}, \tc{Option<a>}, \tc{Result<e, a>} \\
+\tc{Ord<a>} (requires \tc{Eq}) & \tc{compare}, \tc{(<)}, \tc{(<=)}, \tc{(>)}, \tc{(>=)} & \tc{Int}, \tc{Float}, \tc{Bool}, \tc{Char}, \tc{String}, \tc{Unit}, pairs, triples, \tc{List<a>}, \tc{Option<a>}, \tc{Result<e, a>} \\
 \tc{Semigroup<a>} & \tc{mappend}, \tc{(++)} & \tc{String}, \tc{List<a>}, \tc{Option<a>} \\
 \tc{Monoid<a>} (requires \tc{Semigroup}) & \tc{empty} & \tc{String}, \tc{List<a>}, \tc{Option<a>} \\
-\tc{Functor<f<_>>} & \tc{fmap} & \tc{Option} \\
-\tc{Applicative<f<_>>} (requires \tc{Functor}) & \tc{pure}, \tc{ap} & \tc{Option} \\
-\tc{Monad<f<_>>} (requires \tc{Applicative}) & \tc{bind}, \tc{(>>=)} & \tc{Option} \\
+\tc{Functor<f<_>>} & \tc{fmap} & \tc{Option}, \tc{Result<e>} \\
+\tc{Applicative<f<_>>} (requires \tc{Functor}) & \tc{pure}, \tc{ap} & \tc{Option}, \tc{Result<e>} \\
+\tc{Monad<f<_>>} (requires \tc{Applicative}) & \tc{bind}, \tc{(>>=)} & \tc{Option}, \tc{Result<e>} \\
 \tc{Alternative<f<_>>} (requires \tc{Applicative}) & \tc{aempty}, \tc{(<|>)} & \tc{Option} \\
 \tc{Foldable<f<_>>} & \tc{fold_left}, \tc{fold_right} & --- \\
 \bottomrule
@@ -92,7 +93,7 @@ container.
 \sig{pure}{Applicative f => a -> f<a>} Wrap a value.
 \sig{ap}{Applicative f => f<a -> b> -> f<a> -> f<b>} Apply a wrapped function.
 \sig{bind, (>>=)}{Monad f => f<a> -> (a -> f<b>) -> f<b>} Sequence a
-computation that may fail: for \tc{Option}, \tc{None} short-circuits.
+computation that may fail: \tc{None}, or the first \tc{Err}, ends it.
 \sig{aempty}{Alternative f => f<a>} The failing value (\tc{None}).
 \sig{(<|>)}{Alternative f => f<a> -> f<a> -> f<a>} The first success.
 \end{siglist}
@@ -242,6 +243,23 @@ the second string has the first at its start, at its end, or anywhere.
 \sig{is_digit, is_letter, is_space}{Char -> Bool} The kind of a character.
 \end{siglist}
 \forgeexample{library-strings}
+
+\subsection{Result}
+\label{sec:result}
+\index{Result@\texttt{Result}}
+A \tc{Result<e, a>} is \tc{Ok} with a value of type \tc{a}, or \tc{Err} with
+an error of type \tc{e}, which says what went wrong. An \tc{Option} only says
+that there is no value. The error can be a \tc{String}, or a type of the
+program's own. With \fc|>>=|, a computation goes on while there is no error.
+\begin{siglist}
+\sig{Result.map}{(a -> b) -> Result<e, a> -> Result<e, b>} Apply a function to the value.
+\sig{Result.map_error}{(e -> f) -> Result<e, a> -> Result<f, a>} Apply a function to the error.
+\sig{Result.with_default}{a -> Result<e, a> -> a} The value, or the first argument for an error.
+\sig{Result.from_option}{e -> Option<a> -> Result<e, a>} The value of an option, or the first argument as the error for \tc{None}.
+\sig{Result.to_option}{Result<e, a> -> Option<a>} The value, or \tc{None} for an error.
+\sig{Result.all}{List<Result<e, a>> -> Result<e, List<a>>} All the values, or the first error.
+\end{siglist}
+\forgeexample{library-result}
 
 \subsection{Map}
 \label{sec:map}

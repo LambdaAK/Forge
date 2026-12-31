@@ -354,11 +354,13 @@ let visible_symbols (prelude : Symbols) (user : List<(Int, Defn)>) =
 let expand_modules prelude user =
   let symbols = reduce_left (declare []) empty_symbols prelude in
   // A type of the prelude that the program declares in another way gets
-  // another name, so that its instances are not for the program's type.
+  // another name, so that its instances are not for the program's type. One
+  // declared in the same way is the same type, since functions of the prelude
+  // give an Option, say; but not Result, which only its own module uses.
   let user_types = declared_types user in
   let rename (s : Symbols) (n, cs) =
     case find (fn (m, _) -> m == n) user_types do
-    | Some (_, others) when others != cs -> {s with types = Map.insert ("", n) ("Prelude." ^ n) s.types}
+    | Some (_, others) when others != cs || n == "Result" -> {s with types = Map.insert ("", n) ("Prelude." ^ n) s.types}
     | _ -> s
   in
   let symbols = reduce_left rename symbols (declared_types prelude) in

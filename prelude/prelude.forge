@@ -8,6 +8,12 @@
   type Option<a> =
     | None
     | Some of a
+
+  // The value of what can fail, or what went wrong. The error comes first, so
+  // that Result<e> is a Functor and a Monad, as Option is.
+  type Result<e, a> =
+    | Ok of a
+    | Err of e
   
   // A place that holds a value, which := replaces: ref x makes one, !r is what
   // it holds, and r := x is prim_assign r x.
@@ -417,6 +423,39 @@
       | (Some x, Some y) -> compare x y
   end
   
+  // Result
+
+  impl Functor for Result<e> where
+    fmap f r = case r do | Ok x -> Ok (f x) | Err e -> Err e
+  end
+
+  impl Applicative for Result<e> where
+    pure x = Ok x
+    ap f r = case f do | Ok g -> fmap g r | Err e -> Err e
+  end
+
+  // The first error ends a chain of >>=.
+  impl Monad for Result<e> where
+    bind r f = case r do | Ok x -> f x | Err e -> Err e
+  end
+
+  impl Show for Result<e, a> requires Show<e>, Show<a> where
+    show r = case r do | Ok x -> "Ok " ^ __show_some (show x) | Err e -> "Err " ^ __show_some (show e)
+  end
+
+  impl Eq for Result<e, a> requires Eq<e>, Eq<a> where
+    (==) p q = case (p, q) do | (Ok x, Ok y) -> (==) x y | (Err x, Err y) -> (==) x y | _ -> false
+  end
+
+  impl Ord for Result<e, a> requires Ord<e>, Ord<a> where
+    compare p q =
+      case (p, q) do
+      | (Ok x, Ok y) -> compare x y
+      | (Ok _, _) -> LT
+      | (_, Ok _) -> GT
+      | (Err x, Err y) -> compare x y
+  end
+
   let println x = { print (show x); print "\n" }
   // The integer written in s: an optional minus sign, then decimal digits.
   // None if s is anything else, or if the number does not fit in an Int.
@@ -618,6 +657,31 @@ let to_lower s =
 // Options
 
 let with_default d o = case o do | Some x -> x | None -> d
+
+// ---------------------------------------------------------------------------
+// Results
+
+mod Result where
+  let map f r = case r do | Ok x -> Ok (f x) | Err e -> Err e
+  let map_error f r = case r do | Ok x -> Ok x | Err e -> Err (f e)
+
+  // What r holds, or d if it is an error
+  let with_default d r = case r do | Ok x -> x | Err _ -> d
+
+  // from_option e o: what o holds, or the error e for None
+  let from_option e o = case o do | Some x -> Ok x | None -> Err e
+  let to_option r = case r do | Ok x -> Some x | Err _ -> None
+
+  // Every value, if there is no error; or else the first error
+  let all rs =
+    let rec go acc rs =
+      case rs do
+      | [] -> Ok (reverse acc)
+      | Ok x :: rest -> go (x :: acc) rest
+      | Err e :: _ -> Err e
+    in
+    go [] rs
+end
 
 // ---------------------------------------------------------------------------
 // Used by `deriving Show`.
