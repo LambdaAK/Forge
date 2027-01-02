@@ -101,6 +101,7 @@ type item =
   | Defs of def list
   | Value of pat * ty option * exp
   | Module of string * item list
+  | File of string * item list  (** a module that is a file; these come first *)
   | Use of string
 
 and trait = { trname : string; methods : (string * ty * def option) list }
@@ -122,7 +123,7 @@ let mk t d = { t; d }
 
 type printer = {
   rnd : Random.State.t;
-  homes : (string, string list) Hashtbl.t;  (** of types and constructors *)
+  homes : (string, string list) Hashtbl.t;  (** of types, constructors and traits *)
   mutable inside : string list;
   mutable used : string list list;
 }
@@ -360,18 +361,19 @@ let rec item_text p item =
         ("  val " ^ m ^ " : " ^ ty_text p ty)
         :: (match default with None -> [] | Some d -> [ "  let " ^ equation_text p d ])
       in
+      Hashtbl.replace p.homes t.trname p.inside;
       String.concat "\n" (("trait " ^ t.trname ^ "<a> where") :: List.concat_map line t.methods @ [ "end" ])
   | Impl i ->
-      "impl " ^ i.itrait ^ " for " ^ ty_text p i.itype
+      "impl " ^ qualified p i.itrait ^ " for " ^ ty_text p i.itype
       ^ (match i.requires with
         | [] -> ""
-        | l -> " requires " ^ String.concat ", " (List.map (fun (t, a) -> t ^ "<" ^ a ^ ">") l))
+        | l -> " requires " ^ String.concat ", " (List.map (fun (t, a) -> qualified p t ^ "<" ^ a ^ ">") l))
       ^ " where\n"
       ^ String.concat "\n" (List.map (fun d -> "  " ^ equation_text p d) i.equations)
       ^ "\nend"
   | Defs defs -> defs_text p defs
   | Value (q, t, e) -> "let " ^ bind_text p (q, t) ^ " = " ^ exp_text p ~level:0 ~tail:true ~arms:true e
-  | Module (name, items) ->
+  | Module (name, items) | File (name, items) ->
       p.inside <- p.inside @ [ name ];
       let body = List.map (item_text p) items in
       p.inside <- take (List.length p.inside - 1) p.inside;
@@ -380,18 +382,119 @@ let rec item_text p item =
       p.used <- String.split_on_char '.' name :: p.used;
       "use " ^ name
 
+(* Where the text of each file of a program but the first starts *)
+let file_mark = "//// file "
+
+(* An item, or several in a module, with the names they define *)
+type chunk = { text : string; names : string list; within : (string * chunk list) option }
+
+let item_names item =
+  let rec pat = function
+    | PVar x -> [ x ]
+    | PTup l | PList l -> List.concat_map pat l
+    | PCon (_, Some p) | PAnn (p, _) -> pat p
+    | PCons (a, b) -> pat a @ pat b
+    | PRec l -> List.concat_map (fun (_, p) -> pat p) l
+    | _ -> []
+  in
+  match item with
+  | Types l -> List.concat_map (fun d -> d.tname :: (match d.shape with Sum l -> List.map fst l | Record _ -> [])) l
+  | Trait t -> t.trname :: List.map (fun (m, _, _) -> m) t.methods
+  | Defs l -> List.map (fun (d : def) -> d.name) l
+  | Value (p, _, _) -> pat p
+  | Module (n, _) | File (n, _) -> [ n ]
+  | Impl _ | Use _ -> []
+
+(* The words of a text, each as often as it is there; an operator is one too. *)
+let count_words counts s =
+  let add w = if w <> "" then Hashtbl.replace counts w (1 + Stdlib.Option.value (Hashtbl.find_opt counts w) ~default:0) in
+  let letter c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
+  let operator c = String.contains "+-*/<>=&|^!%:@$~?" c in
+  let rec go from i =
+    let word () = add (String.sub s from (i - from)) in
+    if i >= String.length s then word ()
+    else if i > from && letter s.[i] = letter s.[from] && operator s.[i] = operator s.[from] then go from (i + 1)
+    else (word (); go i (i + 1))
+  in
+  go 0 0
+
+(** The program as Forge source. The items of a [File] are in a file of their
+    own, and so are some of the others, after a line with {!file_mark}. What is
+    used only where it is defined can be private. *)
 let text ?(style = 0) (program : program) : string =
   let p = { rnd = Random.State.make [| style |]; homes = Hashtbl.create 16; inside = []; used = [] } in
-  let one i item =
-    (* Each item has a style of its own, so that leaving one out does not
-       change the others. *)
-    ignore i;
-    let p' = { p with rnd = Random.State.make [| style; Hashtbl.hash_param 100 100 item |] } in
-    let s = item_text p' item in
-    p.used <- p'.used;
-    s
+  let rec chunk item =
+    match item with
+    | Module (name, items) | File (name, items) ->
+        p.inside <- p.inside @ [ name ];
+        let l = List.map chunk items in
+        p.inside <- take (List.length p.inside - 1) p.inside;
+        { text = ""; names = [ name ]; within = Some (name, l) }
+    | _ ->
+        (* Each item has a style of its own, so that leaving one out does not
+           change the others. *)
+        let p' = { p with rnd = Random.State.make [| style; Hashtbl.hash_param 100 100 item |] } in
+        let text = item_text p' item in
+        p.used <- p'.used;
+        { text; names = item_names item; within = None }
   in
-  String.concat "\n" (List.mapi one program) ^ "\n"
+  let items = List.map (fun item -> (item, chunk item)) program in
+  let rec count counts c =
+    match c.within with Some (n, l) -> count_words counts n; List.iter (count counts) l | None -> count_words counts c.text
+  in
+  let all = Hashtbl.create 256 in
+  List.iter (fun (_, c) -> count all c) items;
+  let choice k c = Hashtbl.hash (style, k, c.names) mod 100 in
+  (* The text of what is in one module or file *)
+  let rec written l =
+    let own = Hashtbl.create 64 in
+    List.iter (count own) l;
+    let one c =
+      let hidden = c.names <> [] && choice 1 c < 40 && List.for_all (fun n -> Hashtbl.find_opt own n = Hashtbl.find_opt all n) c.names in
+      (if hidden then "private " else "")
+      ^ match c.within with Some (n, l) -> "mod " ^ n ^ " where\n" ^ written l ^ "\nend" | None -> c.text
+    in
+    String.concat "\n" (List.map one l)
+  in
+  let files = List.filter_map (function File (n, _), c -> Some (n, c) | _ -> None) items in
+  let imports names = String.concat "" (List.map (fun n -> Printf.sprintf "import \"%s.forge\" as %s\n" n n) names) in
+  let module_files =
+    List.mapi (fun i (n, c) ->
+      (n, imports (List.map fst (take i files)) ^ match c.within with Some (_, l) -> written l | None -> "")) files
+  in
+  (* Some runs of the others are in files that are imported without a name. *)
+  let others = List.filter_map (function File _, _ -> None | item -> Some item) items in
+  let apart = style mod 3 = 0 && List.length others > 2 in
+  let names = List.map fst files in
+  let rec split k (main, pasted) = function
+    | [] -> (List.rev main, List.rev pasted)
+    | ((_, c) :: _ as l) when apart && choice 2 c < 25 ->
+        let n = 1 + (choice 3 c mod 4) in
+        let run = List.map snd (take n l) in
+        (* Two files cannot define one name. *)
+        let others = List.filter (fun c -> not (List.memq c run)) (List.map snd others) in
+        let taken x = List.exists (fun c -> List.mem x c.names) others in
+        if List.exists (fun c -> List.exists taken c.names) run then split k (c :: main, pasted) (List.tl l) else
+        let name = Printf.sprintf "part%d" k in
+        let import = { text = Printf.sprintf "import \"%s\"" name; names = []; within = None } in
+        split (k + 1) (import :: main, (name, imports names ^ written run) :: pasted) (drop n l)
+    | (_, c) :: l -> split k (c :: main, pasted) l
+  in
+  let main, pasted = split 1 ([], []) others in
+  imports names ^ written main ^ "\n"
+  ^ String.concat "" (List.map (fun (n, t) -> Printf.sprintf "%s%s.forge\n%s\n" file_mark n t) (module_files @ pasted))
+
+(** The files of a program, from its text: the first has no name. *)
+let files_of (text : string) : (string * string) list =
+  let finish name l = (name, String.concat "\n" (List.rev l)) in
+  let rec go name l = function
+    | [] -> [ finish name l ]
+    | line :: rest when String.starts_with ~prefix:file_mark line ->
+        let n = String.length file_mark in
+        finish name ("" :: l) :: go (String.sub line n (String.length line - n)) [] rest
+    | line :: rest -> go name (line :: l) rest
+  in
+  go "" [] (String.split_on_char '\n' text)
 
 (* -------------------------------------------------------------------------- *)
 (* What a program does                                                         *)
@@ -1060,9 +1163,10 @@ let rec run_item w env item : value ref Env.t * (string * value ref) list =
   | Types decls -> declare w decls; (env, [])
   | Trait t ->
       let env = List.fold_left (fun env (m, ty, _) -> Env.add m (ref (method_value w t.trname m (place_of ty))) env) env t.methods in
+      let methods = List.map (fun (m, _, _) -> (m, Env.find m env)) t.methods in
       Hashtbl.replace w.defaults t.trname
         (List.map (fun (m, ty, d) -> (m, place_of ty, Stdlib.Option.map (fun d -> closure w env d.params d.body) d)) t.methods);
-      (env, [])
+      (own (List.map fst methods) env, methods)
   | Impl i ->
       let table = List.fold_left (fun m (d : def) -> Env.add d.name (closure w env d.params d.body) m) Env.empty i.equations in
       Hashtbl.replace w.impls (i.itrait, ty_head i.itype) table;
@@ -1074,7 +1178,7 @@ let rec run_item w env item : value ref Env.t * (string * value ref) list =
       let v = eval w env e in
       let env = bind_or_stop p v env in
       (own (names p) env, List.map (fun x -> (x, Env.find x env)) (names p))
-  | Module (name, items) ->
+  | Module (name, items) | File (name, items) ->
       let _, added = List.fold_left (fun (env, added) item -> let env, more = run_item w env item in (env, added @ more)) (env, []) items in
       let added = List.map (fun (x, v) -> (name ^ "." ^ x, v)) added in
       (List.fold_left (fun env (x, v) -> Env.add x v env) env added, added)
@@ -1125,6 +1229,7 @@ type gen = {
   mutable rigid : (string * cap list) list;  (** the type variables of the functions around *)
   mutable banned : string list;
   mutable pure : bool;
+  mutable taken : (string list * string) list;  (** modules, with those of [shared_names] they define *)
 }
 
 let int g n = Random.State.int g.st n
@@ -1144,6 +1249,14 @@ let fresh g prefix = Printf.sprintf "%s%d" prefix (next g)
 let new_name g prefix =
   if percent g 78 then fresh g prefix
   else pick g [ "x"; "y"; "f"; "go"; "acc"; "x"; "y"; "sum"; "map"; "max"; "abs"; "reverse"; "take"; "join"; "words"; "n"; "rest"; "filter"; "sort"; "find" ]
+
+(* Names for methods and values that several modules may have, each once. *)
+let shared_names = [ "size"; "area"; "look"; "mix" ]
+
+let shared_name g home prefix =
+  match List.filter (fun n -> not (List.mem (home, n) g.taken)) shared_names with
+  | _ :: _ as l when percent g 60 -> let n = pick g l in g.taken <- (home, n) :: g.taken; n
+  | _ -> fresh g prefix
 
 let rec subst s t =
   match t with
@@ -2016,13 +2129,15 @@ let own_instances g scope : item list =
           show @ eq @ ord)
   | _ -> []
 
-let new_trait g scope : item list * entry list =
+let new_trait g scope home : item list * entry list * entry list =
   let trname = Printf.sprintf "C%d" (next g) in
   let a = Var "a" in
   let before = g.rigid in
   let signature () = pick g [ Fun (a, Int); Fun (a, Str); Fun (a, Fun (a, Bool)); Fun (Int, Fun (a, a)); Fun (a, Fun (a, a)); Fun (a, List a); Fun (a, Fun (Int, Int)) ] in
-  let library_only = List.filter (fun e -> not e.local) (visible g scope) in
-  let methods = List.init (1 + int g 3) (fun _ -> (fresh g "m", signature ())) in
+  let library = List.filter (fun e -> not e.local) (visible g scope) in
+  let methods = List.init (1 + int g 3) (fun _ -> (shared_name g home "m", signature ())) in
+  (* In the trait and its impls, these names stand for the methods. *)
+  let library_only = List.filter (fun e -> not (List.mem_assoc e.ename methods)) library in
   let method_entries l = List.map (fun (m, t) -> entry g ~vars:[ ("a", [ Can trname ]) ] ~pins:false ~effects:true m t) l in
   let define ?(rigid = []) scope name ty depth =
     g.rigid <- rigid @ before;
@@ -2062,13 +2177,13 @@ let new_trait g scope : item list * entry list =
   let impls = List.filter_map (fun t -> try Some (impl t) with No_way -> None) targets in
   g.traits <- trait :: g.traits;
   let entries = List.map (fun (m, t) -> entry g ~vars:[ ("a", [ Can trname ]) ] ~pins:false ~effects:true m t) methods in
-  (Trait trait :: impls, entries @ scope)
+  (Trait trait :: impls, entries @ scope, entries)
 
 let prefixed name e = { e with ename = name ^ "." ^ e.ename }
 
 (* Some items, with the scope after them and what they define. *)
 let rec new_items g scope depth home : item list * entry list * entry list =
-  let kind = weighted g [ (6, `Functions); (4, `Value); (14, `Print); (2, `Types); ((if home = [] then 1 else 0), `Trait); ((if depth > 0 then 1 else 0), `Module) ] in
+  let kind = weighted g [ (6, `Functions); (4, `Value); (14, `Print); (2, `Types); ((if home = [] then 1 else 5), `Trait); ((if depth > 0 then 3 else 0), `Module) ] in
   match kind with
   | `Functions ->
       let defs, after = functions g scope 3 in
@@ -2078,7 +2193,7 @@ let rec new_items g scope depth home : item list * entry list * entry list =
       let t = random_type g 2 in
       let annotate = has_fun g t || percent g 50 in
       let e = exp g scope annotate 3 t in
-      let p, names = if percent g 75 then (let x = new_name g "g" in (PVar x, [ (x, t) ])) else pattern g ~sure:true ~notes:false 2 t in
+      let p, names = if percent g 75 then (let x = if percent g 15 then shared_name g home "g" else new_name g "g" in (PVar x, [ (x, t) ])) else pattern g ~sure:true ~notes:false 2 t in
       if names = [] then raise No_way;
       let after = bind g ~pins:annotate names scope in
       ([ Value (p, (if annotate then Some t else None), e) ], after, take (List.length names) after)
@@ -2088,8 +2203,12 @@ let rec new_items g scope depth home : item list * entry list * entry list =
   | `Types ->
       let types = new_types g home in
       (types @ own_instances g scope, scope, [])
-  | `Trait -> let items, after = new_trait g scope in (items, after, [])
+  | `Trait -> new_trait g scope home
   | `Module ->
+      let name, items, added = new_module g scope depth home in
+      ([ Module (name, items) ], added @ scope, added)
+
+and new_module g scope depth home =
       let name = Printf.sprintf "M%d" (next g) in
       let rec go n scope items added =
         if n = 0 then (items, added)
@@ -2099,12 +2218,11 @@ let rec new_items g scope depth home : item list * entry list * entry list =
       in
       let items, added = go (1 + int g 4) scope [] [] in
       (* only the last definition of a name can be seen from outside *)
-      let added = List.map (prefixed name) added in
-      ([ Module (name, items) ], added @ scope, added)
+      (name, items, List.map (prefixed name) added)
 
 (** The program of a seed. *)
 let generate ?(size = 14) (seed : int) : program =
-  let g = { st = Random.State.make [| seed |]; count = 0; decls = []; traits = []; instances = []; rigid = []; banned = []; pure = false } in
+  let g = { st = Random.State.make [| seed |]; count = 0; decls = []; traits = []; instances = []; rigid = []; banned = []; pure = false; taken = [] } in
   let w = new_world 0 in
   let env = ref (first_env w) in
   let stops = percent g 8 in
@@ -2113,11 +2231,16 @@ let generate ?(size = 14) (seed : int) : program =
   let restore (d, t, i) = g.decls <- d; g.traits <- t; g.instances <- i; g.rigid <- []; g.banned <- []; g.pure <- false in
   let tries = ref (size * 6) in
   let n = ref (size / 2 + int g size) in
+  let files = ref (if percent g 40 then 1 + int g 3 else 0) in
   while !n > 0 && !tries > 0 && not !finished do
     decr tries;
     let before = (g.decls, g.traits, g.instances) in
     match
-      if !modules <> [] && percent g 10 then (
+      if !files > 0 then (
+        decr files;
+        let name, items, added = new_module g !scope 2 [] in
+        ([ File (name, items) ], added @ !scope, added))
+      else if !modules <> [] && percent g 10 then (
         let m = pick g !modules in
         let prefix = m ^ "." in
         let k = String.length prefix in
@@ -2135,7 +2258,7 @@ let generate ?(size = 14) (seed : int) : program =
         match List.fold_left (fun env item -> fst (run_item w env item)) !env items with
         | env' ->
             env := env'; scope := after; program := !program @ items; decr n;
-            List.iter (function Module (m, _) -> modules := m :: !modules | Use m -> modules := List.filter (( <> ) m) !modules | _ -> ()) items
+            List.iter (function Module (m, _) | File (m, _) -> modules := m :: !modules | Use m -> modules := List.filter (( <> ) m) !modules | _ -> ()) items
         | exception Error _ -> if stops then (program := !program @ items; finished := true) else restore before
         | exception (Discard | Stack_overflow) -> restore before)
   done;
@@ -2216,6 +2339,7 @@ let rec smaller_item item : item list =
   | Defs l -> (if List.length l > 1 then List.map (fun l -> Defs l) (drop_each l) else []) @ List.map (fun l -> Defs l) (each smaller_def l)
   | Value (p, t, e) -> List.map (fun e -> Value (p, t, e)) (smaller_exp e)
   | Module (n, l) -> List.map (fun l -> Module (n, l)) (drop_each l @ each smaller_item l)
+  | File (n, l) -> List.map (fun l -> File (n, l)) (drop_each l @ each smaller_item l)
   | Impl i -> List.map (fun equations -> Impl { i with equations }) (each smaller_def i.equations)
   | Trait t ->
       List.map (fun methods -> Trait { t with methods })

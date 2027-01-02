@@ -313,6 +313,26 @@ let analyze ~(src_path : string) ~(source : string) : string =
   in
   let prefix_lines = Diag.lines_in_prefix full_source delta in
   let user_line (full_line : int) = full_line - 1 - prefix_lines in
+  (* Where the definition being read is, for an error that says no place *)
+  let error_in_definition (msg : string) =
+    match !Loc.current with
+    | Some { Loc.file = None; line } when line > prefix_lines -> add_diag 1 (Diag.clean msg) (main_line_loc (user_line line))
+    | Some { Loc.file = Some f; line } ->
+        add_diag 1 (Printf.sprintf "%s:%d: %s" (Filename.basename f) line (Diag.clean msg)) (main_line_loc 0)
+    | _ -> add_diag 1 (Diag.clean msg) (main_line_loc 0)
+  in
+  Loc.reset ();
+  Loc.enabled := true;
+  Loc.resolve := (fun l ->
+    match l.Loc.file with Some f -> (f, l.line) | None -> (src_path, l.line - prefix_lines));
+  Condense.files_in_queue := true;
+  Module_expand.missing_in_module := ignore;
+  Fun.protect
+    ~finally:(fun () ->
+      Loc.enabled := false;
+      Condense.files_in_queue := false;
+      Module_expand.missing_in_module := failwith)
+  @@ fun () ->
   try
     (* 1. Lex and parse. *)
     let full_tokens =
@@ -330,40 +350,42 @@ let analyze ~(src_path : string) ~(source : string) : string =
     (* 2. The identifier queue, with imported files spliced in. *)
     let emitted = Hashtbl.create 8 in
     Hashtbl.replace emitted (Import_resolve.absolute_path src_path) ();
+    let file_tokens (path : string) : Lex.token list =
+      match Import_resolve.read_file path with
+      | exception _ -> []
+      | text ->
+          let base = (List.length !files + 1) * file_stride in
+          files := { path; text; base } :: !files;
+          let toks = try Lex.lex (text |> String.to_seq |> List.of_seq) with _ -> [] in
+          List.map (fun (k : Lex.token) -> { k with byte_start = k.byte_start + base; byte_end = k.byte_end + base }) toks
+    in
     let rec splice ~(base_dir : string) (tokens : Lex.token list) : Lex.token list =
       match tokens with
       | ({ Lex.token_type = Lex.Import; _ } as t) :: ({ Lex.token_type = Lex.StringToken raw; _ } as s) :: rest -> (
           let target = try Some (Import_resolve.resolve_import_target_exn ~base_dir raw) with _ -> None in
           match target with
-          | Some path when not (Hashtbl.mem emitted path) -> (
+          | Some path when not (Hashtbl.mem emitted path) ->
               Hashtbl.replace emitted path ();
-              match Import_resolve.read_file path with
-              | text ->
-                  let base = (List.length !files + 1) * file_stride in
-                  files := { path; text; base } :: !files;
-                  let toks =
-                    try Lex.lex (text |> String.to_seq |> List.of_seq) with _ -> []
-                  in
-                  let toks =
-                    List.map (fun (k : Lex.token) -> { k with byte_start = k.byte_start + base; byte_end = k.byte_end + base }) toks
-                  in
-                  (t :: s :: splice ~base_dir:(Filename.dirname path) toks) @ splice ~base_dir rest
-              | exception _ -> t :: s :: splice ~base_dir rest)
+              (t :: s :: splice ~base_dir:(Filename.dirname path) (file_tokens path)) @ splice ~base_dir rest
           | _ -> t :: s :: splice ~base_dir rest)
       | t :: rest -> t :: splice ~base_dir rest
       | [] -> []
     in
-    let queue_tokens = splice ~base_dir:(Filename.dirname (Import_resolve.absolute_path src_path)) full_tokens in
-    Condense.set_id_queue_from_tokens queue_tokens;
     let import_line () =
       List.find_map
         (fun (t : Lex.token) -> if t.token_type = Lex.Import && t.byte_start >= delta then Some (user_line t.line) else None)
         full_tokens
     in
+    let prelude_n =
+      if delta <= 0 then 0
+      else
+        let n = Prelude.defn_count_for_source_fragment (String.sub full_source 0 delta) in
+        if n > 0 then n else Prelude.defn_count_when_parsed ()
+    in
     let program =
-      try Import_resolve.resolve_program ~root_file:src_path ~base_dir:(Filename.dirname src_path) program with
+      try Import_resolve.resolve_program ~root_file:src_path ~prelude:prelude_n ~base_dir:(Filename.dirname src_path) program with
       | Failure msg ->
-          add_diag 1 (Diag.clean msg) (main_line_loc (Stdlib.Option.value (import_line ()) ~default:0));
+          error_in_definition msg;
           Condense.clear_id_queue ();
           raise Exit
       | Diag.Located (f, line, msg) ->
@@ -372,19 +394,27 @@ let analyze ~(src_path : string) ~(source : string) : string =
           Condense.clear_id_queue ();
           raise Exit
     in
-    let prelude_n =
-      if delta <= 0 then 0
-      else
-        let n = Prelude.defn_count_for_source_fragment (String.sub full_source 0 delta) in
-        if n > 0 then n else Prelude.defn_count_when_parsed ()
+    (* The files that are modules come before the definitions of the program. *)
+    let queue_tokens =
+      let main_dir = Filename.dirname (Import_resolve.absolute_path src_path) in
+      let before, own = List.partition (fun (t : Lex.token) -> t.byte_start < delta) full_tokens in
+      let modules =
+        List.filter_map
+          (function Expr.FileDef (f, _) when not f.pasted -> Some f.path | _ -> None)
+          program
+      in
+      List.iter (fun path -> Hashtbl.replace emitted path ()) modules;
+      let module_tokens = List.concat_map (fun path -> splice ~base_dir:(Filename.dirname path) (file_tokens path)) modules in
+      before @ module_tokens @ splice ~base_dir:main_dir own
     in
+    Condense.set_id_queue_from_tokens queue_tokens;
     let condensed =
       try
         Condense.condense_program ~unique_types:true
           ?user_id_byte_min_after_prelude:(if delta = 0 then None else Some (prelude_n, delta))
           program
       with Failure msg ->
-        add_diag 1 (Diag.clean msg) (main_line_loc 0);
+        error_in_definition msg;
         Condense.clear_id_queue ();
         raise Exit
     in

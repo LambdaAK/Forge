@@ -8,7 +8,12 @@
 //   interpreter:  ./_build/default/bin/interpreter.exe projects/textkit/main.forge
 //   native:       ./_build/default/bin/compile_forge.exe <copy>/main.forge <copy>/main.exe
 
-import "shell.forge"
+import "shell.forge" as Shell
+import "vfs.forge" as Vfs
+import "result.forge"
+import "strings.forge" as Strings
+use Shell
+use Strings
 
 let script = [
   // Looking around.

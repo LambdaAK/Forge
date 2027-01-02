@@ -255,9 +255,15 @@ let modules =
            "    let two = nm 1";
            "  end";
            "end";
-           "let () = println (A.nm 1, map A.nm [1, 2], A.B.two, nm 5)";
+           "let () = println (A.nm 1, map A.nm [1, 2], A.B.two)";
+           "use A";
+           "let () = println (nm 5)";
          ])
-      (Prints "(2, [2, 3], 2, 6)\n");
+      (Prints "(2, [2, 3], 2)\n6\n");
+    case "a trait method of a module without its name"
+      "mod A where\n  trait N<a> where\n    val nm : a -> Int\n  end\n  impl N for Int where nm x = x end\nend\nlet () = \
+       println (nm 5)\n"
+      (Rejected "main.forge:7: type error: Unbound variable: nm");
     case "a type error in an imported file"
       ~others:[ ("lib.forge", "let ok = 1\n\nlet lib_bad x = x + \"a\"\n") ]
       import
@@ -1770,6 +1776,36 @@ let large =
          assert_equal ~msg:(describe r) ~printer:string_of_status (Exited 0) r.status;
          check "native" (run_process ~timeout:60.0 ~stdin ~cwd:dir exe []))
 
+(* The messages name imported files by their whole path. *)
+let files =
+  List.map
+    (fun (p : File_programs.t) ->
+      let main, others = (List.hd p.files, List.tl p.files) in
+      p.name >:: fun _ ->
+      with_tmpdir @@ fun dir ->
+      let dir = Unix.realpath dir in
+      List.iter (fun (f, s) -> 
+        let file = Filename.concat dir f in
+        if not (Sys.file_exists (Filename.dirname file)) then Sys.mkdir (Filename.dirname file) 0o755;
+        write_file file s) (main :: others);
+      let run prog args =
+        let r = run_process ~timeout:60.0 ~cwd:dir prog args in
+        { r with err = replace ~sub:(dir ^ "/") ~by:"" r.err }
+      in
+      let check what (r : result) =
+        let out, err, status =
+          match p.expected with Prints out -> (out, "", 0) | Fails msg -> ("", "error: " ^ msg ^ "\n", 1)
+        in
+        let msg = what ^ ": " ^ describe r in
+        assert_equal ~msg ~printer:string_of_status (Exited status) r.status;
+        assert_equal ~msg ~printer:Fun.id out r.out;
+        assert_equal ~msg ~printer:Fun.id err r.err
+      in
+      check "interpreter" (run (bin_exe "forge") [ "run"; "main.forge" ]);
+      let compiled = run (bin_exe "forge") [ "build"; "main.forge"; "-o"; "main.exe" ] in
+      check "native" (if compiled.status = Exited 0 then run (Filename.concat dir "main.exe") [] else compiled))
+    File_programs.all
+
 let random = List.map (fun (name, program, output) -> case name program (Prints output)) Found_programs.all
 
 let () =
@@ -1798,5 +1834,6 @@ let () =
            "results" >::: results;
            "hunt" >::: hunt;
            "random" >::: random;
+           "files" >::: files;
            "large programs" >::: large;
          ])

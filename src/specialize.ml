@@ -26,6 +26,9 @@ open Cexpr
 
 exception Unsupported of string
 
+(** Nothing says which instance a program means. *)
+exception Ambiguous of string
+
 let unsupported msg = raise (Unsupported msg)
 
 module SS = Set.Make (String)
@@ -339,6 +342,9 @@ let rec split_at n xs =
   if n = 0 then ([], xs)
   else match xs with [] -> ([], []) | x :: r -> let a, b = split_at (n - 1) r in (x :: a, b)
 
+let ambiguous (cls : string) : 'a =
+  raise (Ambiguous ("the type at which `" ^ cls ^ "` is used is ambiguous here (add a type annotation)"))
+
 (** Instance for an ambiguous predicate [cls _]: [Unit], else [Int]. *)
 let default_instance (cls : string) : dict =
   let candidates =
@@ -350,10 +356,7 @@ let default_instance (cls : string) : dict =
   let with_head h = List.find_opt (fun (i : Forge_class_util.instance) -> i.inst_head = h) candidates in
   match (with_head UnitType, with_head IntType) with
   | Some i, _ | None, Some i -> { inst = i.inst_dict; args = [] }
-  | None, None ->
-      unsupported
-        ("the type at which `" ^ cls
-       ^ "` is used is ambiguous here (add a type annotation)")
+  | None, None -> ambiguous cls
 
 (** The run-time dispatching dictionary of {!Typecheck.dynamic_dictionary}. *)
 let dynamic_dict_class (fs : (string * c_expr) list) : string option =
@@ -614,7 +617,15 @@ and rw_app ctx e =
       apply (EId (request g x ds, None)) rest
   | EId (x, _) when is_dict_param x || (is_instance_name x && not (SS.mem x ctx.bound)) ->
       unsupported ("a type-class dictionary used as a value (`" ^ x ^ "`)")
-  | EId _ -> apply h (List.map (rw ctx) args)
+  | EId (x, _) -> (
+      (* A method whose instance is not known *)
+      match
+        List.find_opt
+          (fun (cls, ms) -> List.exists (fun m -> String.equal x (Forge_class_util.method_alias cls m)) ms)
+          !Forge_class_util.class_methods
+      with
+      | Some (cls, _) -> ambiguous cls
+      | None -> apply h (List.map (rw ctx) args))
   | _ -> apply (rw ctx h) (List.map (rw ctx) args)
 
 (** A constrained local binding [h = fn dicts -> e1] scoping over [scope]:

@@ -4,10 +4,14 @@
 // i * file_size + n. The prelude is file 0, the program is file 1, and the
 // files it imports come after.
 
-import "token.forge"
-import "ast.forge"
-import "lexer.forge"
-import "parser.forge"
+import "token.forge" as Token
+import "ast.forge" as Ast
+import "lexer.forge" as Lexer
+import "parser.forge" as Parser
+use Token
+use Ast
+use Lexer
+use Parser
 
 let file_size = 1000000
 let prelude_name = "prelude.forge"
@@ -85,38 +89,111 @@ let folder path =
   | _ :: rest -> (case join "/" (reverse rest) do | "" -> "/" | f -> f)
   | [] -> "."
 
-// The definitions with those of the imported files in place of the imports. A
-// file is imported once.
+let file_name path = list_head (reverse (split "/" path))
+
+// A file of the program. imports: the files it imports, and the names given to
+// them, in order.
+type Loaded = {path : String, defns : List<(Int, Defn)>, imports : List<(String, Option<String>)>}
+
+// The name of the module that a file is when it is not given one
+let module_name path =
+  let base = file_name path in
+  let base = if ends_with ".forge" base then str_slice base 0 (str_length base - 6) else base in
+  let plain = join "" (map (fn c -> if is_letter c || is_digit c then char_to_str c else "_") (string_to_list base)) in
+  if plain != "" && is_letter (list_head (string_to_list plain)) then
+    to_upper (str_slice plain 0 1) ^ str_slice plain 1 (str_length plain - 1)
+  else "File_" ^ plain
+
+// The definitions with their imports: a file imported with a name becomes a
+// module, a FileD before the definitions of the program, and so do the files it
+// imports; the definitions of any other take the place of its import.
 let resolve_imports root (defns : List<(Int, Defn)>) : List<(Int, Defn)> = {
   let root = simple_path root;
-  let imported = ref [root];
-  let rec resolve visiting base defns =
-    let one (line, d) =
+  let (files : Ref<Map<String, Loaded>>) = ref Map.empty;
+  let (order : Ref<List<String>>) = ref [];  // each after those it imports, the last first
+  // The imports of the definitions, with their files for the paths written,
+  // which are loaded. visiting: the files that import this one, the last first.
+  let rec read visiting base defns = {
+    let (imports : Ref<List<(String, Option<String>)>>) = ref [];
+    let import_file line path name = {
+      enter line;
+      let file = find_file visiting base path;
+      imports := (file, name) :: !imports;
+      file
+    };
+    let rec one (line, d) =
       case d do
-      | ImportD path -> { enter line; import_file visiting base path }
-      | ModD (n, ds) -> [(line, ModD (n, resolve visiting base ds))]
-      | _ -> [(line, d)]
-    in
-    flat_map one defns
-  and import_file visiting base path =
+      | ImportD path -> (line, ImportD (import_file line path None))
+      | ImportAsD (path, name) -> (line, ImportAsD (import_file line path (Some name), name))
+      | ModD (n, ds) -> (line, ModD (n, map one ds))
+      | PrivateD d -> let (_, d) = one (line, d) in (line, PrivateD d)
+      | _ -> (line, d);
+    let defns = map one defns;
+    (defns, reverse !imports)
+  }
+  and find_file visiting base path =
     let full p = simple_path (if starts_with "/" p then p else base ^ "/" ^ p) in
     let candidates = sort (map full (if ends_with ".forge" path then [path] else [path, path ^ ".forge"])) in
+    let rec until file l = case l do | f :: rest -> if f == file then [f] else f :: until file rest | [] -> [] in
     let rec look l =
       case l do
       | [] ->
-          fail ("forge: import not found: " ^ path ^ " (looked in " ^ join ", " candidates ^ ")") []
+          fail ("forge: import not found: " ^ path ^ " (looked in " ^ join ", " candidates ^ ")") ""
       | file :: rest ->
-          if contains file visiting then fail ("forge: import cycle detected at " ^ file) []
-          else if contains file !imported then []
+          if contains file visiting then
+            let cycle = file :: list_tail (reverse (until file visiting)) ++ [file] in
+            fail ("forge: import cycle detected at " ^ file ^ " (" ^ join " imports " (map file_name cycle) ^ ")") ""
+          else if Map.has file !files then file
           else
             case read_file file do
             | None -> look rest
             | Some text -> {
-                imported := file :: !imported;
-                let defns = read_source file text;
-                resolve (file :: visiting) (folder file) defns
+                let (defns, imports) = read (file :: visiting) (folder file) (read_source file text);
+                files := Map.insert file {path: file, defns: defns, imports: imports} !files;
+                order := file :: !order;
+                file
               }
     in
     look candidates;
-  resolve [root] (folder root) defns
+  let (defns, imports) = read [root] (folder root) defns;
+  if !problem != None then []
+  else {
+    let in_order = reverse !order;
+    let loaded file = case Map.get file !files do | Some f -> f | None -> {path: file, defns: [], imports: []};
+    let imports_of file = let (f : Loaded) = loaded file in f.imports;
+    // The files that are modules, and the first name that each is given
+    let (modules : Ref<Map<String, Bool>>) = ref Map.empty;
+    let (names : Ref<Map<String, String>>) = ref Map.empty;
+    let rec make_module file =
+      if Map.has file !modules then ()
+      else {
+        modules := Map.insert file true !modules;
+        for_each (fn (f, _) -> make_module f) (imports_of file)
+      };
+    let note (file, name) =
+      case name do
+      | Some n -> { make_module file; if Map.has file !names then () else names := Map.insert file n !names }
+      | None -> ();
+    for_each note imports;
+    for_each (fn f -> for_each note (imports_of f)) in_order;
+    let file_definition pasted file defns =
+      let name = case Map.get file !names do | Some n -> n | None -> module_name file in
+      (0, FileD ({path: file, name: name, pasted: pasted}, defns));
+    let (pasted : Ref<List<String>>) = ref [root];
+    let rec paste (line, d) =
+      case d do
+      | ImportD file when not (Map.has file !modules) ->
+          if contains file !pasted then []
+          else {
+            pasted := file :: !pasted;
+            let (f : Loaded) = loaded file;
+            [file_definition true file (flat_map paste f.defns)]
+          }
+      | ModD (n, ds) -> [(line, ModD (n, flat_map paste ds))]
+      | PrivateD (ModD m) -> map (fn (line, d) -> (line, PrivateD d)) (paste (line, ModD m))
+      | _ -> [(line, d)];
+    let own = flat_map paste defns;
+    let module_file file = let (f : Loaded) = loaded file in file_definition false file f.defns;
+    map module_file (filter (fn f -> Map.has f !modules) in_order) ++ own
+  }
 }

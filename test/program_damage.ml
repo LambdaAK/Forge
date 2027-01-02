@@ -6,7 +6,7 @@ let rewired (state : Random.State.t) (source : string) : string =
   let is_name c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || c = '.' in
   let keywords =
     [ "let"; "rec"; "in"; "fn"; "if"; "then"; "else"; "case"; "do"; "when"; "end"; "where"; "type"; "of"; "and"; "with";
-      "trait"; "impl"; "for"; "val"; "requires"; "mod"; "use"; "import" ]
+      "trait"; "impl"; "for"; "val"; "requires"; "mod"; "use"; "import"; "file" ]
   in
   let rec split i acc =
     if i >= String.length source then List.rev acc

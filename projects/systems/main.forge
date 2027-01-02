@@ -5,14 +5,14 @@
 //   native:       copy projects/systems/*.forge to a temp dir, then
 //                 ./_build/default/bin/compile_forge.exe <tmp>/main.forge <tmp>/main.exe
 import "fmt.forge"
-import "avl.forge"
-import "cpu.forge"
-import "asm.forge"
-import "programs.forge"
-import "sched.forge"
-import "alloc.forge"
-import "paging.forge"
-
+import "avl.forge" as Avl
+import "cpu.forge" as Cpu
+import "asm.forge" as Asm
+import "programs.forge" as Programs
+import "sched.forge" as Sched
+import "alloc.forge" as Alloc
+import "paging.forge" as Paging
+use Avl
 use Cpu
 use Asm
 

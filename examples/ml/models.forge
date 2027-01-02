@@ -1,5 +1,6 @@
 // Models: linear and logistic regression, kernels, and the Adam optimizer.
-import "linalg.forge"
+import "linalg.forge" as Linalg
+use Linalg
 
 // Adam (Kingma and Ba, 2015). The state keeps the running averages of the
 // gradient (m) and of its square (v), and beta1^t, beta2^t for the bias

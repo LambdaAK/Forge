@@ -48,7 +48,13 @@ let kind_of_message (s : string) : string =
 let errors_only s =
   String.concat "\n" (List.filter (fun l -> not (String.starts_with ~prefix:"warning" l || String.starts_with ~prefix:" " l || l = "")) (String.split_on_char '\n' s))
 
-let without_file s = Str.global_replace (Str.regexp "[^ ]*prog\\.forge:?[0-9]*:?") "FILE" s
+let without_file s = Str.global_replace (Str.regexp "[^ ]*\\.forge:?[0-9]*:?") "FILE" s
+
+(** Writes the files of the program: [file], and those it imports. *)
+let write_program file text =
+  let dir = Filename.dirname file in
+  Array.iter (fun f -> if Filename.check_suffix f ".forge" then Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
+  List.iter (fun (name, text) -> write_file (if name = "" then file else Filename.concat dir name) text) (Program_gen.files_of text)
 
 type verdict = Fine of string | Wrong of { kind : string; detail : string }
 
@@ -90,7 +96,7 @@ let problem ?(only = ways ()) dir style program : (way * string * string) list o
   | exception _ -> None
   | None -> None
   | Some expected ->
-      write_file (Filename.concat dir "prog.forge") (Program_gen.text ~style program);
+      write_program (Filename.concat dir "prog.forge") (Program_gen.text ~style program);
       let results = List.map (fun way -> (way, check dir way expected)) only in
       let wrong = List.filter_map (function way, Wrong { kind; detail } -> Some (way, kind, detail) | _ -> None) results in
       let messages = List.filter_map (function way, Fine err when expected.stops <> None -> Some (way, without_file err) | _ -> None) results in
@@ -130,7 +136,7 @@ let add_line file line =
     same reason. *)
 let problem_of_text dir text : (way * string * string) list option =
   let file = Filename.concat dir "prog.forge" in
-  write_file file text;
+  write_program file text;
   let first_error r = match List.filter (String.starts_with ~prefix:"error") (String.split_on_char '\n' r.err) with l :: _ -> l | [] -> "" in
   let rejection r = if contains (first_error r) "runtime error" then None else Some (first_error r) in
   let run way =

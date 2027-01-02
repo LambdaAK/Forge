@@ -19,13 +19,15 @@ typewriter type.
 \subsection*{Programs and items}
 \begin{ebnf}
 \prodn{program}{$\{$ \nt{item} $\}$}
-\prodn{item}{\kw{let} \nt{binding}}
+\prodn{item}{$[$\kw{private}$]$ \nt{definition}}
+\alt{\nt{impl}}
+\alt{\kw{use} \nt{path} $|$ \kw{import} \nt{string} $[$\kw{as} \nt{Name}$]$}
+\alt{\kw{macro\_rules!} \nt{name} \kw{where} \nt{arm} $\{$ \tk{;} \nt{arm} $\}$ \kw{end}}
+\prodn{definition}{\kw{let} \nt{binding}}
 \alt{\kw{let rec} \nt{binding} $\{$ \kw{and} \nt{binding} $\}$}
 \alt{\kw{type} $[$\kw{rec}$]$ \nt{typedecl} $\{$ \kw{and} \nt{typedecl} $\}$}
-\alt{\nt{trait} $|$ \nt{impl}}
+\alt{\nt{trait}}
 \alt{\kw{mod} \nt{Name} \kw{where} $\{$ \nt{item} $\}$ \kw{end}}
-\alt{\kw{use} \nt{path} $|$ \kw{import} \nt{string}}
-\alt{\kw{macro\_rules!} \nt{name} \kw{where} \nt{arm} $\{$ \tk{;} \nt{arm} $\}$ \kw{end}}
 \prodn{binding}{\nt{pattern} $[$\tk{:} \nt{type}$]$ \tk{=} \nt{expr}}
 \alt{\nt{name} $[$\tk{[} \nt{constraint} $\{$\tk{,} \nt{constraint}$\}$ \tk{]}$]$ $\{$ \nt{param} $\}$ $[$\tk{:} \nt{type}$]$ \tk{=} \nt{expr}}
 \prodn{param}{\nt{subpattern} $|$ \tk{(} \nt{pattern} \tk{:} \nt{type} \tk{)}}

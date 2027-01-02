@@ -2304,7 +2304,10 @@ end = struct
         | StringToken s -> Some s
         | _ -> None)
     in
-    return (ImportDef path)
+    (let* () = expect_token (Id "as") in
+     let* name = expect_token_get_data (function Id s -> Some s | _ -> None) in
+     return (ImportAs (path, name)))
+    <|> return (ImportDef path)
 
   and use_defn_parser () : defn parser =
     let* () = expect_token Use in
@@ -2323,7 +2326,19 @@ end = struct
     let* () = expect_token End in
     return (ModDef (mod_name, List.concat inner_defns))
 
-  and defns_parser : defn list parser =
+  and defns_parser : defn list parser = function
+    | Private :: ((Let | Type | Trait | ModKw) :: _ as tokens) ->
+        let line = if !Loc.enabled then !line_of_remaining (remaining tokens) else 0 in
+        Stdlib.Option.map
+          (fun (ds, rest) ->
+            let ds = List.map (fun d -> Expr.Private d) ds in
+            List.iter (fun d -> Loc.record d line) ds;
+            (ds, rest))
+          (public_defns_parser tokens)
+    | Private :: _ -> failwith "`private` goes before `let`, `type`, `trait` or `mod`"
+    | tokens -> public_defns_parser tokens
+
+  and public_defns_parser : defn list parser =
    fun tokens ->
     let read =
       rec_group_with_records_parser ()

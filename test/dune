@@ -188,7 +188,7 @@
 (library
  (name program_gen)
  (wrapped false)
- (modules program_gen program_damage found_programs))
+ (modules program_gen program_damage found_programs file_programs))
 
 (executable
  (name fuzz)

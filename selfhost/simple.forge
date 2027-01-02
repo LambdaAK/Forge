@@ -1,7 +1,16 @@
 // Prints the core trees of programs, without the prelude's part:
 //   forge build selfhost/simple.forge -o simple && ./simple prelude/prelude.forge FILE...
 
-import "traits.forge"
+import "traits.forge" as Traits
+import "ast.forge" as Ast
+import "token.forge" as Token
+import "core.forge" as Core
+import "source.forge" as Source
+use Traits
+use Ast
+use Token
+use Core
+use Source
 
 let print_core prelude file = {
   println ("== " ^ file);

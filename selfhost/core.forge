@@ -1,8 +1,10 @@
 // The core tree: Forge without modules, parentheses, blocks, pattern alternatives and guards, and with the instances of
 // traits as records of functions. The type checker works on it.
 
-import "token.forge"
-import "ast.forge"
+import "token.forge" as Token
+import "ast.forge" as Ast
+use Token
+use Ast
 
 type rec Type_ =
   | TCon of (String, List<Type_>)    // Int, List<a>, Map<k, v>

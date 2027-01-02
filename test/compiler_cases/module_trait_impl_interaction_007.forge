@@ -12,5 +12,5 @@ mod M where
   end
 end
 
-let show_num <M.Render Int> x = render x
+let show_num <M.Render Int> x = M.render x
 let () = println (show_num 42)

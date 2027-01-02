@@ -1,6 +1,7 @@
 // The syntax tree of Forge.
 
-import "token.forge"
+import "token.forge" as Token
+use Token
 
 type rec Ty =
   | BasicT of String                // Int, Bool, String, Char, Unit, Float
@@ -81,7 +82,16 @@ and Defn =
   | SumRecD of List<(String, List<String>, List<(String, Option<Ty>)>)>
   | ModD of (String, List<(Int, Defn)>)  // each definition with its line
   | UseD of List<String>
+  // The path as written; once the imports are resolved, the file of a FileD,
+  // whose public names are also names here
   | ImportD of String
+  | ImportAsD of (String, String)  // the path (or file, as above) and the name given to it
+  | PrivateD of Defn               // known only in the file and the module it is in
+  | FileD of (ImportedFile, List<(Int, Defn)>)  // made when the imports are resolved
+
+// pasted: whether its public names are those of the place where it is
+// imported, as import "file" does; else it is a module of its own, name.
+and ImportedFile = {path : String, name : String, pasted : Bool}
 
 and Member =
   | ValM of (String, Ty)
@@ -208,5 +218,8 @@ and defn_text d =
   | ModD (n, ds) -> node "mod" [n, listed line_text ds]
   | UseD path -> node "use" [join "." path]
   | ImportD path -> node "import" [quoted path]
+  | ImportAsD (path, name) -> node "import" [quoted path, name]
+  | PrivateD d -> node "private" [defn_text d]
+  | FileD (f, ds) -> node "file" [quoted f.path, listed line_text ds]
 
 and line_text (line, d) = node (int_to_str line) [defn_text d]

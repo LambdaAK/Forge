@@ -1,15 +1,24 @@
 // The type checker: the types of the definitions of a program, or what is
 // wrong with them.
 
-import "ast.forge"
-import "core.forge"
-import "source.forge"
-import "traits.forge"
-import "types.forge"
-import "typed.forge"
-import "infer.forge"
-import "builtins.forge"
-import "exhaustive.forge"
+import "core.forge" as Core
+import "source.forge" as Source
+import "traits.forge" as Traits
+import "simplify.forge" as Simplify
+import "types.forge" as Types
+import "typed.forge" as Typed
+import "infer.forge" as Infer
+import "builtins.forge" as Builtins
+import "exhaustive.forge" as Exhaustive
+use Core
+use Source
+use Traits
+use Simplify
+use Types
+use Typed
+use Infer
+use Builtins
+use Exhaustive
 
 // What a definition adds: its names, the warnings about it, and itself with
 // its types
@@ -40,7 +49,7 @@ let start_env (program : CoreProgram) : Env =
 // ---------------------------------------------------------------------------
 // Declared types
 
-let rec variables_in t =
+private let rec variables_in t =
   case t do
   | TVar n -> [n]
   | THead (n, ts) -> n :: flat_map variables_in ts
@@ -54,7 +63,7 @@ let distinct_parameters n params =
   in
   twice params
 
-let own_variables n params t =
+private let own_variables n params t =
   case find (fn v -> not (contains v params)) (variables_in t) do
   | Some v -> fail ("`" ^ v ^ "` is not a parameter of the type " ^ n) ()
   | None -> ()
@@ -128,16 +137,46 @@ let define (env : Env) recursive bindings : Checked = {
     else fail ("No instance `" ^ c ^ "` for type " ^ shown t) ();
   for_each instance_for needs;
   let own = ref [];
+  let is_open v = case !v do
+    | Unknown (n, _) -> not (contains n !own) && not (contains n !inner_variables)
+    | _ -> false;
+  // When only one instance can still fit a type, it is that one: with just an
+  // impl Size for [Int], the list in size [] is an [Int].
+  let narrow (c, t) =
+    let found_of (i : Instance) =
+      if possible_instance around 0 c t i then
+        (case fit [] i.head t do | Some found -> [(i, found)] | None -> [])
+      else []
+    in
+    case known t do
+    | MVar _ | MApp _ -> ()
+    | t ->
+        case flat_map found_of env.instances do
+        | [((i : Instance), found)] ->
+            let part v = case find (fn (w, _) -> w == v) found do | Some (_, t) -> t | None -> fresh () in
+            let rec make head t =
+              case (head, known t) do
+              | (TVar _, _) -> ()
+              | (_, MVar v) -> if is_open v then v := Known (type_of env part head) else ()
+              | (TCon (_, heads), MCon (_, ts)) | (TTuple heads, MTuple ts) ->
+                  for_each (fn (h, t) -> make h t) (zip heads ts)
+              | (TFun (a, b), MFun (c, d)) -> { make a c; make b d }
+              | (TRecord heads, MRecord (fs, _)) ->
+                  for_each (fn (n, h) -> case find (fn (m, _) -> m == n) fs do | Some (_, t) -> make h t | None -> ()) heads
+              | _ -> ()
+            in
+            make i.head t
+        | _ -> ();
   // What a need is for can stay unknown, as in show []: then there is no value
   // of that type, and any instance will do.
   let rec settle (c, t) =
     let has u = instance_possible around 0 c u in
     case known t do
     | MVar v ->
-        (case !v do
-        | Unknown (n, _) when not (contains n !own) && not (contains n !inner_variables) ->
-            if has unit_m then v := Known unit_m else if has int_m then v := Known int_m else ()
-        | _ -> ())
+        if not (is_open v) then ()
+        else if has unit_m then v := Known unit_m
+        else if has int_m then v := Known int_m
+        else ()
     | MApp _ -> ()
     | t ->
         let of_instance (i : Instance) =
@@ -185,6 +224,7 @@ let define (env : Env) recursive bindings : Checked = {
       case find (fn (i : Instance) -> i.record_name == n) env.instances do
       | Some i -> [(i.trait_name, e.making)]
       | None -> [];
+  for_each narrow needs;
   for_each settle needs;
   let names = map (fn (n, _, s) -> (n, s)) schemes;
   {env: {env with makers = flat_map maker made ++ env.makers}, names: names, warnings: warnings, typed: Some typed}

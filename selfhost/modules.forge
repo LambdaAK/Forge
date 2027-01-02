@@ -1,8 +1,12 @@
 // Modules: "mod M where let x = 1 end" becomes a definition of M.x, and names
 // are replaced by the full names of what they stand for.
 
-import "ast.forge"
-import "source.forge"
+import "ast.forge" as Ast
+import "source.forge" as Source
+import "parser.forge" as Parser
+use Ast
+use Source
+use Parser
 
 // For each place (a module, or "" outside them) and name, the full name.
 type Table = Map<(String, String), String>
@@ -12,19 +16,43 @@ type Symbols = {
   types : Table,
   constructors : Table,
   traits : Table,
-  methods : Table,  // the methods of traits keep their own name, but may be written M.show
-  modules : Map<String, List<String>>
+  methods : Table,  // for a trait's full name and a method; methods are among the values too
+  modules : Map<String, List<String>>,  // for the path of a module, its full one
+  library : Map<String, Bool>,          // the prelude's modules that the program has not replaced
+  files : Map<String, List<String>>,    // the module that a file is
+  // The names of import ... as, each for the file and place it is in
+  aliases : Map<(String, String, String), List<String>>,
+  // For the module that a file is, the full name for each kind and public name
+  // outside its modules
+  exports : Map<String, Map<(String, String), String>>,
+  // For a kind, place and name, the file and module that know the name
+  privates : Map<(String, String, String), (String, List<String>)>
 }
+
+// The imported file that definitions are in, or "". In one whose public names
+// are those of the place where it is imported: that place, and the module that
+// has its private names.
+type Source = {file : String, pasted_at : Option<(List<String>, List<String>)>}
 
 // Where a name is: in a module (from the outermost in), after some uses. Of
 // the symbols of the program, those declared above are seen: a name does not
 // hide another of a module around it, or of a used one, before.
-type Scope = {symbols : Symbols, seen : Symbols, inside : List<String>, uses : List<List<String>>}
-
-let empty_symbols = {
-  values: Map.empty, types: Map.empty, constructors: Map.empty, traits: Map.empty, methods: Map.empty,
-  modules: Map.empty
+// In a trait or an impl, own_methods has its methods, with their full names.
+type Scope = {
+  symbols : Symbols, seen : Symbols, inside : List<String>, uses : List<List<String>>,
+  own_methods : List<(String, String)>, source : Source
 }
+
+let (empty_symbols : Symbols) = {
+  values: Map.empty, types: Map.empty, constructors: Map.empty, traits: Map.empty, methods: Map.empty,
+  modules: Map.empty, library: Map.empty, files: Map.empty, aliases: Map.empty, exports: Map.empty, privates: Map.empty
+}
+
+// What the symbols share with those seen from the start
+let nothing_seen (symbols : Symbols) : Symbols =
+  {empty_symbols with files = symbols.files, exports = symbols.exports, privates = symbols.privates}
+
+let (main_file : Source) = {file: "", pasted_at: None}
 
 let dotted path = join "." path
 let full_name inside name = dotted (inside ++ [name])
@@ -45,36 +73,157 @@ let rec pat_names p =
   | TypedP (p, _) | AtP (_, p) -> pat_names p
   | _ -> []
 
-let rec declare inside (symbols : Symbols) (_, d) =
+// The kinds and names that a definition declares where it is
+let rec declared_names d =
+  let values p = map (fn n -> ("value", n)) (pat_names p) in
+  let sum (n, _, cs) = ("type", n) :: map (fn (c, _) -> ("constructor", c)) cs in
+  case d do
+  | LetD (p, _, _, _, _, _) -> values p
+  | LetRecD bs -> flat_map (fn (p, _, _, _, _, _) -> values p) bs
+  | AliasD (n, _, _) -> [("type", n)]
+  | SumD s -> sum s
+  | SumRecD ss -> flat_map sum ss
+  | TraitD (n, _, _, members) ->
+      ("trait", n) :: map (fn m -> case m do | ValM (n, _) | LetM (n, _) -> ("value", n)) members
+  | ModD (n, _) -> [("module", n)]
+  | PrivateD d -> declared_names d
+  | _ -> []
+
+// The place of the private names of a place
+let private_place (source : Source) inside =
+  case source.pasted_at do
+  | Some (base, own) when base == inside -> own
+  | _ -> inside
+
+let source_of (f : ImportedFile) inside : Source =
+  {file: f.path, pasted_at: if f.pasted then Some (inside, inside ++ [f.name]) else None}
+
+// The symbols with those of a definition, which is in the source, in inside
+let rec declare (source : Source) inside (symbols : Symbols) (line, d) : Symbols =
   let place = dotted inside in
-  let add (table : Table) n = Map.insert (place, n) (full_name inside n) table in
-  let values p (s : Symbols) = {s with values = reduce_left add s.values (pat_names p)} in
-  let sum (s : Symbols) (n, _, cs) =
-    {s with types = add s.types n, constructors = reduce_left (fn t -> fn (c, _) -> add t c) s.constructors cs}
+  let add (s : Symbols) ((kind, n), full) =
+    let put (table : Table) = Map.insert (place, n) full table in
+    let s =
+      case kind do
+      | "value" -> {s with values = put s.values}
+      | "type" -> {s with types = put s.types}
+      | "constructor" -> {s with constructors = put s.constructors}
+      | "trait" -> {s with traits = put s.traits}
+      | _ -> {s with modules = Map.insert (dotted (inside ++ [n])) (split "." full) s.modules}
+    in
+    if Map.get source.file s.files == Some inside && not (Map.has (kind, place, n) s.privates) then
+      let public = with_default Map.empty (Map.get place s.exports) in
+      {s with exports = Map.insert place (Map.insert (kind, n) full public) s.exports}
+    else s
   in
   case d do
-  | LetD (p, _, _, _, _, _) -> values p symbols
-  | LetRecD bs -> reduce_left (fn s -> fn (p, _, _, _, _, _) -> values p s) symbols bs
-  | AliasD (n, _, _) -> {symbols with types = add symbols.types n}
-  | SumD s -> sum symbols s
-  | SumRecD ss -> reduce_left sum symbols ss
-  | TraitD (n, _, _, members) ->
-      let method (t : Table) m = case m do | ValM (n, _) | LetM (n, _) -> Map.insert (place, n) n t in
-      {symbols with traits = add symbols.traits n, methods = reduce_left method symbols.methods members}
-  | ModD (n, ds) ->
-      let inner = inside ++ [n] in
-      reduce_left (declare inner) {symbols with modules = Map.insert (dotted inner) inner symbols.modules} ds
-  | _ -> symbols
+  | PrivateD d ->
+      let inside = private_place source inside in
+      let mark (s : Symbols) (kind, n) =
+        {s with privates = Map.insert (kind, dotted inside, n) (source.file, inside) s.privates}
+      in
+      declare source inside (reduce_left mark symbols (declared_names d)) (line, d)
+  | ImportD file ->
+      (case Map.get file symbols.files do
+      | Some m -> Map.fold (fn s -> fn name -> fn full -> add s (name, full)) symbols (with_default Map.empty (Map.get (dotted m) symbols.exports))
+      | None -> symbols)
+  | ImportAsD (file, n) ->
+      (case Map.get file symbols.files do
+      | Some m -> {symbols with aliases = Map.insert (source.file, place, n) m symbols.aliases}
+      | None -> symbols)
+  | FileD (f, ds) ->
+      if f.pasted then reduce_left (declare (source_of f inside) inside) symbols ds
+      else
+        reduce_left (declare (source_of f []) [f.name]) {symbols with files = Map.insert f.path [f.name] symbols.files} ds
+  | _ ->
+      let symbols = reduce_left (fn s -> fn (kind, n) -> add s ((kind, n), full_name inside n)) symbols (declared_names d) in
+      case d do
+      | TraitD (n, _, _, members) ->
+          let whole = full_name inside n in
+          let method (t : Table) m = case m do | ValM (m, _) | LetM (m, _) -> Map.insert (whole, m) (full_name inside m) t in
+          {symbols with methods = reduce_left method symbols.methods members}
+      | ModD (n, ds) -> reduce_left (declare source (inside ++ [n])) symbols ds
+      | _ -> symbols
 
 // ---------------------------------------------------------------------------
 // What a name stands for
 
-// scope ++ relative for the innermost scope around in which it is a module
-let rec find_module (symbols : Symbols) inside relative =
-  let path = inside ++ relative in
-  if Map.has (dotted path) symbols.modules then Some path
-  else if inside == [] then None
-  else find_module symbols (all_but_last inside) relative
+let rec is_prefix a b =
+  case (a, b) do
+  | ([], _) -> true
+  | (x :: a, y :: b) -> x == y && is_prefix a b
+  | _ -> false
+
+// Whether the scope can use the name of the kind in the place
+let accessible (scope : Scope) kind place name =
+  case Map.get (kind, place, name) scope.symbols.privates do
+  | None -> true
+  | Some (file, owner) ->
+      file == scope.source.file
+        && (is_prefix owner scope.inside
+           || (case scope.source.pasted_at do | Some (base, own) -> own == owner && is_prefix base scope.inside | None -> false))
+
+let private_error (scope : Scope) kind place name instead =
+  let owner =
+    case Map.get (kind, place, name) scope.symbols.privates do
+    | Some (file, [] | [_]) when file != "" -> file_name file
+    | Some (_, []) -> "the main file"
+    | Some (_, owner) -> "the module " ^ dotted owner
+    | None -> "its module"
+  in
+  fail ("forge: `" ^ name ^ "` is private in " ^ owner) instead
+
+// From the module from, the full path of the module relative in it
+let rec inner_module (scope : Scope) from relative =
+  case relative do
+  | [] -> Some from
+  | n :: rest ->
+      case Map.get (dotted (from ++ [n])) scope.symbols.modules do
+      | None -> None
+      | Some full ->
+          if accessible scope "module" (dotted from) n then inner_module scope full rest
+          else private_error scope "module" (dotted from) n None
+
+let or_else o other = case o do | None -> other () | found -> found
+
+// The full path of the module that relative is in the scope
+let find_module (scope : Scope) relative =
+  let imported inside =
+    case relative do
+    | n :: rest ->
+        (case Map.get (scope.source.file, dotted inside, n) scope.symbols.aliases do
+        | Some m -> inner_module scope m rest
+        | None -> None)
+    | [] -> None
+  in
+  let rec around inside =
+    let own = private_place scope.source inside in
+    or_else (imported inside) (fn () ->
+      or_else (if own == inside then None else inner_module scope own relative) (fn () ->
+        or_else (inner_module scope inside relative) (fn () ->
+          if inside == [] then None else around (all_but_last inside))))
+  in
+  around scope.inside
+
+// The modules that relative can be, in the order in which they are looked at:
+// the program's own, those in the used modules, and the prelude's or one that is
+// only defined below.
+let modules_named (scope : Scope) relative = {
+  let some_of o = case o do | Some m -> [m] | None -> [];
+  let rec distinct l =
+    case l do
+    | x :: y :: rest -> if x == y then distinct (y :: rest) else x :: distinct (y :: rest)
+    | _ -> l;
+  let used = distinct (sort (flat_map (fn used -> some_of (inner_module scope used relative)) scope.uses));
+  case find_module scope relative do
+  | Some m when not (Map.has (list_head m) scope.symbols.library)
+      && (Map.has (dotted m) scope.seen.modules || is_prefix m scope.inside
+          || Map.fold (fn found -> fn _ -> fn f -> found || is_prefix f m) false scope.symbols.files) -> [[m], used]
+  | Some m -> [used, [m]]
+  | None -> [used]
+}
+
+let first_some ls = with_default [] (find (fn l -> l != []) ls)
 
 // found: the modules that have the name, each with its full name there
 let choose kind name found =
@@ -90,56 +239,79 @@ let choose kind name found =
   | many ->
       fail ("forge: ambiguous " ^ kind ^ " '" ^ name ^ "' from use: " ^ join ", " (unique (sort (map (fn (m, _) -> m) many)))) None
 
-let or_else o other = case o do | None -> other () | found -> found
-
-let in_module (table : Table) path name =
+let in_module (scope : Scope) (table : Table) kind path name =
   let place = dotted path in
   case Map.get (place, name) table do
-  | Some n -> [(place, n)]
-  | None -> []
+  | Some n when accessible scope kind place name -> [(place, n)]
+  | _ -> []
 
 let lookup_simple (table_of : Symbols -> Table) kind (scope : Scope) name =
   let table = table_of scope.symbols in
   let seen = table_of scope.seen in
-  let rec around inside =
-    let place = (dotted inside, name) in
-    case if Map.has place seen then Map.get place table else None do
-    | Some n -> Some n
-    | None -> if inside == [] then None else around (all_but_last inside)
+  let at inside =
+    let place = dotted inside in
+    case (Map.get (place, name) seen, Map.get (place, name) table) do
+    | (Some above, Some n) when accessible scope kind place name ->
+        // The name can be another file's before it is defined again.
+        Some (if starts_with "Prelude." n then n else above)
+    | _ -> None
   in
-  or_else (around scope.inside) (fn () -> choose kind name (flat_map (fn path -> in_module table path name) scope.uses))
+  let rec around inside =
+    let own = private_place scope.source inside in
+    or_else (if own == inside then None else at own) (fn () ->
+      or_else (at inside) (fn () -> if inside == [] then None else around (all_but_last inside)))
+  in
+  or_else (around scope.inside) (fn () ->
+    // Outside modules the full name is the name: it would be found later.
+    if Map.get ("", name) table == Some name && not (accessible scope kind "" name) then
+      private_error scope kind "" name None
+    else choose kind name (flat_map (fn path -> in_module scope table kind path name) scope.uses))
 
 // M.N.name, as its parts
 let lookup_qualified (table : Table) kind (scope : Scope) parts =
   case reverse parts do
   | name :: last :: others ->
       let path = reverse (last :: others) in
-      let direct = case find_module scope.symbols scope.inside path do | Some m -> in_module table m name | None -> [] in
-      choose kind (dotted parts) (direct ++ flat_map (fn used -> in_module table (used ++ path) name) scope.uses)
+      let places = modules_named scope path in
+      (case choose kind (dotted parts) (first_some (map (flat_map (fn m -> in_module scope table kind m name)) places)) do
+      | None ->
+          (case find (fn m -> Map.has (dotted m, name) table) (concat places) do
+          | Some m -> private_error scope kind (dotted m) name None
+          | None -> None)
+      | found -> found)
   | _ -> None
 
 let parts_of name = filter (fn p -> p != "") (split "." name)
 
+// The full name of a file's definition is not a name that other files can use:
+// a name that stands for nothing cannot start as one.
+let check_not_hidden (scope : Scope) kind name =
+  let first = [list_head (parts_of name)] in
+  let files = scope.symbols.files in
+  if Map.fold (fn found -> fn _ -> fn m -> found || m == first) false files
+    || (Map.size files > 0 && find_module scope first != None) then
+    fail ("forge: Unknown " ^ kind ^ ": " ^ name) ()
+  else ()
+
 let resolve (table_of : Symbols -> Table) kind (scope : Scope) name =
-  let found =
-    if str_contains "." name then lookup_qualified (table_of scope.symbols) kind scope (parts_of name)
-    else lookup_simple table_of kind scope name
-  in
-  with_default name found
+  if str_contains "." name then
+    case lookup_qualified (table_of scope.symbols) kind scope (parts_of name) do
+    | Some n -> n
+    | None -> { check_not_hidden scope kind name; name }
+  else with_default name (lookup_simple table_of kind scope name)
 
 let types_of (s : Symbols) = s.types
 let traits_of (s : Symbols) = s.traits
-let constructors_of (s : Symbols) = s.constructors
+private let constructors_of (s : Symbols) = s.constructors
 let values_of (s : Symbols) = s.values
 
 let type_name (scope : Scope) name = resolve types_of "type" scope name
 let trait_name (scope : Scope) name = resolve traits_of "trait" scope name
-let constructor_name (scope : Scope) name = resolve constructors_of "constructor" scope name
+private let constructor_name (scope : Scope) name = resolve constructors_of "constructor" scope name
 
 let lookup_dotted (scope : Scope) parts =
   or_else (lookup_qualified scope.symbols.values "value" scope parts) (fn () ->
-    or_else (lookup_qualified scope.symbols.constructors "constructor" scope parts) (fn () ->
-      lookup_qualified scope.symbols.methods "method" scope parts))
+    lookup_qualified scope.symbols.constructors "constructor" scope parts)
 
 let value_name (scope : Scope) name =
   with_default name (
@@ -199,6 +371,16 @@ let placed scope name =
   else if name == "Array.set" then lookup_dotted scope ["Array", "__set_at"]
   else None
 
+// M.x, which is not defined, is an error if M is a module.
+let check_module_has (scope : Scope) parts =
+  case reverse parts do
+  | name :: m :: others when is_capital (list_head (string_to_list m)) ->
+      let path = reverse (m :: others) in
+      if first_some (modules_named scope path) != [] then
+        fail ("forge: the module " ^ dotted path ^ " has no `" ^ name ^ "`") ()
+      else ()
+  | _ -> ()
+
 // The operators that are not functions
 let is_fixed_operator op =
   contains op ["+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "::", "||", "&&", "|>"]
@@ -207,7 +389,13 @@ let is_fixed_operator op =
 let rec full_expr scope bound e =
   let go = full_expr scope bound in
   let fields fs = map (fn (n, e) -> (n, go e)) fs in
-  let name n = if contains n bound then n else value_name scope n in
+  let name n =
+    if contains n bound then n
+    else
+      case find (fn (m, _) -> m == n) scope.own_methods do
+      | Some (_, full) -> full
+      | None -> value_name scope n
+  in
   case e do
   | NameE n -> NameE (name n)
   | ParenE e -> ParenE (go e)
@@ -234,7 +422,10 @@ let rec full_expr scope bound e =
   | FieldE (inner, n, line) ->
       let found =
         case dotted_parts e do
-        | Some (first :: rest) when not (contains first bound) -> lookup_dotted scope (first :: rest)
+        | Some (first :: rest) when not (contains first bound) ->
+            (case lookup_dotted scope (first :: rest) do
+            | None -> { check_module_has scope (first :: rest); None }
+            | found -> found)
         | _ -> None
       in
       (case found do
@@ -274,7 +465,7 @@ and full_items scope bound items =
         case d do
         | LetD b -> LetD (full_binding scope (fn n -> n) bound b)
         | LetRecD bs -> LetRecD (map (full_binding scope (fn n -> n) inner) bs)
-        | UseD _ | ModD _ | ImportD _ -> fail "forge: use/mod/import are not supported inside expression blocks" d
+        | UseD _ | ModD _ | ImportD _ | ImportAsD _ -> fail "forge: use/mod/import are not supported inside expression blocks" d
         | MacroD _ -> fail "forge: macro_rules! is not supported inside expression blocks" d
         | _ -> d
       in
@@ -298,20 +489,40 @@ let full_definition (scope : Scope) d =
   | SumD s -> SumD (sum s)
   | SumRecD ss -> SumRecD (map sum ss)
   | TraitD (n, ps, supers, members) ->
-      let methods = map (fn m -> case m do | ValM (n, _) | LetM (n, _) -> n) members in
+      let full = full_name scope.inside in
+      let methods = map (fn m -> case m do | ValM (n, _) | LetM (n, _) -> (n, full n)) members in
       let member m =
         case m do
-        | ValM (n, t) -> ValM (n, full_ty scope t)
-        | LetM (n, e) -> LetM (n, full_expr scope methods e)
+        | ValM (n, t) -> ValM (full n, full_ty scope t)
+        | LetM (n, e) -> LetM (full n, full_expr {scope with own_methods = methods} [] e)
       in
       TraitD (own n, ps, full_constraints scope supers, map member members)
   | ImplD (n, t, supers, methods) ->
-      let names = map (fn (n, _) -> n) methods in
-      ImplD (trait_name scope n, full_ty scope t, full_constraints scope supers,
-        map (fn (n, e) -> (n, full_expr scope names e)) methods)
+      let whole = trait_name scope n in
+      // One that the trait does not have is an error, which can say what else
+      // has that name
+      let full m = case Map.get (whole, m) scope.symbols.methods do | Some n -> n | None -> value_name scope m in
+      let within = {scope with own_methods = map (fn (m, _) -> (m, full m)) methods} in
+      ImplD (whole, full_ty scope t, full_constraints scope supers,
+        map (fn (m, e) -> (full m, full_expr within [] e)) methods)
   | _ -> d
 
-let below (scope : Scope) d = {scope with seen = declare scope.inside scope.seen d}
+let below (scope : Scope) d = {scope with seen = declare scope.source scope.inside scope.seen d}
+
+let used_module (scope : Scope) path =
+  case first_some (modules_named scope path) do
+  | [m] -> m
+  | [] -> fail ("forge: unknown module in use: " ^ dotted path) []
+  | many -> fail ("forge: ambiguous module '" ^ dotted path ^ "' from use: " ^ join ", " (map dotted many)) []
+
+// The uses after the definitions, which are in a pasted file
+let rec uses_after (scope : Scope) (defns : List<(Int, Defn)>) =
+  case defns do
+  | [] -> scope.uses
+  | (_, UseD path) :: rest -> uses_after {scope with uses = used_module scope path :: scope.uses} rest
+  | (_, FileD (f, ds)) :: rest when f.pasted ->
+      uses_after {scope with uses = uses_after {scope with source = source_of f scope.inside} ds} rest
+  | _ :: rest -> uses_after scope rest
 
 // The definitions of a module, or of a program, one after the other
 let rec flatten_modules (scope : Scope) (defns : List<(Int, Defn)>) : List<(Int, Defn)> =
@@ -319,16 +530,21 @@ let rec flatten_modules (scope : Scope) (defns : List<(Int, Defn)>) : List<(Int,
   | [] -> []
   | (line, UseD path) :: rest -> {
       enter line;
-      let used =
-        case find_module scope.symbols scope.inside path do
-        | Some m -> m
-        | None -> fail ("forge: unknown module in use: " ^ dotted path) [];
-      flatten_modules {scope with uses = used :: scope.uses} rest
+      flatten_modules {scope with uses = used_module scope path :: scope.uses} rest
     }
   | (line, ModD (n, ds)) :: rest ->
       let inner = flatten_modules {scope with inside = scope.inside ++ [n]} ds in
       inner ++ flatten_modules (below scope (line, ModD (n, ds))) rest
-  | (_, MacroD _) :: rest -> flatten_modules scope rest
+  | (line, PrivateD d) :: rest ->
+      let inner = flatten_modules {scope with inside = private_place scope.source scope.inside} [(line, d)] in
+      inner ++ flatten_modules (below scope (line, PrivateD d)) rest
+  | (line, FileD (f, ds)) :: rest ->
+      let within = {scope with source = source_of f scope.inside} in
+      let inner = flatten_modules (if f.pasted then within else {within with inside = [f.name], uses = []}) ds in
+      let uses = if f.pasted then uses_after within ds else scope.uses in
+      inner ++ flatten_modules (below {scope with uses = uses} (line, FileD (f, ds))) rest
+  | (line, ImportD file) :: rest -> flatten_modules (below scope (line, ImportD file)) rest
+  | (_, ImportAsD _ | MacroD _) :: rest -> flatten_modules scope rest
   | (line, d) :: rest -> {
       enter line;
       let after = below scope (line, d);
@@ -337,6 +553,148 @@ let rec flatten_modules (scope : Scope) (defns : List<(Int, Defn)>) : List<(Int,
       let d = full_definition within d;
       (line, d) :: flatten_modules after rest
     }
+
+// ---------------------------------------------------------------------------
+// Files
+
+// The definitions outside modules, also those of the files pasted there
+let rec outside_modules (defns : List<(Int, Defn)>) : List<(Int, Defn)> =
+  let one (line, d) =
+    case d do
+    | FileD (f, ds) ->
+        if f.pasted then outside_modules (filter (fn (_, d) -> case d do | PrivateD _ -> false | _ -> true) ds) else []
+    | PrivateD d -> outside_modules [(line, d)]
+    | _ -> [(line, d)]
+  in
+  flat_map one defns
+
+// Each file gets a name that no module has, from the name it is imported with.
+let name_files (prelude : List<(Int, Defn)>) (user : List<(Int, Defn)>) : List<(Int, Defn)> = {
+  let (taken : Ref<Map<String, Bool>>) = ref Map.empty;
+  let rec modules (line, d) =
+    case d do
+    | ModD (n, ds) -> { taken := Map.insert n true !taken; for_each modules ds }
+    | FileD (_, ds) -> for_each modules ds
+    | PrivateD d -> modules (line, d)
+    | _ -> ();
+  for_each modules prelude;
+  for_each modules user;
+  let (names : Ref<Map<String, String>>) = ref Map.empty;
+  let name_of path name =
+    case Map.get path !names do
+    | Some n -> n
+    | None -> {
+        let rec free i =
+          let n = if i == 1 then name else name ^ "_" ^ int_to_str i in
+          if Map.has n !taken then free (i + 1) else n;
+        let n = free 1;
+        taken := Map.insert n true !taken;
+        names := Map.insert path n !names;
+        n
+      };
+  // What the main file calls a file goes before what other files call theirs.
+  let rec own_imports (line, d) =
+    case d do
+    | ImportAsD (path, name) -> let _ = name_of path name in ()
+    | ModD (_, ds) -> for_each own_imports ds
+    | PrivateD d -> own_imports (line, d)
+    | _ -> ();
+  for_each own_imports user;
+  let rec rename (line, d) =
+    case d do
+    | FileD (f, ds) -> (line, FileD ({f with name = name_of f.path f.name}, map rename ds))
+    | ModD (n, ds) -> (line, ModD (n, map rename ds))
+    | _ -> (line, d);
+  map rename user
+}
+
+// Two traits of one module cannot have a method of the same name, which would
+// stand for only one of them.
+let rec check_methods (defns : List<(Int, Defn)>) : Unit = {
+  let (traits : Ref<Map<String, String>>) = ref Map.empty;
+  let rec check (line, d) =
+    case d do
+    | TraitD (n, _, _, members) -> {
+        enter line;
+        let method m =
+          case Map.get m !traits do
+          | Some other when other != n ->
+              fail ("forge: the traits " ^ other ^ " and " ^ n ^ " both have a method `" ^ m
+                ^ "`: rename one, or put the traits in different modules") ()
+          | _ -> traits := Map.insert m n !traits;
+        for_each (fn m -> case m do | ValM (m, _) | LetM (m, _) -> method m) members
+      }
+    | ModD (_, ds) -> check_methods ds
+    | PrivateD d -> check (line, d)
+    | FileD (f, ds) -> if f.pasted then for_each check ds else check_methods ds
+    | _ -> ();
+  for_each check defns
+}
+
+// A name that an import makes known, or that a file defines: the file, or "",
+// the line, and whether that file is a module.
+type Origin = {from : String, line : Int, is_module_file : Bool}
+
+// Two files cannot define the same name in one place.
+let check_clashes (user : List<(Int, Defn)>) = {
+  // For a file that is a module: what is known by importing it
+  let (public : Ref<Map<String, List<((String, String), Origin)>>>) = ref Map.empty;
+  let where_is (o : Origin) = file_name (place o.line);
+  let check_space file (defns : List<(Int, Defn)>) = {
+    let (names : Ref<Map<(String, String, String), Origin>>) = ref Map.empty;
+    let (aliases : Ref<Map<(String, String, String), (Int, String)>>) = ref Map.empty;
+    let (exported : Ref<List<((String, String), Origin)>>) = ref [];
+    let add inside (o : Origin) shown (kind, n) = {
+      let key = (dotted inside, kind, n);
+      case Map.get key !names do
+      // mod M in two files pasted in one place is one module.
+      | Some (other : Origin) when other.from != o.from && (kind != "module" || other.is_module_file || o.is_module_file) ->
+          fail ("forge: `" ^ n ^ "` is defined in both " ^ where_is other ^ " and " ^ where_is o
+            ^ ": import one of the files with `as`") ()
+      | _ -> ();
+      names := Map.insert key o !names;
+      if shown && inside == [] then exported := ((kind, n), o) :: !exported else ()
+    };
+    let rec go from inside shown (line, d) =
+      case d do
+      | ImportD target -> {
+          enter line;
+          for_each (fn (n, o) -> add inside o shown n) (with_default [] (Map.get target !public))
+        }
+      | ImportAsD (target, n) -> {
+          enter line;
+          let key = (from, dotted inside, n);
+          case Map.get key !aliases do
+          | Some (_, other) when other != target -> fail ("forge: two files are imported as `" ^ n ^ "`") ()
+          | _ -> ();
+          aliases := Map.insert key (line, target) !aliases
+        }
+      | FileD (f, ds) -> for_each (go f.path inside shown) ds
+      // The private names of a pasted file are only its own.
+      | PrivateD d -> if from == file then go from inside false (line, d) else ()
+      | _ -> {
+          enter line;
+          for_each (add inside {from: from, line: line, is_module_file: file != ""} shown) (declared_names d);
+          case d do
+          | ModD (n, ds) -> for_each (go from (inside ++ [n]) shown) ds
+          | _ -> ()
+        };
+    for_each (go file [] true) defns;
+    let check_alias _ (from, inside, n) (line, _) =
+      case Map.get (inside, "module", n) !names do
+      | Some (o : Origin) when o.from == from || o.is_module_file -> {
+          enter line;
+          fail ("forge: `" ^ n ^ "` is the name of both an import and a module") ()
+        }
+      | _ -> ();
+    Map.fold (fn u -> fn key -> fn at -> check_alias u key at) () !aliases;
+    if file != "" then public := Map.insert file !exported !public else ()
+  };
+  for_each (fn (_, d) -> case d do | FileD (f, ds) when not f.pasted -> check_space f.path ds | _ -> ()) user;
+  check_space "" (filter (fn (_, d) -> case d do | FileD (f, _) -> f.pasted | _ -> true) user)
+}
+
+// ---------------------------------------------------------------------------
 
 // The types declared outside modules, with their constructors
 let declared_types (defns : List<(Int, Defn)>) =
@@ -354,32 +712,48 @@ let declared_types (defns : List<(Int, Defn)>) =
 // The names of the prelude outside modules stand for themselves, so any name
 // of the program goes before them.
 let visible_symbols (prelude : Symbols) (user : List<(Int, Defn)>) =
-  let declared = flat_map (fn (_, d) -> case d do | ModD (n, _) -> [n] | _ -> []) user in
+  let declared = flat_map (fn (_, d) -> case d do | ModD (n, _) -> [n] | _ -> []) (outside_modules user) in
   let seen place = place != "" && not (contains (list_head (split "." place)) declared) in
   let table (t : Table) : Table =
     Map.fold (fn acc -> fn (place, n) -> fn full -> if seen place then Map.insert (place, n) full acc else acc) Map.empty t
   in
-  {
-    values: table prelude.values, types: table prelude.types, constructors: table prelude.constructors,
-    traits: table prelude.traits, methods: table prelude.methods,
-    modules: Map.fold (fn acc -> fn n -> fn path -> if seen n then Map.insert n path acc else acc) Map.empty prelude.modules
+  let modules = Map.fold (fn acc -> fn n -> fn path -> if seen n then Map.insert n path acc else acc) Map.empty prelude.modules in
+  {empty_symbols with
+    values = table prelude.values, types = table prelude.types, constructors = table prelude.constructors,
+    traits = table prelude.traits, methods = table prelude.methods,
+    modules = modules,
+    library = Map.fold (fn acc -> fn n -> fn _ -> if str_contains "." n then acc else Map.insert n true acc) Map.empty modules
   }
 
 // The definitions of the prelude and those of the program, without modules
-let expand_modules prelude user =
-  let symbols = reduce_left (declare []) empty_symbols prelude in
+let expand_modules prelude user = {
+  check_clashes user;
+  let user = name_files prelude user;
+  check_methods user;
+  let symbols = reduce_left (declare main_file []) empty_symbols prelude;
   // A type of the prelude that the program declares in another way gets
   // another name, so that its instances are not for the program's type. One
   // declared in the same way is the same type, since functions of the prelude
   // give an Option, say; but not Result, which only its own module uses.
-  let user_types = declared_types user in
+  let user_types = declared_types (outside_modules user);
   let rename (s : Symbols) (n, cs) =
     case find (fn (m, _) -> m == n) user_types do
     | Some (_, others) when others != cs || n == "Result" -> {s with types = Map.insert ("", n) ("Prelude." ^ n) s.types}
-    | _ -> s
-  in
-  let symbols = reduce_left rename symbols (declared_types prelude) in
-  let first = flatten_modules {symbols: symbols, seen: empty_symbols, inside: [], uses: []} prelude in
-  let seen = reduce_left (declare []) (visible_symbols symbols user) user in
-  let second = flatten_modules {symbols: seen, seen: empty_symbols, inside: [], uses: []} user in
-  (first, second)
+    | _ -> s;
+  let symbols = reduce_left rename symbols (declared_types prelude);
+  let flatten (symbols : Symbols) (seen : Symbols) defns =
+    flatten_modules {symbols: symbols, seen: seen, inside: [], uses: [], own_methods: [], source: main_file} defns;
+  let first = flatten symbols empty_symbols prelude;
+  // The files that are modules see no other names of the program, and all those
+  // of the prelude. The types that the program replaces have another name.
+  let (files, own) = partition (fn (_, d) -> case d do | FileD (f, _) -> not f.pasted | _ -> false) user;
+  let renamed : Table =
+    Map.fold (fn acc -> fn (place, n) -> fn full ->
+      if place == "" && starts_with "Prelude." full then Map.insert (place, n) full acc else acc) Map.empty symbols.types;
+  let base = visible_symbols symbols [];
+  let base = {base with types = Map.fold (fn acc -> fn k -> fn full -> Map.insert k full acc) base.types renamed};
+  let in_files = reduce_left (declare main_file []) base files;
+  let second = flatten in_files {nothing_seen in_files with types = renamed} files;
+  let all = reduce_left (declare main_file []) (visible_symbols symbols user) user;
+  (first, second ++ flatten all (nothing_seen all) own)
+}

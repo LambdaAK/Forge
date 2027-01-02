@@ -71,7 +71,7 @@
   },
   "Import": {
     "prefix": "import",
-    "body": ["import \"${1:file}.forge\""],
-    "description": "Import another file"
+    "body": ["import \"${1:file}.forge\" as ${2:Name}"],
+    "description": "Import another file as a module"
   }
 }

@@ -196,15 +196,15 @@ let front_end ?(prelude = true) (src_path : string) : front =
     Diag.with_source_lines ~file:src_path ~prefix_lines (fun () ->
         Parser.parse_program_tokens ~boundary:delta full_tokens)
   in
-  let program =
-    resolve_program ~root_file:src_path ~base_dir:(Filename.dirname src_path) program
-  in
   let prelude_n =
     if delta <= 0 then 0
     else
       let frag = String.sub file_contents 0 delta in
       let n = Prelude.defn_count_for_source_fragment frag in
       if n > 0 then n else Prelude.defn_count_when_parsed ()
+  in
+  let program =
+    resolve_program ~root_file:src_path ~prelude:prelude_n ~base_dir:(Filename.dirname src_path) program
   in
   let condensed_program =
     condense_program
@@ -240,6 +240,7 @@ and min_ir_of_file_exn ~prelude (src_path : string) : (Min_ir.prog, string) resu
       (* Dictionaries are resolved statically, every polymorphic definition is
          copied per type, and the typed monomorphic program is lowered. *)
       match Mono.program (Specialize.program (Mono.builtin_defns () @ elaborated)) with
+      | exception Specialize.Ambiguous msg -> Error msg
       | exception (Specialize.Unsupported msg | Mono.Unsupported msg) ->
           Error ("the native compiler does not support this program yet: " ^ msg)
       | typed -> (

@@ -5,8 +5,12 @@
 // lines produced by the previous stage of the pipeline) and returns its
 // output lines or an error.
 
-import "vfs.forge"
-import "regex.forge"
+import "vfs.forge" as Vfs
+import "result.forge"
+import "strings.forge" as Strings
+import "lists.forge" as Lists
+import "regex.forge" as Regex
+use Strings
 
 // flags!(bool "a", "b"; value "n") builds a flag specification.
 macro_rules! flags where

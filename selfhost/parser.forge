@@ -5,8 +5,10 @@
 // it, or None. When the program has an error, the message is about the furthest
 // token at which some parser failed.
 
-import "token.forge"
-import "ast.forge"
+import "token.forge" as Token
+import "ast.forge" as Ast
+use Token
+use Ast
 
 // A token, with its place in the list of tokens.
 type At = {kind : Kind, line : Int, index : Int}
@@ -215,7 +217,7 @@ and simple_ty toks =
       | None -> if is_type_variable first then Some (VarT first, rest) else convert NameT qualified toks)
   | _ -> failed toks
 
-let annotation toks = optional (after Colon ty) toks
+private let annotation toks = optional (after Colon ty) toks
 
 // ---------------------------------------------------------------------------
 // Patterns
@@ -381,7 +383,7 @@ let macro_definition toks =
 // Records in a group of types: type rec A = | C of B and B = {x: A}. A record
 // type is an alias, which is written out where the group uses it.
 
-let rec instantiate params t =
+private let rec instantiate params t =
   let go = instantiate params in
   case t do
   | VarT p | NameT p -> (case find (fn (q, _) -> q == p) params do | Some (_, a) -> ParenT a | None -> t)
@@ -712,7 +714,9 @@ and definition (toks : List<At>) =
   | {kind: Let} :: {kind: Rec} :: rest ->
       convert (fn (b, bs) -> LetRecD (b :: bs)) (both definition_binding (many (after And definition_binding))) rest
   | {kind: Let} :: rest -> convert LetD definition_binding rest
-  | {kind: Import} :: rest -> convert ImportD (token (fn k -> case k do | StringLit s -> Some s | _ -> None)) rest
+  | {kind: Import} :: rest ->
+      let text toks = token (fn k -> case k do | StringLit s -> Some s | _ -> None) toks in
+      either (convert ImportAsD (both text (after (Id "as") name))) (convert ImportD text) rest
   | {kind: Use} :: rest -> convert UseD path rest
   | {kind: Mod} :: rest -> convert ModD (both name (after Where (ended definitions End))) rest
   | {kind: MacroRules} :: rest -> macro_definition rest
@@ -722,9 +726,13 @@ and definition (toks : List<At>) =
 
 // The definitions of a file or a module, with their lines
 and definitions toks =
-  let one (toks : List<At>) =
+  let rec one (toks : List<At>) =
     let line = line_of toks in
     case toks do
+    | {kind: Private} :: rest ->
+        (case rest do
+        | {kind: Let | Type | Trait | Mod} :: _ -> convert (map (fn (_, d) -> (line, PrivateD d))) one rest
+        | _ -> stop "`private` goes before `let`, `type`, `trait` or `mod`")
     | {kind: Type} :: {kind: Rec} :: rest -> convert (map (fn d -> (line, d))) (type_group true) rest
     | {kind: Type} :: rest ->
         // type A = ... and B = ... is type rec A = ... and B = ...

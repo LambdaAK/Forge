@@ -4,29 +4,60 @@ module StringSet = Set.Make (String)
 
 let option_map f = function None -> None | Some x -> Some (f x)
 
+(** Names, by the place they are in (see {!scoped_key}). *)
 type symbols = {
   values : (string, string) Hashtbl.t;
   types : (string, string) Hashtbl.t;
   ctors : (string, string) Hashtbl.t;
   traits : (string, string) Hashtbl.t;
   methods : (string, string) Hashtbl.t;
-      (** trait methods keep their own name everywhere, but [A.m] may be
-          written for a method of a trait of module [A] *)
-  modules : (string, unit) Hashtbl.t;
+      (** for a trait's full name and the name of a method, the method's full
+          name; methods are among the [values] too *)
+  own_methods : (string * string) list;
+      (** in a trait or an impl, its methods and their full names *)
+  modules : (string, string) Hashtbl.t;
+      (** the full name of a module, for its path *)
   seen : symbols option;
       (** what is declared above the definition being expanded: a name does
           not hide another of a module around it, or of a used one, before *)
+  file : string;  (** the imported file the definitions are in, or [""] *)
+  pasted_at : (string list * string list) option;
+      (** in a file whose public names are those of the place [P] where it is
+          imported: [P], and the module that has its private names *)
+  files : (string, string list) Hashtbl.t;  (** the module that a file is *)
+  aliases : (string, string list) Hashtbl.t;
+      (** the names of [import ... as], each for the file and place it is in *)
+  exports : (string, (string * string, string) Hashtbl.t) Hashtbl.t;
+      (** for the module that a file is, the full name for each kind and
+          public name outside its modules *)
+  privates : (string, string * string list) Hashtbl.t;
+      (** for a kind and place, the file and module that know the name *)
+  library : (string, unit) Hashtbl.t;  (** the prelude's modules that the program has not replaced *)
+  in_files : symbols option;
+      (** the names that the files that are modules see: no others of the
+          program, and all those of the prelude *)
 }
 
-let make_symbols ?seen () =
+(** [like]: what it shares with other symbols of the same program. *)
+let make_symbols ?seen ?in_files ?(like : symbols option) () =
+  let shared get size = match like with Some l -> get l | None -> Hashtbl.create size in
   {
     values = Hashtbl.create 256;
     types = Hashtbl.create 256;
     ctors = Hashtbl.create 256;
     traits = Hashtbl.create 128;
     methods = Hashtbl.create 64;
+    own_methods = [];
     modules = Hashtbl.create 128;
     seen;
+    file = "";
+    pasted_at = None;
+    files = shared (fun l -> l.files) 16;
+    aliases = shared (fun l -> l.aliases) 16;
+    exports = (match like with Some l -> l.exports | None -> Hashtbl.create 16);
+    privates = (match like with Some l -> l.privates | None -> Hashtbl.create 16);
+    library = Hashtbl.create 16;
+    in_files;
   }
 
 (** The table for names of [kind]. *)
@@ -35,8 +66,8 @@ let table_of (sym : symbols) (kind : string) : (string, string) Hashtbl.t =
   | "value" -> sym.values
   | "constructor" -> sym.ctors
   | "type" -> sym.types
-  | "trait" -> sym.traits
-  | _ -> sym.methods
+  | "module" -> sym.modules
+  | _ -> sym.traits
 
 let path_to_key (path : string list) : string = String.concat "." path
 
@@ -52,22 +83,126 @@ let drop_last (path : string list) : string list =
 let split_qualified_name (s : string) : string list =
   String.split_on_char '.' s |> List.filter (fun p -> p <> "")
 
-let module_exists (sym : symbols) (path : string list) : bool =
-  Hashtbl.mem sym.modules (path_to_key path)
+let rec is_prefix (a : string list) (b : string list) : bool =
+  match (a, b) with
+  | [], _ -> true
+  | x :: a, y :: b -> String.equal x y && is_prefix a b
+  | _ -> false
 
-let rec resolve_scoped ?(among = fun _ -> true) (tbl : (string, string) Hashtbl.t) (path : string list)
-    (name : string) : string option =
-  let key = scoped_key path name in
-  match Hashtbl.find_opt tbl key with
-  | Some fq when among key -> Some fq
-  | _ -> if path = [] then None else resolve_scoped ~among tbl (drop_last path) name
+(** Whether the definitions in [path] can use the name of [kind] at [key]. *)
+let accessible (sym : symbols) (kind : string) (path : string list) (key : string) : bool =
+  match Hashtbl.find_opt sym.privates (kind ^ "|" ^ key) with
+  | None -> true
+  | Some (file, owner) -> (
+      String.equal file sym.file
+      && (is_prefix owner path
+         || match sym.pasted_at with Some (base, own) -> own = owner && is_prefix base path | None -> false))
 
-let rec find_module_path_from_scope (sym : symbols) (scope : string list)
-    (rel : string list) : string list option =
-  let candidate = scope @ rel in
-  if module_exists sym candidate then Some candidate
-  else if scope = [] then None
-  else find_module_path_from_scope sym (drop_last scope) rel
+let private_error (sym : symbols) (kind : string) (key : string) (name : string) : 'a =
+  let place =
+    match Hashtbl.find_opt sym.privates (kind ^ "|" ^ key) with
+    | Some (file, ([] | [ _ ])) when file <> "" -> Filename.basename file
+    | Some (_, []) -> "the main file"
+    | Some (_, owner) -> "the module " ^ path_to_key owner
+    | None -> "its module"
+  in
+  failwith (Printf.sprintf "forge: `%s` is private in %s" name place)
+
+(** The place of the private names of [path]. *)
+let private_path (sym : symbols) (path : string list) : string list =
+  match sym.pasted_at with Some (base, own) when base = path -> own | _ -> path
+
+let resolve_scoped (sym : symbols) ~(kind : string) (path : string list) (name : string) : string option =
+  let tbl = table_of sym kind in
+  let hidden = ref None in
+  let at place =
+    let key = scoped_key place name in
+    match Hashtbl.find_opt tbl key with
+    | None -> None
+    | Some _ when not (accessible sym kind path key) ->
+        hidden := Some key;
+        None
+    | Some fq -> (
+        match sym.seen with
+        | None -> Some fq
+        | Some seen -> (
+            match Hashtbl.find_opt (table_of seen kind) key with
+            (* The name can be another file's before it is defined again. *)
+            | Some above when not (String.starts_with ~prefix:"Prelude." fq) -> Some above
+            | Some _ -> Some fq
+            | None -> None))
+  in
+  let rec around place =
+    let own = private_path sym place in
+    match if own == place then None else at own with
+    | Some fq -> Some fq
+    | None -> (
+        match at place with
+        | Some fq -> Some fq
+        | None -> if place = [] then None else around (drop_last place))
+  in
+  match (around path, !hidden) with
+  (* Outside modules the full name is the name: it would be found later. *)
+  | None, Some key when Hashtbl.find_opt tbl key = Some name -> private_error sym kind key name
+  | found, _ -> found
+
+(** From the module [from], the full path of the module [rest] in it. *)
+let rec inner_module (sym : symbols) (path : string list) (from : string list) (rest : string list) :
+    string list option =
+  match rest with
+  | [] -> Some from
+  | name :: rest -> (
+      let inner = path_to_key (from @ [ name ]) in
+      match Hashtbl.find_opt sym.modules inner with
+      | None -> None
+      | Some _ when not (accessible sym "module" path inner) -> private_error sym "module" inner name
+      | Some full -> inner_module sym path (split_qualified_name full) rest)
+
+let alias_key (file : string) (place : string list) (name : string) : string =
+  file ^ "|" ^ scoped_key place name
+
+let find_module_path_from_scope (sym : symbols) (path : string list) (rel : string list) : string list option =
+  let imported place =
+    match rel with
+    | name :: rest -> (
+        match Hashtbl.find_opt sym.aliases (alias_key sym.file place name) with
+        | Some m -> inner_module sym path m rest
+        | None -> None)
+    | [] -> None
+  in
+  let rec around place =
+    let own = private_path sym place in
+    match imported place with
+    | Some m -> Some m
+    | None -> (
+        match if own == place then None else inner_module sym path own rel with
+        | Some m -> Some m
+        | None -> (
+            match inner_module sym path place rel with
+            | Some m -> Some m
+            | None -> if place = [] then None else around (drop_last place)))
+  in
+  around path
+
+(** The modules that [rel] can be, in the order in which they are looked at:
+    the program's own, those in the used modules, and the prelude's or one
+    that is only defined below. *)
+let modules_named (sym : symbols) (path : string list) (uses : string list list) (rel : string list) :
+    string list list list =
+  let used = List.filter_map (fun u -> inner_module sym path u rel) uses |> List.sort_uniq compare in
+  let first_choice m =
+    (not (Hashtbl.mem sym.library (List.hd m)))
+    && (match sym.seen with
+       | None -> true
+       | Some seen ->
+           Hashtbl.mem seen.modules (path_to_key m)
+           || is_prefix m path
+           || Hashtbl.fold (fun _ f found -> found || is_prefix f m) sym.files false)
+  in
+  match find_module_path_from_scope sym path rel with
+  | Some m when first_choice m -> [ [ m ]; used ]
+  | Some m -> [ used; [ m ] ]
+  | None -> [ used ]
 
 let dedup_strings (xs : string list) : string list =
   List.sort_uniq String.compare xs
@@ -87,18 +222,16 @@ let resolve_unqualified_from_tbl (tbl : (string, string) Hashtbl.t)
     ~(kind : string) (sym : symbols) (path : string list)
     (uses : string list list)
     (name : string) : string option =
-  let above key =
-    match sym.seen with Some seen -> Hashtbl.mem (table_of seen kind) key | None -> true
-  in
-  match resolve_scoped ~among:above tbl path name with
+  match resolve_scoped sym ~kind path name with
   | Some fq -> Some fq
   | None ->
       let candidates =
         List.filter_map
           (fun use_path ->
-            match Hashtbl.find_opt tbl (scoped_key use_path name) with
-            | Some fq -> Some (path_to_key use_path, fq)
-            | None -> None)
+            let key = scoped_key use_path name in
+            match Hashtbl.find_opt tbl key with
+            | Some fq when accessible sym kind path key -> Some (path_to_key use_path, fq)
+            | _ -> None)
           uses
       in
       let uniq =
@@ -116,32 +249,39 @@ let resolve_qualified_from_tbl (tbl : (string, string) Hashtbl.t)
   | [] | [ _ ] -> None
   | name :: rev_mod ->
       let module_segs = List.rev rev_mod in
-      let direct_candidate =
-        match find_module_path_from_scope sym path module_segs with
-        | Some mod_path -> (
-            match Hashtbl.find_opt tbl (scoped_key mod_path name) with
-            | Some fq -> Some (path_to_key mod_path, fq)
-            | None -> None)
+      let hidden = ref None in
+      let in_module mod_path =
+        let key = scoped_key mod_path name in
+        match Hashtbl.find_opt tbl key with
+        | Some fq when accessible sym kind path key -> Some (path_to_key mod_path, fq)
+        | Some _ ->
+            hidden := Some key;
+            None
         | None -> None
       in
-      let from_uses =
-        List.filter_map
-          (fun use_path ->
-            let mod_path = use_path @ module_segs in
-            if module_exists sym mod_path then
-              match Hashtbl.find_opt tbl (scoped_key mod_path name) with
-              | Some fq -> Some (path_to_key mod_path, fq)
-              | None -> None
-            else None)
-          uses
-      in
       let candidates =
-        (match direct_candidate with Some c -> c :: from_uses | None -> from_uses)
+        List.map (List.filter_map in_module) (modules_named sym path uses module_segs)
+        |> List.find_opt (fun found -> found <> [])
+        |> Stdlib.Option.value ~default:[]
         |> List.sort_uniq (fun (a1, v1) (a2, v2) ->
                let c = String.compare v1 v2 in
                if c <> 0 then c else String.compare a1 a2)
       in
+      (match (candidates, !hidden) with
+      | [], Some key -> private_error sym kind key name
+      | _ -> ());
       resolve_from_uses_exn ~kind (String.concat "." segments) candidates
+
+(** The full name of a file's definition is not a name that other files can
+    use: [name] stands for nothing if it starts as one. *)
+let check_not_hidden (sym : symbols) ~(kind : string) (path : string list) (name : string) : unit =
+  match split_qualified_name name with
+  | first :: _ :: _ ->
+      if Hashtbl.fold (fun _ m found -> found || m = [ first ]) sym.files false
+         || Stdlib.Option.is_some (find_module_path_from_scope sym path [ first ])
+            && Hashtbl.length sym.files > 0
+      then failwith (Printf.sprintf "forge: Unknown %s: %s" kind name)
+  | _ -> ()
 
 let resolve_name_with_tbl (tbl : (string, string) Hashtbl.t) ~(kind : string)
     (sym : symbols) (path : string list) (uses : string list list) (name : string)
@@ -150,7 +290,9 @@ let resolve_name_with_tbl (tbl : (string, string) Hashtbl.t) ~(kind : string)
     let segs = split_qualified_name name in
     match resolve_qualified_from_tbl tbl ~kind sym path uses segs with
     | Some fq -> fq
-    | None -> name
+    | None ->
+        check_not_hidden sym ~kind path name;
+        name
   else
     match resolve_unqualified_from_tbl tbl ~kind sym path uses name with
     | Some fq -> fq
@@ -173,10 +315,7 @@ let resolve_value_or_ctor_name (sym : symbols) (path : string list)
             segs
         with
         | Some fq -> fq
-        | None -> (
-            match resolve_qualified_from_tbl sym.methods ~kind:"method" sym path uses segs with
-            | Some m -> m
-            | None -> name)))
+        | None -> name))
   else
     match
       resolve_unqualified_from_tbl sym.values ~kind sym path uses name
@@ -196,19 +335,16 @@ let resolve_qualified_value_or_ctor_name (sym : symbols) (path : string list)
     resolve_qualified_from_tbl sym.values ~kind:"value" sym path uses segments
   with
   | Some fq -> Some fq
-  | None -> (
-      match
-        resolve_qualified_from_tbl sym.ctors ~kind:"constructor" sym path uses
-          segments
-      with
-      | Some fq -> Some fq
-      | None ->
-          resolve_qualified_from_tbl sym.methods ~kind:"method" sym path uses segments)
+  | None -> resolve_qualified_from_tbl sym.ctors ~kind:"constructor" sym path uses segments
 
-let resolve_use_path_exn (sym : symbols) (path : string list) (raw : string list)
+let resolve_use_path_exn (sym : symbols) (path : string list) (uses : string list list) (raw : string list)
     : string list =
-  match find_module_path_from_scope sym path raw with
-  | Some p -> p
+  match List.find_opt (fun found -> found <> []) (modules_named sym path uses raw) with
+  | Some [ p ] -> p
+  | Some many ->
+      failwith
+        (Printf.sprintf "forge: ambiguous module '%s' from use: %s" (String.concat "." raw)
+           (String.concat ", " (List.map path_to_key many)))
   | None ->
       failwith
         ("forge: unknown module in use: " ^ String.concat "." raw)
@@ -232,56 +368,84 @@ and bound_ids_in_pat : pat -> string list = function
   | OrPat ps -> List.concat_map bound_ids_in_pat ps
   | ConsPat (sp, p) -> bound_ids_in_sub_pat sp @ bound_ids_in_pat p
 
-let collect_value_bindings (path : string list) (pat : pat) (sym : symbols) :
-    unit =
-  List.iter
-    (fun id -> Hashtbl.replace sym.values (scoped_key path id) (qualify path id))
-    (bound_ids_in_pat pat)
+(** The kinds and names that [d] declares where it is. *)
+let rec declared_names (d : defn) : (string * string) list =
+  let values p = List.map (fun id -> ("value", id)) (bound_ids_in_pat p) in
+  let sum (name, _, ctors) = ("type", name) :: List.map (fun (c, _) -> ("constructor", c)) ctors in
+  match d with
+  | Defn (p, _, _, _, _, _) | DefnRec (p, _, _, _, _, _) -> values p
+  | DefnMutRec defs -> List.concat_map (fun (p, _, _, _, _, _) -> values p) defs
+  | TypeDef (name, _, _) -> [ ("type", name) ]
+  | SumTypeDef (n, p, cs) | SumTypeDefRec (n, p, cs) -> sum (n, p, cs)
+  | SumTypeDefMutRec groups -> List.concat_map sum groups
+  | ClassDef (name, _, _, items) ->
+      ("trait", name) :: List.map (function TraitVal (m, _) | TraitLet (m, _) -> ("value", m)) items
+  | ModDef (name, _) -> [ ("module", name) ]
+  | Private d -> declared_names d
+  | MacroDef _ | InstanceDef _ | UseDef _ | ImportDef _ | ImportAs _ | FileDef _ -> []
 
-let collect_ctor_bindings (path : string list)
-    (ctors : (string * compound_type option) list) (sym : symbols) : unit =
-  List.iter
-    (fun (name, _) ->
-      Hashtbl.replace sym.ctors (scoped_key path name) (qualify path name))
-    ctors
+(** The key of a name in {!table_of} [kind]. *)
+let key_of (kind : string) (path : string list) (name : string) : string =
+  if String.equal kind "module" then path_to_key (path @ [ name ]) else scoped_key path name
 
-let rec collect_declared_symbols (path : string list) (sym : symbols)
-    (defns : defn list) : unit =
+(** The definitions of a file, in the module [m], see only what the file has. *)
+let in_file (sym : symbols) (f : imported_file) (path : string list) : symbols =
+  { sym with file = f.path; pasted_at = (if f.pasted then Some (path, path @ [ f.name ]) else None) }
+
+let rec collect_declared_symbols (path : string list) (sym : symbols) (defns : defn list) : unit =
+  let declare kind name full =
+    Hashtbl.replace (table_of sym kind) (key_of kind path name) full;
+    if Hashtbl.find_opt sym.files sym.file = Some path then
+      let key = path_to_key path in
+      let public =
+        match Hashtbl.find_opt sym.exports key with
+        | Some t -> t
+        | None ->
+            let t = Hashtbl.create 64 in
+            Hashtbl.replace sym.exports key t;
+            t
+      in
+      if not (Hashtbl.mem sym.privates (kind ^ "|" ^ key_of kind path name)) then
+        Hashtbl.replace public (kind, name) full
+  in
   List.iter
     (fun d ->
       match d with
-      | Defn (p, _, _, _, _, _) | DefnRec (p, _, _, _, _, _) ->
-          collect_value_bindings path p sym
-      | DefnMutRec defs ->
+      | Private d ->
+          let place = private_path sym path in
           List.iter
-            (fun (p, _, _, _, _, _) -> collect_value_bindings path p sym)
-            defs
-      | MacroDef _ -> ()
-      | TypeDef (name, _, _) ->
-          Hashtbl.replace sym.types (scoped_key path name) (qualify path name)
-      | SumTypeDef (name, _, ctors) | SumTypeDefRec (name, _, ctors) ->
-          Hashtbl.replace sym.types (scoped_key path name) (qualify path name);
-          collect_ctor_bindings path ctors sym
-      | SumTypeDefMutRec groups ->
-          List.iter
-            (fun (name, _, ctors) ->
-              Hashtbl.replace sym.types (scoped_key path name) (qualify path name);
-              collect_ctor_bindings path ctors sym)
-            groups
-      | ClassDef (name, _, _, items) ->
-          Hashtbl.replace sym.traits (scoped_key path name) (qualify path name);
-          List.iter
-            (function
-              | TraitVal (m, _) | TraitLet (m, _) ->
-                  Hashtbl.replace sym.methods (scoped_key path m) m)
-            items
-      | InstanceDef _ -> ()
-      | UseDef _ -> ()
-      | ImportDef _ -> ()
-      | ModDef (name, nested) ->
-          let mod_path = path @ [ name ] in
-          Hashtbl.replace sym.modules (path_to_key mod_path) ();
-          collect_declared_symbols mod_path sym nested)
+            (fun (kind, name) ->
+              Hashtbl.replace sym.privates (kind ^ "|" ^ key_of kind place name) (sym.file, place))
+            (declared_names d);
+          collect_declared_symbols place sym [ d ]
+      | ImportDef file -> (
+          match Hashtbl.find_opt sym.files file with
+          | None -> failwith "forge: import statements must be resolved before module expansion"
+          | Some m -> (
+              match Hashtbl.find_opt sym.exports (path_to_key m) with
+              | Some public -> Hashtbl.iter (fun (kind, name) full -> declare kind name full) (Hashtbl.copy public)
+              | None -> ()))
+      | ImportAs (file, name) -> (
+          match Hashtbl.find_opt sym.files file with
+          | None -> failwith "forge: import statements must be resolved before module expansion"
+          | Some m -> Hashtbl.replace sym.aliases (alias_key sym.file path name) m)
+      | FileDef (f, defs) when f.pasted -> collect_declared_symbols path (in_file sym f path) defs
+      | FileDef (f, defs) ->
+          Hashtbl.replace sym.files f.path [ f.name ];
+          let collect sym = collect_declared_symbols [ f.name ] (in_file sym f [ f.name ]) defs in
+          collect sym;
+          Stdlib.Option.iter collect sym.in_files
+      | _ -> (
+          List.iter (fun (kind, name) -> declare kind name (qualify path name)) (declared_names d);
+          match d with
+          | ClassDef (name, _, _, items) ->
+              List.iter
+                (function
+                  | TraitVal (m, _) | TraitLet (m, _) ->
+                      Hashtbl.replace sym.methods (scoped_key [ qualify path name ] m) (qualify path m))
+                items
+          | ModDef (name, nested) -> collect_declared_symbols (path @ [ name ]) sym nested
+          | _ -> ()))
     defns
 
 let add_pat_bound_ids (bound : StringSet.t) (p : pat) : StringSet.t =
@@ -389,7 +553,10 @@ and qualify_pat_top (sym : symbols) (path : string list) (uses : string list lis
 let rewrite_id (sym : symbols) (path : string list) (uses : string list list)
     (bound : StringSet.t) (name : string) : string =
   if StringSet.mem name bound then name
-  else resolve_value_or_ctor_name sym path uses name
+  else
+    match List.assoc_opt name sym.own_methods with
+    | Some full -> full
+    | None -> resolve_value_or_ctor_name sym path uses name
 
 let first_segment_is_bound (bound : StringSet.t) (segments : string list) : bool =
   match segments with h :: _ -> StringSet.mem h bound | [] -> false
@@ -402,6 +569,19 @@ let placed (sym : symbols) (path : string list) (uses : string list list) (fq : 
       let name = String.sub fq 6 3 in
       resolve_qualified_value_or_ctor_name sym path uses [ "Array"; "__" ^ name ^ "_at" ]
   | _ -> None
+
+(** What to do with [M.x] when the module [M] has no [x]. An editor goes on:
+    the type checker then finds the error in this definition alone. *)
+let missing_in_module : (string -> unit) ref = ref failwith
+
+(** [M.x], which is not defined, is an error if [M] is a module. *)
+let check_module_has (sym : symbols) (path : string list) (uses : string list list) (segs : string list) : unit =
+  match List.rev segs with
+  | name :: (m :: _ as rev_mod) when m <> "" && m.[0] >= 'A' && m.[0] <= 'Z' ->
+      let modules = List.rev rev_mod in
+      let found = List.exists (fun l -> l <> []) (modules_named sym path uses modules) in
+      if found then !missing_in_module (Printf.sprintf "forge: the module %s has no `%s`" (path_to_key modules) name)
+  | _ -> ()
 
 let rec factor_to_qualified_segments : factor -> string list option = function
   | Id s -> Some [ s ]
@@ -642,7 +822,9 @@ and rewrite_factor (sym : symbols) (path : string list) (uses : string list list
                           (ConjunctionUnderDisjunction
                              (RelationUnderConjunction (ArithmeticUnderRelExpr (Term (Factor applied)))))))
               | None -> Id fq)
-          | _ -> FieldAccess (rewrite_factor sym path uses bound base, fld, pos))
+          | _ ->
+              check_module_has sym path uses segs;
+              FieldAccess (rewrite_factor sym path uses bound base, fld, pos))
       | _ -> FieldAccess (rewrite_factor sym path uses bound base, fld, pos))
   | MacroInvoke (name, args) ->
       MacroInvoke (name, args)
@@ -692,7 +874,7 @@ and rewrite_local_defn (sym : symbols) (path : string list)
            (fun (p, cs, ann, body, rt, n) ->
              (p, cs, ann, rewrite_expr sym path uses bound' body, rt, n))
            pats)
-  | UseDef _ | ModDef _ | ImportDef _ ->
+  | UseDef _ | ModDef _ | ImportDef _ | ImportAs _ | Private _ | FileDef _ ->
       failwith "forge: use/mod/import are not supported inside expression blocks"
   | MacroDef _ ->
       failwith "forge: macro_rules! is not supported inside expression blocks"
@@ -706,12 +888,13 @@ and local_defn_bound_ids (d : defn) : string list =
   | MacroDef _ -> []
   | _ -> []
 
-let method_names_of_trait_items (items : trait_item list) : StringSet.t =
-  List.fold_left
-    (fun acc item ->
-      match item with
-      | TraitVal (m, _) | TraitLet (m, _) -> StringSet.add m acc)
-    StringSet.empty items
+(** The full name of the method [m] of [trait]. One that it does not have is an
+    error, which can say what else has that name. *)
+let method_name (sym : symbols) (path : string list) (uses : string list list) (trait : string) (m : string) :
+    string =
+  match Hashtbl.find_opt sym.methods (scoped_key [ trait ] m) with
+  | Some full -> full
+  | None -> resolve_value_or_ctor_name sym path uses m
 
 let qualify_decl_name (path : string list) (name : string) : string =
   if String.contains name '.' then name else qualify path name
@@ -802,14 +985,16 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
              groups);
       ]
   | ClassDef (name, params, requires, items) ->
-      let method_names = method_names_of_trait_items items in
+      let full = qualify path in
+      let own_methods = List.map (function TraitVal (m, _) | TraitLet (m, _) -> (m, full m)) items in
+      let sym_in = { sym with own_methods } in
       let items' =
         List.map
           (function
             | TraitVal (m, ty) ->
-                TraitVal (m, rewrite_compound_type sym path uses ty)
+                TraitVal (full m, rewrite_compound_type sym path uses ty)
             | TraitLet (m, e) ->
-                TraitLet (m, rewrite_expr sym path uses method_names e))
+                TraitLet (full m, rewrite_expr sym_in path uses StringSet.empty e))
           items
       in
       [
@@ -820,65 +1005,166 @@ let rewrite_top_defn_non_mod (sym : symbols) (path : string list)
             items' );
       ]
   | InstanceDef (cls, head_ty, requires, impls) ->
-      let method_names =
-        List.fold_left (fun acc (m, _) -> StringSet.add m acc) StringSet.empty
-          impls
-      in
+      let trait = resolve_trait_name sym.traits ~kind:"trait" sym path uses cls in
+      let full = method_name sym path uses trait in
+      let sym_in = { sym with own_methods = List.map (fun (m, _) -> (m, full m)) impls } in
       let impls' =
         List.map
-          (fun (m, e) -> (m, rewrite_expr sym path uses method_names e))
+          (fun (m, e) -> (full m, rewrite_expr sym_in path uses StringSet.empty e))
           impls
       in
       [
         InstanceDef
-          ( resolve_trait_name sym.traits ~kind:"trait" sym path uses cls,
+          ( trait,
             rewrite_compound_type sym path uses head_ty,
             rewrite_constraints sym path uses requires,
             impls' );
       ]
-  | ModDef _ | UseDef _ ->
-      []
-  | ImportDef _ ->
-      failwith "forge: import statements must be resolved before module expansion"
-  | MacroDef _ ->
+  | ModDef _ | UseDef _ | ImportDef _ | ImportAs _ | Private _ | FileDef _ | MacroDef _ ->
       []
 
-let rec rewrite_top_defns (sym : symbols) (path : string list)
-    (uses : string list list) (defns : defn list) : defn list =
-  let declare d = match sym.seen with Some seen -> collect_declared_symbols path seen [ d ] | None -> () in
-  let rec go active_uses acc = function
-    | [] -> List.rev acc
-    | ImportDef _ :: _ ->
-        failwith
-          "forge: import statements must be resolved before module expansion"
+let rewrite_top_defns (sym : symbols) (defns : defn list) : defn list =
+  (* The uses after [defns], and the definitions, the last first. *)
+  let rec go (sym : symbols) (path : string list) (active_uses : string list list) acc = function
+    | [] -> (active_uses, acc)
     | (UseDef raw_path as d) :: rest ->
         Loc.enter d;
-        let resolved = resolve_use_path_exn sym path raw_path in
-        go (resolved :: active_uses) acc rest
+        let resolved = resolve_use_path_exn sym path active_uses raw_path in
+        go sym path (resolved :: active_uses) acc rest
     | ModDef (name, nested) :: rest ->
-        let nested_defs = rewrite_top_defns sym (path @ [ name ]) active_uses nested in
-        go active_uses (List.rev_append nested_defs acc) rest
+        let _, acc = go sym (path @ [ name ]) active_uses acc nested in
+        Stdlib.Option.iter
+          (fun seen -> let full = qualify path name in Hashtbl.replace seen.modules full full)
+          sym.seen;
+        go sym path active_uses acc rest
+    | Private d :: rest ->
+        let _, acc = go sym (private_path sym path) active_uses acc [ d ] in
+        go sym path active_uses acc rest
+    | FileDef (f, defs) :: rest when f.pasted ->
+        let uses, acc = go (in_file sym f path) path active_uses acc defs in
+        go sym path uses acc rest
+    | FileDef (f, defs) :: rest ->
+        let within = Stdlib.Option.value sym.in_files ~default:sym in
+        let _, acc = go (in_file within f [ f.name ]) [ f.name ] [] acc defs in
+        go sym path active_uses acc rest
+    | ImportDef _ as d :: rest ->
+        declare sym path d;
+        go sym path active_uses acc rest
+    | ImportAs _ :: rest -> go sym path active_uses acc rest
     | d :: rest ->
         Loc.enter d;
         (* Only the names of a plain [let] are not known in it. *)
         let plain = match d with Defn _ -> true | _ -> false in
-        if not plain then declare d;
+        if not plain then declare sym path d;
         let defs = rewrite_top_defn_non_mod sym path active_uses d in
-        if plain then declare d;
+        if plain then declare sym path d;
         List.iter (Loc.copy d) defs;
-        go active_uses (List.rev_append defs acc) rest
+        go sym path active_uses (List.rev_append defs acc) rest
+  and declare sym path d =
+    match sym.seen with
+    | Some seen ->
+        collect_declared_symbols path { seen with file = sym.file; pasted_at = sym.pasted_at } [ d ]
+    | None -> ()
   in
-  go uses [] defns
+  List.rev (snd (go sym [] [] [] defns))
 
-let rec has_expandables_defn (d : defn) : bool =
-  match d with
-  | ModDef (_, nested) -> true || has_expandables nested
-  | UseDef _ -> true
-  | ImportDef _ -> true
-  | _ -> false
+let has_expandables (defns : defn list) : bool =
+  List.exists
+    (function ModDef _ | UseDef _ | ImportDef _ | ImportAs _ | Private _ | FileDef _ -> true | _ -> false)
+    defns
 
-and has_expandables (defns : defn list) : bool =
-  List.exists has_expandables_defn defns
+(** Each file gets a name that no module has, from the name it is imported
+    with. *)
+let name_files (defns : defn list) : defn list =
+  let taken = Hashtbl.create 16 and names = Hashtbl.create 16 in
+  let rec modules d =
+    match d with
+    | ModDef (n, ds) ->
+        Hashtbl.replace taken n ();
+        List.iter modules ds
+    | FileDef (_, ds) -> List.iter modules ds
+    | Private d -> modules d
+    | _ -> ()
+  in
+  let name_of (f : imported_file) =
+    match Hashtbl.find_opt names f.path with
+    | Some n -> n
+    | None ->
+        let rec free i =
+          let n = if i = 1 then f.name else Printf.sprintf "%s_%d" f.name i in
+          if Hashtbl.mem taken n then free (i + 1) else n
+        in
+        let n = free 1 in
+        Hashtbl.replace taken n ();
+        Hashtbl.replace names f.path n;
+        n
+  in
+  let rec rename d =
+    match d with
+    | FileDef (f, ds) ->
+        let name = name_of f in
+        FileDef ({ f with name }, List.map rename ds)
+    | ModDef (n, ds) ->
+        let d' = ModDef (n, List.map rename ds) in
+        Loc.copy d d';
+        d'
+    | d -> d
+  in
+  let rec has_file = function
+    | FileDef _ -> true
+    | ModDef (_, ds) -> List.exists has_file ds
+    | _ -> false
+  in
+  (* What the main file calls a file goes before what other files call theirs. *)
+  let rec own_imports = function
+    | ImportAs (path, name) -> ignore (name_of { path; name; pasted = false })
+    | ModDef (_, ds) -> List.iter own_imports ds
+    | Private d -> own_imports d
+    | _ -> ()
+  in
+  if not (List.exists has_file defns) then defns
+  else (
+    List.iter modules defns;
+    List.iter own_imports defns;
+    List.map rename defns)
+
+(** The definitions outside modules, also those of the files pasted there. *)
+let rec outside_modules (defns : defn list) : defn list =
+  List.concat_map
+    (function
+      | FileDef (f, ds) when f.pasted ->
+          List.filter (function Private _ -> false | _ -> true) ds |> outside_modules
+      | FileDef _ -> []
+      | Private d -> outside_modules [ d ]
+      | d -> [ d ])
+    defns
+
+(** Two traits of one module cannot have a method of the same name, which
+    would stand for only one of them. *)
+let rec check_methods (defns : defn list) : unit =
+  let traits = Hashtbl.create 16 in
+  let rec check d =
+    match d with
+    | ClassDef (trait, _, _, items) ->
+        Loc.enter d;
+        List.iter
+          (function
+            | TraitVal (m, _) | TraitLet (m, _) -> (
+                match Hashtbl.find_opt traits m with
+                | Some other when not (String.equal other trait) ->
+                    failwith
+                      (Printf.sprintf
+                         "forge: the traits %s and %s both have a method `%s`: rename one, or put the traits in \
+                          different modules"
+                         other trait m)
+                | _ -> Hashtbl.replace traits m trait))
+          items
+    | ModDef (_, ds) -> check_methods ds
+    | Private d -> check d
+    | FileDef (f, ds) -> if f.pasted then List.iter check ds else check_methods ds
+    | _ -> ()
+  in
+  List.iter check defns
 
 let take_drop (n : int) (l : 'a list) : 'a list * 'a list =
   (List.filteri (fun i _ -> i < n) l, List.filteri (fun i _ -> i >= n) l)
@@ -886,9 +1172,9 @@ let take_drop (n : int) (l : 'a list) : 'a list * 'a list =
 (** The names of the program [user], and those of the modules of [prelude] it
     does not declare again. The top-level names of the prelude stand for
     themselves, so that any name of the program goes before them. *)
-let user_symbols ?seen (prelude : symbols) (user : defn list) : symbols =
-  let sym = make_symbols ?seen () in
-  let declared = List.filter_map (function ModDef (name, _) -> Some name | _ -> None) user in
+let user_symbols ?seen ?in_files (prelude : symbols) (user : defn list) : symbols =
+  let sym = make_symbols ?seen ?in_files ~like:prelude () in
+  let declared = List.filter_map (function ModDef (name, _) -> Some name | _ -> None) (outside_modules user) in
   let visible key =
     let path = List.hd (String.split_on_char '|' key) in
     path <> "" && not (List.mem (List.hd (String.split_on_char '.' path)) declared)
@@ -900,7 +1186,21 @@ let user_symbols ?seen (prelude : symbols) (user : defn list) : symbols =
   copy prelude.traits sym.traits;
   copy prelude.methods sym.methods;
   copy prelude.modules sym.modules;
+  Hashtbl.iter (fun k _ -> if not (String.contains k '.') then Hashtbl.replace sym.library k ()) sym.modules;
   collect_declared_symbols [] sym user;
+  sym
+
+(** The names that a file which is a module has from the prelude. *)
+let file_symbols (prelude : symbols) : symbols =
+  let seen = make_symbols ~like:prelude () in
+  let sym = user_symbols ~seen prelude [] in
+  (* The types that the program replaces, which have another name. *)
+  Hashtbl.iter
+    (fun key full ->
+      if String.starts_with ~prefix:"|" key && String.starts_with ~prefix:"Prelude." full then (
+        Hashtbl.replace sym.types key full;
+        Hashtbl.replace seen.types key full))
+    prelude.types;
   sym
 
 (** Sum types declared in [defns] outside modules, with their constructors. *)
@@ -923,13 +1223,15 @@ let sum_types (defns : defn list) : (string * string list) list =
     [Result], which only its own module uses. *)
 let expand_program_with_prelude ?(rename_replaced = false) ~(prelude : int) (defns : defn list) :
     defn list * int =
-  let pre, user = take_drop prelude (Macro_expand.expand_program defns) in
+  let pre, user = take_drop prelude (Macro_expand.expand_program (name_files defns)) in
+  check_methods user;
   if not (has_expandables pre || has_expandables user) then (pre @ user, prelude)
   else
-    let sym = make_symbols ~seen:(make_symbols ()) () in
+    let pre_seen = make_symbols () in
+    let sym = make_symbols ~seen:pre_seen ~like:pre_seen () in
     collect_declared_symbols [] sym pre;
     if rename_replaced then (
-      let user_types = sum_types user in
+      let user_types = sum_types (outside_modules user) in
       List.iter
         (fun (n, ctors) ->
           match List.assoc_opt n user_types with
@@ -937,25 +1239,28 @@ let expand_program_with_prelude ?(rename_replaced = false) ~(prelude : int) (def
               Hashtbl.replace sym.types (scoped_key [] n) ("Prelude." ^ n)
           | _ -> ())
         (sum_types pre));
-    let pre' = rewrite_top_defns sym [] [] pre in
-    (pre' @ rewrite_top_defns (user_symbols ~seen:(make_symbols ()) sym user) [] [] user, List.length pre')
+    let pre' = rewrite_top_defns sym pre in
+    let user_sym = user_symbols ~seen:(make_symbols ~like:sym ()) ~in_files:(file_symbols sym) sym user in
+    (pre' @ rewrite_top_defns user_sym user, List.length pre')
 
 let expand_program (defns : defn list) : defn list =
   fst (expand_program_with_prelude ~prelude:0 defns)
 
 let collect_active_toplevel_uses (sym : symbols) (defns : defn list) :
     string list list =
-  let rec go (uses : string list list) = function
+  let rec go sym (uses : string list list) = function
     | [] -> uses
     | UseDef raw_path :: rest ->
-        let resolved = resolve_use_path_exn sym [] raw_path in
-        go (resolved :: uses) rest
-    | _ :: rest -> go uses rest
+        let resolved = resolve_use_path_exn sym [] uses raw_path in
+        go sym (resolved :: uses) rest
+    | FileDef (f, defs) :: rest when f.pasted -> go sym (go (in_file sym f []) uses defs) rest
+    | _ :: rest -> go sym uses rest
   in
-  go [] defns
+  go sym [] defns
 
 (** Expand [e], which follows the definitions [prelude] and [user]. *)
 let expand_expr_in_context ~(prelude : defn list) ~(user : defn list) (e : expr) : expr =
+  let user = List.filteri (fun i _ -> i >= List.length prelude) (name_files (prelude @ user)) in
   let e = Macro_expand.expand_expr_in_context (prelude @ user) e in
   let prelude_sym = make_symbols () in
   collect_declared_symbols [] prelude_sym prelude;

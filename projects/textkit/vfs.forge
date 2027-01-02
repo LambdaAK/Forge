@@ -2,11 +2,13 @@
 // Writing a file (`cmd > name`) returns a new filesystem.
 
 import "result.forge"
+import "strings.forge" as Strings
+import "lists.forge" as Lists
+use Strings
 
 type File = { name: String, body: String }
 
-mod Vfs where
-  let people_csv = "name,dept,age,salary,city
+let people_csv = "name,dept,age,salary,city
 Ada Lovelace,Engineering,36,9200,London
 Alan Turing,Research,41,8800,Manchester
 Grace Hopper,Engineering,52,9900,Arlington
@@ -29,7 +31,7 @@ Niklaus Wirth,Research,53,8000,Zurich
 Sophie Wilson,Design,40,7300,Cambridge
 "
 
-  let server_log = "2026-10-01 08:00:01 INFO  server started on port 8080
+let server_log = "2026-10-01 08:00:01 INFO  server started on port 8080
 2026-10-01 08:00:02 INFO  loaded 12 routes
 2026-10-01 08:03:17 WARN  slow query took 812ms
 2026-10-01 08:05:44 ERROR database connection refused
@@ -48,7 +50,7 @@ Sophie Wilson,Design,40,7300,Cambridge
 2026-10-01 08:45:00 INFO  shutting down
 "
 
-  let poem_txt = "the river keeps no ledger of its stones
+let poem_txt = "the river keeps no ledger of its stones
 it carries what it can and drops the rest
 the heron counts the minutes standing still
 the willow writes its name across the water
@@ -56,7 +58,7 @@ and every evening light comes down to drink
 the river keeps no ledger of its stones
 "
 
-  let calc_src = "// calc: a tiny stack calculator
+let calc_src = "// calc: a tiny stack calculator
 let push x stack = x :: stack
 let pop stack = case stack do | x :: rest -> (x, rest)
 // TODO: report an empty stack instead of crashing
@@ -72,7 +74,7 @@ let mul stack =
 let () = println (add (push 2 (push 3 [])))
 "
 
-  let words_txt = "apple
+let words_txt = "apple
 banana
 apple
 cherry
@@ -82,25 +84,24 @@ banana
 date
 "
 
-  let initial : List<File> = [
-    { name: "people.csv", body: people_csv },
-    { name: "server.log", body: server_log },
-    { name: "poem.txt", body: poem_txt },
-    { name: "calc.fl", body: calc_src },
-    { name: "words.txt", body: words_txt }
-  ]
+let initial : List<File> = [
+  { name: "people.csv", body: people_csv },
+  { name: "server.log", body: server_log },
+  { name: "poem.txt", body: poem_txt },
+  { name: "calc.fl", body: calc_src },
+  { name: "words.txt", body: words_txt }
+]
 
-  let read fs name = Lists.list_find (fn f -> f.name == name) fs |> fmap (fn f -> f.body)
+let read fs name = Lists.list_find (fn f -> f.name == name) fs |> fmap (fn f -> f.body)
 
-  // Read a file on behalf of `tool`, as a list of lines.
-  let read_lines tool fs name =
-    Result.of_option (NoSuchFile (tool, name)) (read fs name) |> fmap Str.lines
+// Read a file on behalf of `tool`, as a list of lines.
+let read_lines tool fs name =
+  Result.of_option (NoSuchFile (tool, name)) (read fs name) |> fmap Str.lines
 
-  // Replace the file if it exists, otherwise add it at the end.
-  let write name body fs =
-    let exists = Lists.list_any (fn f -> f.name == name) fs in
-    if exists then map (fn f -> if f.name == name then { f with body = body } else f) fs
-    else Lists.list_append fs ({ name: name, body: body } :: [])
+// Replace the file if it exists, otherwise add it at the end.
+let write name body fs =
+  let exists = Lists.list_any (fn f -> f.name == name) fs in
+  if exists then map (fn f -> if f.name == name then { f with body = body } else f) fs
+  else Lists.list_append fs ({ name: name, body: body } :: [])
 
-  let names fs = map (fn f -> f.name) fs
-end
+let names fs = map (fn f -> f.name) fs

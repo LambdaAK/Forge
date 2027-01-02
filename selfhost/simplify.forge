@@ -1,9 +1,15 @@
 // From the syntax tree (without modules) to the core tree.
 
-import "ast.forge"
-import "core.forge"
-import "source.forge"
-import "modules.forge"
+import "ast.forge" as Ast
+import "core.forge" as Core
+import "source.forge" as Source
+import "parser.forge" as Parser
+import "modules.forge" as Modules
+use Ast
+use Core
+use Source
+use Parser
+use Modules
 
 // ---------------------------------------------------------------------------
 // Types

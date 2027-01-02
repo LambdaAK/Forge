@@ -1,6 +1,7 @@
 // The functions that are part of the language, with their types.
 
-import "core.forge"
+import "core.forge" as Core
+use Core
 
 let builtins : List<(String, Type_)> =
   let a = TVar "a" in

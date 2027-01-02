@@ -9,16 +9,15 @@
 //   native:      copy projects/tinyc/*.forge to a temp dir, then
 //                ./_build/default/bin/compile_forge.exe <tmp>/main.forge <tmp>/main.exe
 import "util.forge"
-import "lexer.forge"
-import "ast.forge"
-import "parser.forge"
-import "typecheck.forge"
-import "optimize.forge"
-import "codegen.forge"
-import "vm.forge"
-import "interp.forge"
-import "samples.forge"
-
+import "lexer.forge" as Lexer
+import "ast.forge" as Ast
+import "parser.forge" as Parse
+import "typecheck.forge" as Check
+import "optimize.forge" as Opt
+import "codegen.forge" as Code
+import "vm.forge" as Vm
+import "interp.forge" as Interp
+import "samples.forge" as Samples
 use Ast
 
 let say s = println s

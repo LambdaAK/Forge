@@ -1,12 +1,14 @@
 // Type inference, by Hindley and Milner's method: records can have fields that
 // are not known yet, and a type variable can need instances of traits.
 
-import "core.forge"
-import "source.forge"
-import "traits.forge"
-import "types.forge"
-import "typed.forge"
-import "builtins.forge"
+import "core.forge" as Core
+import "source.forge" as Source
+import "types.forge" as Types
+import "typed.forge" as Typed
+use Core
+use Source
+use Types
+use Typed
 
 // Whether computing a name's value, or calling it, can make a reference: a
 // definition that mentions Ref__ or prim_array_make can, and an instance that uses other traits
@@ -152,16 +154,16 @@ let rec fit found head t =
 let rec instance_possible (env : Env) depth c t =
   case known t do
   | MVar _ | MApp _ -> true
-  | t ->
-      let fits (i : Instance) =
-        i.trait_name == c && Map.has i.record_name env.values
-          && (case fit [] i.head t do
-             | None -> false
-             | Some found ->
-                 let part v = case find (fn (w, _) -> w == v) found do | Some (_, t) -> t | None -> fresh () in
-                 all (fn (c, u) -> instance_possible env (depth + 1) c (type_of env part u)) i.needs)
-      in
-      depth < 32 && any fits env.instances
+  | t -> depth < 32 && any (possible_instance env depth c t) env.instances
+
+// Whether i is, or can still be, the instance of the trait for t
+and possible_instance env depth c t (i : Instance) =
+  i.trait_name == c && Map.has i.record_name env.values
+    && (case fit [] i.head t do
+       | None -> false
+       | Some found ->
+           let part v = case find (fn (w, _) -> w == v) found do | Some (_, t) -> t | None -> fresh () in
+           all (fn (c, u) -> instance_possible env (depth + 1) c (type_of env part u)) i.needs)
 
 // ---------------------------------------------------------------------------
 // References

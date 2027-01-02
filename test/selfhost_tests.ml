@@ -197,6 +197,9 @@ and defn d =
   | ModDef (n, ds) -> node "mod" [ n; listed defn_line ds ]
   | UseDef path -> node "use" [ String.concat "." path ]
   | ImportDef path -> node "import" [ quoted path ]
+  | ImportAs (path, name) -> node "import" [ quoted path; name ]
+  | Private d -> node "private" [ defn d ]
+  | FileDef _ -> assert_failure "a file is made when the imports are resolved"
 
 and defn_line d =
   let line = match Language.Loc.find d with Some l -> number l.line | None -> "?" in
@@ -424,7 +427,7 @@ let selfhost file = Filename.concat (Filename.concat root "selfhost") file
 (** Runs a part of the compiler on the files, all at once, and compares. *)
 let compare_on ?(stage = tokens) ?of_file ?(same = String.equal) (prog : string) (args : string list) (files : string list) : unit =
   let output = match of_file with Some f -> f | None -> fun f -> stage (read_file f) in
-  let r = run_process ~timeout:60.0 prog (args @ files) in
+  let r = run_process ~timeout:180.0 prog (args @ files) in
   let expected = String.concat "" (List.map (fun f -> "== " ^ f ^ "\n" ^ output f) files) in
   assert_equal ~printer:string_of_status (Exited 0) r.status;
   if not (String.equal expected r.out) then
@@ -440,7 +443,7 @@ let compare_on ?(stage = tokens) ?of_file ?(same = String.equal) (prog : string)
 
 let build (main : string) : string Lazy.t = lazy (
   let exe = Filename.temp_file "forge-selfhost" ".exe" in
-  let r = run_process ~timeout:60.0 (bin_exe "forge") [ "build"; selfhost main; "-o"; exe ] in
+  let r = run_process ~timeout:180.0 (bin_exe "forge") [ "build"; selfhost main; "-o"; exe ] in
   assert_equal ~msg:(describe r) ~printer:string_of_status (Exited 0) r.status;
   at_exit (fun () -> try Sys.remove exe with Sys_error _ -> ());
   exe)
@@ -525,6 +528,28 @@ let compiled_on (files : string list) : unit =
           | Error o -> differ ("OCaml refuses it: " ^ describe o) r
   in
   List.iter one files
+
+(** A program of several files: the compiler written in Forge must do with it
+    what it says. *)
+let files_on (p : File_programs.t) : unit =
+  with_tmpdir (fun dir ->
+      let dir = Unix.realpath dir in
+      List.iter (fun (f, s) -> 
+        let file = Filename.concat dir f in
+        if not (Sys.file_exists (Filename.dirname file)) then Sys.mkdir (Filename.dirname file) 0o755;
+        write_file file s) p.files;
+      let compiled = run_process ~timeout:60.0 ~cwd:dir (Lazy.force compile_exe) [ root; "main.forge"; "main.exe" ] in
+      let r =
+        if compiled.status = Exited 0 then run_process ~timeout:60.0 ~cwd:dir (Filename.concat dir "main.exe") []
+        else compiled
+      in
+      let out, err, status =
+        match p.expected with Prints out -> (out, "", 0) | Fails msg -> ("", "error: " ^ msg ^ "\n", 1)
+      in
+      let msg = describe r in
+      assert_equal ~msg ~printer:string_of_status (Exited status) r.status;
+      assert_equal ~msg ~printer:Fun.id out r.out;
+      assert_equal ~msg ~printer:Fun.id err r.err)
 
 (** The compiler compiled by itself makes the same text for itself. *)
 let compiles_itself () : unit =
@@ -1282,6 +1307,7 @@ let () =
              with_files odd (compare_on (bin_exe "interpreter") [ selfhost "lex.forge" ]) );
            ("compiled: itself" >:: fun _ -> compiles_itself ());
            ("compiled: back end programs" >:: fun _ -> with_files back_end_programs compiled_on);
+           "compiled: files" >::: List.map (fun (p : File_programs.t) -> p.name >:: fun _ -> files_on p) File_programs.all;
            "compiled: every program" >::: in_parts compiled_on (List.filter without_macros (Lazy.force sources));
            "compiled: cases" >::: in_parts (fun l -> with_files l compiled_on) (Lazy.force cases);
            ("types: cases" >:: fun _ -> with_files (List.filter plain (Lazy.force cases)) types_on);

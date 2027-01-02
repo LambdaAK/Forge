@@ -3,6 +3,41 @@
 Before version 1.0 the language can still change between versions. What changes, and how to update a program, is
 written here.
 
+## 0.5.0
+
+For programs of several files: each file can be a module, with names that it keeps to itself.
+
+- **New:** `import "shapes.forge" as Shapes` makes a file a module: its names are `Shapes.area`, or `area` after
+  `use Shapes`, and two files can define the same name. The file does not see the names of the program that imports
+  it. `import "shapes.forge"`, which puts all its names in your program, still works, until version 1.0.
+- **New:** `private` before `let`, `type`, `trait` or `mod` hides a definition from other files and modules.
+- **Changed:** a name that two files define, with an `import` without `as`, is an error. The last definition used to
+  win, without a word. Use `as` for one of the files, or make one of the names `private`.
+- **Changed:** two traits of one module that have a method of the same name are an error. The method of the first one
+  could not be used.
+- **Changed:** the methods of a trait belong to its module, like all other names. Two modules can have traits with
+  methods of the same name; `A.size 1` used to run the method of the last one, with no warning. Your own `size` no
+  longer breaks `A.size`.
+  - To update a program: outside the module `A`, write `A.size` for the method `size` of a trait in `A`, or `use A`
+    first. Without that, `size` is now an unbound variable. An `impl` still defines `size`.
+- **Improved:** `Shapes.nothing` is now "the module Shapes has no `nothing`", and a cycle of imports names all its files.
+- **Fixed:** after `use Util`, `use Fmt` did not find the module `Util.Fmt`, and a module `Util.Map` was mixed up with
+  the library's `Map`, which it now goes before.
+- **Fixed:** `show {name: [], count: 1}`, where only one instance can fit, needed a type annotation, and `forge build`
+  stopped with an internal error. That instance is now used. If several fit, `forge build` says that the type is
+  ambiguous.
+- **Fixed:** in an editor, types and "go to definition" were missing for the names after a type with `deriving Eq`, or
+  after an `impl` that leaves out a method or has them in another order than the trait.
+
+**Known gaps**, besides those of 0.4.0
+
+- `import ... as` does not bring in macros. For a file with macros that other files use, write `import "file.forge"`.
+- When several instances fit a type that is not fully known, `forge build` asks for a type annotation, but `forge run`
+  can pick one.
+- Showing `{pa: "s", pb: []}`, when both fields use the same parameter of the record's type, still needs a type
+  annotation. Without it `forge build` ends with an internal error.
+- A value whose type is another name for `String` is still shown with parentheses inside a type with `deriving Show`.
+
 ## 0.4.1
 
 Bug fixes. The interpreter and both compilers are now tested with random programs, thousands of them, which found

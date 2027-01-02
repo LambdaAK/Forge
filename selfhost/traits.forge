@@ -1,10 +1,16 @@
 // Traits and impls in the core tree: an impl is a record with a function for
 // each method of the trait, and a trait says what these records are like.
 
-import "ast.forge"
-import "core.forge"
-import "source.forge"
-import "simplify.forge"
+import "ast.forge" as Ast
+import "core.forge" as Core
+import "source.forge" as Source
+import "simplify.forge" as Simplify
+import "modules.forge" as Modules
+use Ast
+use Core
+use Source
+use Simplify
+use Modules
 
 // A method: its name, its type, its trait, and what it is by default.
 type Method = {method : String, signature : Type_, owner : String, default : Option<Expr>}
@@ -312,7 +318,10 @@ let add_impl line (n, head, needs, given) (state : State) =
         (k.method, t, if own_impl && contains k.method names then compares_own_arguments n names k.method e else e);
       let name = instance_record n head;
       if any (fn (i : Instance) -> i.record_name == name) state.instances then
-        fail ("forge: duplicate impl of " ^ n ^ " for " ^ shown_type head) ()
+        let other = case find (fn (_, d) -> case d do | DLet (PName m, _, _, _, _, _) -> m == name | _ -> false) state.made do | Some (at, _) -> at | None -> 0 in
+        let elsewhere = other >= file_size && other / file_size != line / file_size in
+        fail ("forge: duplicate impl of " ^ n ^ " for " ^ shown_type head
+          ^ (if elsewhere then " (the other one is at " ^ file_name (place other) ^ ")" else "")) ()
       else ();
       let methods = map value (zip bodies types);
       let record = record_of n methods;

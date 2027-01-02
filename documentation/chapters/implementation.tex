@@ -60,8 +60,9 @@ token list; it backtracks, and on failure reports the token furthest into
 the file that it could not get past, with its line. The prelude is parsed
 separately so that errors in a program point into the program.
 
-\paragraph{Expansion} \fc|import| inserts the imported files (each once,
-rejecting cycles), modules are flattened into qualified names, and macro
+\paragraph{Expansion} the imported files are read (each once,
+rejecting cycles) and become modules, or are inserted where an \fc|import|
+has no name, modules are flattened into qualified names, and macro
 invocations are replaced by their expansions.
 
 \paragraph{Condensation} The surface syntax is reduced to a small core

@@ -18,7 +18,7 @@ The words below cannot be used as identifiers.
 \tc{fn} & anonymous functions, \tc{fn x -> e} \\
 \tc{for} & \tc{impl Trait for Type} \\
 \tc{impl} & instance declarations \\
-\tc{import} & \tc{import "file.forge"} \\
+\tc{import} & \tc{import "file.forge" as Name} \\
 \tc{in} & local definitions, \tc{let x = e in body} \\
 \tc{let} & definitions \\
 \tc{macro_rules} & macro definitions, \tc{macro_rules! name where ... end} \\
@@ -39,7 +39,9 @@ The words below cannot be used as identifiers.
 \end{tabularx}
 \end{center}
 
-\noindent \fc|deriving| is a keyword only after a type declaration.
+\noindent \fc|deriving| is a keyword only after a type declaration, \fc|as|
+only after the path of an \fc|import|, and \fc|private| only before
+\fc|let|, \fc|type|, \fc|trait|, \fc|mod| and other words that start a definition.
 
 \noindent The names of the prelude --- \fc|List|, \fc|Option|,
 \fc|Ordering|, \fc|Some|, \fc|None|, \fc|LT|, \fc|EQ|, \fc|GT|, \fc|show|,

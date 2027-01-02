@@ -676,5 +676,11 @@ and string_of_defn (d : defn) (level : int) =
       "UseDef (" ^ String.concat "." path ^ ")"
   | ImportDef path ->
       "ImportDef (" ^ path ^ ")"
+  | ImportAs (path, name) ->
+      "ImportAs (" ^ path ^ ", " ^ name ^ ")"
+  | Private d ->
+      "Private (" ^ string_of_defn d level ^ ")"
+  | FileDef (file, defs) ->
+      "FileDef (" ^ file.path ^ ", [" ^ String.concat "; " (List.map (fun d -> string_of_defn d (level + 1)) defs) ^ "])"
 
 let string_of_expr (e : expr) = string_of_expr e 0

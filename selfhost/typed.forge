@@ -2,8 +2,8 @@
 // different from all others, and says at which types it is used, so that a
 // function can be copied for each.
 
-import "core.forge"
-import "types.forge"
+import "types.forge" as Types
+use Types
 
 type rec TypedPattern = | PatternOf of (Mono, PatternForm)
 

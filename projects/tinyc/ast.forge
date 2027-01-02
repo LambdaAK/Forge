@@ -2,94 +2,91 @@
 // with a default method that measures syntax trees.
 import "util.forge"
 
-mod Ast where
-  type Ty = | TInt | TBool | TVoid
+type Ty = | TInt | TBool | TVoid
 
-  type BinOp =
-    | Plus | Minus | Times | Divide | Modulo
-    | EqOp | NeOp | LtOp | LeOp | GtOp | GeOp
-    | AndOp | OrOp
+type BinOp =
+  | Plus | Minus | Times | Divide | Modulo
+  | EqOp | NeOp | LtOp | LeOp | GtOp | GeOp
+  | AndOp | OrOp
 
-  type UnOp = | Negate | LogNot
+type UnOp = | Negate | LogNot
 
-  // Expressions carry the line they start on where an error can be reported.
-  type rec Expr =
-    | Num of Int
-    | BoolLit of Bool
-    | Var of (String, Int)
-    | Unary of (UnOp, Expr, Int)
-    | Bin of (BinOp, Expr, Expr, Int)
-    | Call of (String, List<Expr>, Int)
+// Expressions carry the line they start on where an error can be reported.
+type rec Expr =
+  | Num of Int
+  | BoolLit of Bool
+  | Var of (String, Int)
+  | Unary of (UnOp, Expr, Int)
+  | Bin of (BinOp, Expr, Expr, Int)
+  | Call of (String, List<Expr>, Int)
 
-  // Statements and blocks are mutually recursive.
-  type rec Stmt =
-    | SVar of (String, Ty, Expr, Int)
-    | SAssign of (String, Expr, Int)
-    | SIf of (Expr, Block, Block, Int)
-    | SWhile of (Expr, Block, Int)
-    | SReturn of (Option<Expr>, Int)
-    | SPrint of (Expr, Int)
-    | SExpr of (Expr, Int)
-    | SBlock of Block
-  and Block = | Blk of List<Stmt>
+// Statements and blocks are mutually recursive.
+type rec Stmt =
+  | SVar of (String, Ty, Expr, Int)
+  | SAssign of (String, Expr, Int)
+  | SIf of (Expr, Block, Block, Int)
+  | SWhile of (Expr, Block, Int)
+  | SReturn of (Option<Expr>, Int)
+  | SPrint of (Expr, Int)
+  | SExpr of (Expr, Int)
+  | SBlock of Block
+and Block = | Blk of List<Stmt>
 
-  type Func = { name: String, params: List<(String, Ty)>, ret: Ty, body: Block, line: Int }
-  type Program = { funcs: List<Func>, main: Block }
+type Func = { name: String, params: List<(String, Ty)>, ret: Ty, body: Block, line: Int }
+type Program = { funcs: List<Func>, main: Block }
 
-  let stmts b = case b do | Blk ss -> ss
+let stmts b = case b do | Blk ss -> ss
 
-  let ty_name t = case t do | TInt -> "int" | TBool -> "bool" | TVoid -> "void"
+let ty_name t = case t do | TInt -> "int" | TBool -> "bool" | TVoid -> "void"
 
-  let op_name op =
-    case op do
-    | Plus -> "+" | Minus -> "-" | Times -> "*" | Divide -> "/" | Modulo -> "%"
-    | EqOp -> "==" | NeOp -> "!=" | LtOp -> "<" | LeOp -> "<=" | GtOp -> ">" | GeOp -> ">="
-    | AndOp -> "&&" | OrOp -> "||"
+let op_name op =
+  case op do
+  | Plus -> "+" | Minus -> "-" | Times -> "*" | Divide -> "/" | Modulo -> "%"
+  | EqOp -> "==" | NeOp -> "!=" | LtOp -> "<" | LeOp -> "<=" | GtOp -> ">" | GeOp -> ">="
+  | AndOp -> "&&" | OrOp -> "||"
 
-  // Binding strength, loosest first; shared by the parser and the printer.
-  let prec op =
-    case op do
-    | OrOp -> 1
-    | AndOp -> 2
-    | EqOp -> 3 | NeOp -> 3
-    | LtOp -> 4 | LeOp -> 4 | GtOp -> 4 | GeOp -> 4
-    | Plus -> 5 | Minus -> 5
-    | Times -> 6 | Divide -> 6 | Modulo -> 6
+// Binding strength, loosest first; shared by the parser and the printer.
+let prec op =
+  case op do
+  | OrOp -> 1
+  | AndOp -> 2
+  | EqOp -> 3 | NeOp -> 3
+  | LtOp -> 4 | LeOp -> 4 | GtOp -> 4 | GeOp -> 4
+  | Plus -> 5 | Minus -> 5
+  | Times -> 6 | Divide -> 6 | Modulo -> 6
 
-  let line_of e =
-    case e do
-    | Var (_, l) -> l | Unary (_, _, l) -> l | Bin (_, _, _, l) -> l | Call (_, _, l) -> l
-    | _ -> 0
+let line_of e =
+  case e do
+  | Var (_, l) -> l | Unary (_, _, l) -> l | Bin (_, _, _, l) -> l | Call (_, _, l) -> l
+  | _ -> 0
 
-  // Does evaluating e have no effect (no calls, which may print)?
-  let rec pure_expr e =
-    case e do
-    | Num _ -> true
-    | BoolLit _ -> true
-    | Var _ -> true
-    | Unary (_, a, _) -> pure_expr a
-    | Bin (Divide, _, _, _) -> false   // may trap on division by zero
-    | Bin (Modulo, _, _, _) -> false
-    | Bin (_, a, b, _) -> pure_expr a && pure_expr b
-    | Call _ -> false
+// Does evaluating e have no effect (no calls, which may print)?
+let rec pure_expr e =
+  case e do
+  | Num _ -> true
+  | BoolLit _ -> true
+  | Var _ -> true
+  | Unary (_, a, _) -> pure_expr a
+  | Bin (Divide, _, _, _) -> false   // may trap on division by zero
+  | Bin (Modulo, _, _, _) -> false
+  | Bin (_, a, b, _) -> pure_expr a && pure_expr b
+  | Call _ -> false
 
-  // Print with the fewest parentheses that keep the meaning: an operand is
-  // parenthesised when it binds more loosely than its context needs.
-  let rec expr_at ctx e =
-    case e do
-    | Num n -> if n < 0 then "(" ^ int_to_str n ^ ")" else int_to_str n
-    | BoolLit b -> if b then "true" else "false"
-    | Var (x, _) -> x
-    | Unary (Negate, a, _) -> "-" ^ expr_at 7 a
-    | Unary (LogNot, a, _) -> "!" ^ expr_at 7 a
-    | Bin (op, a, b, _) ->
-        let p = prec op in
-        let s = expr_at p a ^ " " ^ op_name op ^ " " ^ expr_at (p + 1) b in
-        if p < ctx then "(" ^ s ^ ")" else s
-    | Call (f, args, _) -> f ^ "(" ^ Util.join ", " (map (expr_at 0) args) ^ ")"
-end
+// Print with the fewest parentheses that keep the meaning: an operand is
+// parenthesised when it binds more loosely than its context needs.
+let rec expr_at ctx e =
+  case e do
+  | Num n -> if n < 0 then "(" ^ int_to_str n ^ ")" else int_to_str n
+  | BoolLit b -> if b then "true" else "false"
+  | Var (x, _) -> x
+  | Unary (Negate, a, _) -> "-" ^ expr_at 7 a
+  | Unary (LogNot, a, _) -> "!" ^ expr_at 7 a
+  | Bin (op, a, b, _) ->
+      let p = prec op in
+      let s = expr_at p a ^ " " ^ op_name op ^ " " ^ expr_at (p + 1) b in
+      if p < ctx then "(" ^ s ^ ")" else s
+  | Call (f, args, _) -> f ^ "(" ^ Util.join ", " (map (expr_at 0) args) ^ ")"
 
-use Ast
 
 impl Show for Ty where
   show t = ty_name t

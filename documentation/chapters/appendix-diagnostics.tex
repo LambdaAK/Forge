@@ -50,7 +50,14 @@ errors at compile time and run-time errors when the executable runs.
 \textbf{Message} & \textbf{Cause} \\
 \midrule
 \tc{import not found: f} & no file \tc{f} next to the importing file \\
-\tc{import cycle detected at f} & files that import each other \\
+\tc{import cycle detected at f (...)} & files that import each other, in the order given \\
+\tc{`x` is defined in both f and g: ...} & two files imported without a name, or the file itself, define \tc{x} \\
+\tc{two files are imported as `M`} & one name after \tc{as} for two files \\
+\tc{`M` is the name of both an import and a module} & a \tc{mod M} next to an \tc{import ... as M} \\
+\tc{`x` is private in M} & a use of a \tc{private} definition outside its module or file \\
+\tc{the module M has no `x`} & \tc{M.x}, when \tc{M} does not define \tc{x} \\
+\tc{`private` goes before `let`, ...} & \tc{private} before something else \\
+\tc{the traits A and B both have a method `m`: ...} & two traits of one module with a method of the same name \\
 \tc{duplicate trait: T} & a trait declared twice \\
 \tc{impl of T is missing method: m} & an \tc{impl} without method \tc{m} (and \tc{m} has no default) \\
 \tc{impl of T has unknown method: m} & an \tc{impl} defining a method that its trait does not declare \\
@@ -97,6 +104,7 @@ not be made equal.
 \paragraph{Ambiguous types} When a trait method is used at a type that
 nothing in the program determines --- \fc|show empty|, where \fc|empty|
 could be the empty string, list or option --- no instance can be chosen.
+(If only one instance can fit what is known of the type, it is that one.)
 The interpreter reports \texttt{runtime error: ambiguous type: cannot tell
 which `Show` instance `show` should use here} when the method is called;
 the native compiler rejects the program (\texttt{the type at which `Monoid`
