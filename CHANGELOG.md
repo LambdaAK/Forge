@@ -3,7 +3,9 @@
 Before version 1.0 the language can still change between versions. What changes, and how to update a program, is
 written here.
 
-## Not released yet
+## 0.5.0
+
+For programs of several files: each file can be a module, with names that it keeps to itself.
 
 - **New:** `import "shapes.forge" as Shapes` makes a file a module: its names are `Shapes.area`, or `area` after
   `use Shapes`, and two files can define the same name. The file does not see the names of the program that imports
@@ -26,6 +28,15 @@ written here.
   ambiguous.
 - **Fixed:** in an editor, types and "go to definition" were missing for the names after a type with `deriving Eq`, or
   after an `impl` that leaves out a method or has them in another order than the trait.
+
+**Known gaps**, besides those of 0.4.0
+
+- `import ... as` does not bring in macros. For a file with macros that other files use, write `import "file.forge"`.
+- When several instances fit a type that is not fully known, `forge build` asks for a type annotation, but `forge run`
+  can pick one.
+- Showing `{pa: "s", pb: []}`, when both fields use the same parameter of the record's type, still needs a type
+  annotation. Without it `forge build` ends with an internal error.
+- A value whose type is another name for `String` is still shown with parentheses inside a type with `deriving Show`.
 
 ## 0.4.1
 
