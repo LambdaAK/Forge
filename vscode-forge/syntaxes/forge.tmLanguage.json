@@ -150,7 +150,17 @@
     "keywords": {
       "patterns": [
         { "name": "keyword.control.forge", "match": "\\b(if|then|else|case|when|do)\\b" },
+        {
+          "match": "\\b(import)\\s+(\"[^\"]*\")\\s+(as)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.forge" },
+            "2": { "name": "string.quoted.double.forge" },
+            "3": { "name": "keyword.control.import.forge" },
+            "4": { "name": "entity.name.namespace.forge" }
+          }
+        },
         { "name": "keyword.control.import.forge", "match": "\\b(import|use)\\b" },
+        { "name": "storage.modifier.private.forge", "match": "\\bprivate(?=\\s+(let|type|trait|mod)\\b)" },
         { "name": "storage.type.forge", "match": "\\b(let|fn|type|trait|impl|mod|val)\\b" },
         { "name": "storage.modifier.forge", "match": "\\b(rec|and|deriving)\\b" },
         { "name": "keyword.other.forge", "match": "\\b(in|of|with|where|end|requires|for)\\b" }

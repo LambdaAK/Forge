@@ -76,6 +76,7 @@ type token_type =
   | ModKw
   | Use
   | Import
+  | Private  (** the word [private], directly before a definition *)
   | MacroRules
   | Bang  (** directly after a name: a macro call, [name!(...)] *)
   | Deref  (** any other [!]: the contents of a reference *)
@@ -172,6 +173,7 @@ let string_of_token_type : token_type -> string = function
   | ModKw -> "<mod>"
   | Use -> "<use>"
   | Import -> "<import>"
+  | Private -> "<private>"
   | MacroRules -> "<macro_rules>"
   | Bang -> "<bang>"
   | Deref -> "<deref>"
@@ -273,6 +275,7 @@ let source_of_token_type : token_type -> string = function
   | ModKw -> "mod"
   | Use -> "use"
   | Import -> "import"
+  | Private -> "private"
   | MacroRules -> "macro_rules"
   | Bang | Deref -> "!"
   | Dollar -> "$"
@@ -1039,6 +1042,19 @@ let expand_deriving (lex_source : string -> token list) (tokens : token list) : 
   in
   if List.exists (fun t -> t.token_type = Id "deriving") tokens then go [] tokens else tokens
 
+(** [private] is a word only before a definition, on the same line: a program
+    can use it as a name. *)
+let mark_private (tokens : token list) : token list =
+  let rec go acc = function
+    | ({ token_type = Id "private"; _ } as t)
+      :: ({ token_type = Let | Type | Trait | ModKw | Impl | Use | Import | MacroRules; _ } as next) :: rest
+      when t.line = next.line ->
+        go (next :: { t with token_type = Private } :: acc) rest
+    | t :: rest -> go (t :: acc) rest
+    | [] -> List.rev acc
+  in
+  if List.exists (fun t -> t.token_type = Id "private") tokens then go [] tokens else tokens
+
 let rec lex (lst : char list) : token list =
   let line_number : int ref = ref 1 in
   let byte_offset : int ref = ref 0 in
@@ -1138,7 +1154,7 @@ let rec lex (lst : char list) : token list =
                     in
                     lex_error ("unexpected character " ^ shown))))
   in
-  let tokens = lex_from [] lst in
+  let tokens = mark_private (lex_from [] lst) in
   separate_impl_methods (expand_deriving (fun text -> lex (List.of_seq (String.to_seq text))) tokens)
 
 let rec remove_line_numbers (tokens : token list) : token_type list =

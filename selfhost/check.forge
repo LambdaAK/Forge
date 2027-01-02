@@ -40,7 +40,7 @@ let start_env (program : CoreProgram) : Env =
 // ---------------------------------------------------------------------------
 // Declared types
 
-let rec variables_in t =
+private let rec variables_in t =
   case t do
   | TVar n -> [n]
   | THead (n, ts) -> n :: flat_map variables_in ts
@@ -54,7 +54,7 @@ let distinct_parameters n params =
   in
   twice params
 
-let own_variables n params t =
+private let own_variables n params t =
   case find (fn v -> not (contains v params)) (variables_in t) do
   | Some v -> fail ("`" ^ v ^ "` is not a parameter of the type " ^ n) ()
   | None -> ()

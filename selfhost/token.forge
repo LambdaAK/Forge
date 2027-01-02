@@ -17,6 +17,7 @@ type Kind =
   // Words
   | If | Then | Else | In | Let | Rec | And | Fn | For | Case | When | Do | Of | Type | Val | With
   | Trait | Impl | Where | End | Requires | Mod | Use | Import | MacroRules
+  | Private  // the word private, directly before a definition
   | IntegerType | BooleanType | StringType | CharType | UnitType | FloatType
   // Punctuation
   | LParen | RParen | LBracket | RBracket | LBrace | RBrace
@@ -115,6 +116,7 @@ let kind_text k =
   | Mod -> "mod"
   | Use -> "use"
   | Import -> "import"
+  | Private -> "private"
   | MacroRules -> "macro_rules"
   | IntegerType -> "Int"
   | BooleanType -> "Bool"

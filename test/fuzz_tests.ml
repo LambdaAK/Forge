@@ -226,10 +226,15 @@ let whole_language_case i =
         assert_equal ~msg ~printer:string_of_status (Exited (if expected.stops = None then 0 else 1)) r.status;
         assert_equal ~msg ~printer:(Printf.sprintf "%S") expected.output r.out
       in
-      check "interpreter" (interp src);
-      match native src with
-      | Ok r -> check "native" r
-      | Error r -> assert_failure ("native compilation failed: " ^ describe r ^ show_src src)
+      with_tmpdir @@ fun dir ->
+      let file name = Filename.concat dir (if name = "" then "main.forge" else name) in
+      List.iter (fun (name, text) -> write_file (file name) text) (Program_gen.files_of src);
+      let run prog args = run_process ~timeout:60.0 ~cwd:dir prog args in
+      check "interpreter" (run (bin_exe "interpreter") [ file "" ]);
+      let compiled = run (bin_exe "compile_forge") [ file ""; file "main.exe" ] in
+      if compiled.status <> Exited 0 then
+        assert_failure ("native compilation failed: " ^ describe compiled ^ show_src src);
+      check "native" (run (file "main.exe") [])
 
 let suite =
   "fuzz_differential" >::: [ "sanity" >::: generator_sanity; "programs" >::: List.init count fuzz_case;

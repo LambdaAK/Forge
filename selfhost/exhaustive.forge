@@ -36,7 +36,7 @@ let payload_type (env : Env) c t =
 
 // The constructors of the type t with the types of their arguments, if it has
 // a number of them that is known.
-let constructors_of (env : Env) t =
+private let constructors_of (env : Env) t =
   case known t do
   | MCon ("Bool", _) -> Some [("true", []), ("false", [])]
   | MCon ("Unit", _) -> Some [("()", [])]

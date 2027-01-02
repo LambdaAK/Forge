@@ -102,7 +102,7 @@ let scan_number cs =
   in
   go cs [] 0
 
-let escaped c =
+private let escaped c =
   case c do
   | '\\' | '\'' | '"' -> Some c
   | 'n' -> Some '\n'
@@ -269,6 +269,19 @@ let rec advance n line cs =
     | _ :: rest -> advance (n - 1) line rest
     | [] -> ([], line)
 
+// private is a word only before a definition, on the same line: a program can
+// use it as a name.
+let mark_private (tokens : List<Token>) =
+  let defines k = contains k [Let, Type, Trait, Mod, Impl, Use, Import, MacroRules] in
+  let rec go acc (toks : List<Token>) =
+    case toks do
+    | t :: next :: rest when t.kind == Id "private" && defines next.kind && t.line == next.line ->
+        go (next :: {t with kind = Private} :: acc) rest
+    | t :: rest -> go (t :: acc) rest
+    | [] -> reverse acc
+  in
+  if any (fn (t : Token) -> t.kind == Id "private") tokens then go [] tokens else tokens
+
 let rec lex source =
   let rec go acc line place cs =
     if cs == [] then Tokens (reverse acc)
@@ -289,6 +302,6 @@ let rec lex source =
   case go [] 1 0 (string_to_list source) do
   | Failed (message, line) -> Failed (message, line)
   | Tokens tokens ->
-      (case expand_deriving lex tokens do
+      (case expand_deriving lex (mark_private tokens) do
       | Tokens tokens -> Tokens (separate_impl_methods tokens)
       | failed -> failed)

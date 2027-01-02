@@ -61,6 +61,9 @@ end
 
 let id_queue : Id_queue.t option ref = ref None
 
+(** Whether the queue also has the tokens of the imported files. *)
+let files_in_queue : bool ref = ref false
+
 (** Source positions for the editor tools (see [Ide]): the byte span of every
     pattern variable, keyed by the pattern node itself (physical identity),
     and the spans of declared and referenced names that do not become
@@ -575,7 +578,9 @@ let rec condense_defn : defn -> c_defn = function
       failwith "internal: ModDef must be expanded before condense_defn"
   | UseDef _ ->
       failwith "internal: UseDef must be expanded before condense_defn"
-  | ImportDef _ ->
+  | Private _ | FileDef _ ->
+      failwith "internal: Private and FileDef must be expanded before condense_defn"
+  | ImportDef _ | ImportAs _ ->
       failwith "internal: ImportDef must be resolved before condense_defn"
 
 (* Every sub-expression is condensed in source order (OCaml evaluates
@@ -1180,6 +1185,13 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
   (* Give the definitions added to [acc] since the last call the position of
      the source definition they come from, and move on to the next. *)
   let located = ref [] in
+  let held_queue = ref None in
+  let instance_places : (string, Loc.t) Hashtbl.t = Hashtbl.create 16 in
+  let release_queue () =
+    if !held_queue <> None then (
+      id_queue := !held_queue;
+      held_queue := None)
+  in
   let next_defn (acc : c_defn list) (rest : defn list) : unit =
     let rec go l =
       if l != !located then
@@ -1194,13 +1206,24 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
     match rest with
     | d :: _ ->
         Loc.enter d;
+        (* The queue has no tokens of an imported file, whose definitions would
+           take those of the program. *)
+        (match (!Loc.current, !id_queue) with
+        | _ when !files_in_queue -> ()
+        | Some { Loc.file = Some _; _ }, Some q ->
+            held_queue := Some q;
+            id_queue := None
+        | Some { Loc.file = Some _; _ }, None -> ()
+        | _ -> release_queue ());
         Loc.name :=
           (match d with
           | Defn (SubPat (IdPat x), _, _, _, _, _) | DefnRec (SubPat (IdPat x), _, _, _, _, _)
           | DefnMutRec ((SubPat (IdPat x), _, _, _, _, _) :: _) ->
               x
           | _ -> "")
-    | [] -> Loc.current := None
+    | [] ->
+        release_queue ();
+        Loc.current := None
   in
   let rec walk (classes : (string * class_entry) list)
       (seen_ctors : (string * int) list) (seen_instances : string list)
@@ -1402,20 +1425,32 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
                   | _ -> false
                 in
                 let derived = ref false in
+                (* In the order of the source, for the identifier queue *)
+                let written =
+                  lazy
+                    (List.map
+                       (fun (meth, e) ->
+                         let e = condense_expr e in
+                         if not own then (meth, e)
+                         else (
+                           (match e with EFunction (CIdPat "__x", _, _) -> derived := true | _ -> ());
+                           (meth, compares_own_arguments ~cls ~defined:impl_names meth e)))
+                       impls)
+                in
                 let expr_for_method (meth : string) : c_expr =
-                  match List.assoc_opt meth impls with
-                  | Some e when own ->
-                      let e = condense_expr e in
-                      (match e with EFunction (CIdPat "__x", _, _) -> derived := true | _ -> ());
-                      compares_own_arguments ~cls ~defined:impl_names meth e
-                  | Some e -> condense_expr e
+                  match List.assoc_opt meth (Lazy.force written) with
+                  | Some e -> e
                   | None -> (
                       match
                         List.find_opt
                           (fun (n, _, _, _) -> String.equal n meth)
                           entry.impl_spec
                       with
-                      | Some (_, _, _, Some def) -> condense_expr def
+                      | Some (_, _, _, Some def) ->
+                          (* Its names are in the trait, not here. *)
+                          let queue = !id_queue in
+                          id_queue := None;
+                          Fun.protect ~finally:(fun () -> id_queue := queue) (fun () -> condense_expr def)
                       | _ ->
                           failwith ("forge: internal: missing body for " ^ meth)
                       )
@@ -1522,7 +1557,15 @@ let condense_program ?(user_id_byte_min_after_prelude : (int * int) option) ?(pr
                       if List.mem key seen_acc then
                         failwith
                           ("forge: duplicate impl of " ^ dispatch_d ^ " for "
-                         ^ string_of_mono_type inst_mono);
+                         ^ string_of_mono_type inst_mono
+                         ^
+                         match (Hashtbl.find_opt instance_places key, !Loc.current) with
+                         | Some other, Some here when other.Loc.file <> here.Loc.file ->
+                             let file, line = !Loc.resolve other in
+                             if String.equal file Loc.prelude_file then ""
+                             else Printf.sprintf " (the other one is at %s:%d)" (Filename.basename file) line
+                         | _ -> "");
+                      Stdlib.Option.iter (Hashtbl.replace instance_places key) !Loc.current;
                       let dict_name =
                         dict_for_instance ~class_name:dispatch_d inst_mono
                       in

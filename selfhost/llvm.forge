@@ -401,7 +401,7 @@ and map_entries t node_name k v =
 
 let ordering c = set ("call i8* @ls_ordering_of_cmp(i64 " ^ c ^ ")")
 
-let compared op t a b =
+private let compared op t a b =
   let tests = [("==", "eq"), ("!=", "ne"), ("<", "slt"), (">", "sgt"), ("<=", "sle"), (">=", "sge")] in
   let test = case find (fn (o, _) -> o == without_plain op) tests do | Some (_, test) -> test | None -> "eq" in
   let own = own_method op t in

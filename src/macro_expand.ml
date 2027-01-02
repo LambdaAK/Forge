@@ -554,8 +554,11 @@ let parse_expr_from_macro_tts (tts : macro_tt list) : expr =
         ("forge: macro expansion did not produce a valid expression: "
         ^ tokens_to_debug_string tokens)
 
-let collect_declared_macros (defns : defn list) : (string, macro_def) Hashtbl.t =
+(** The macros of [defns], which are in a file, and of the files it imports
+    without a name. [all]: the program, with the files that are modules. *)
+let collect_declared_macros ~(all : defn list) (defns : defn list) : (string, macro_def) Hashtbl.t =
   let tbl = Hashtbl.create 128 in
+  let imported = Hashtbl.create 8 in
   let rec go (path : string list) (defs : defn list) : unit =
     List.iter
       (function
@@ -571,6 +574,15 @@ let collect_declared_macros (defns : defn list) : (string, macro_def) Hashtbl.t 
                 ^ "'")
             else Hashtbl.replace tbl key { arms = compiled_arms }
         | ModDef (name, nested) -> go (path @ [ name ]) nested
+        | Private d -> go path [ d ]
+        | FileDef (f, nested) when f.pasted -> go path nested
+        | ImportDef file when not (Hashtbl.mem imported file) ->
+            Hashtbl.replace imported file ();
+            List.iter
+              (function
+                | FileDef (f, nested) when (not f.pasted) && String.equal f.path file -> go path nested
+                | _ -> ())
+              all
         | _ -> ())
       defs
   in
@@ -773,7 +785,7 @@ and expand_local_defn (tbl : (string, macro_def) Hashtbl.t) (path : string list)
   | MacroDef _ ->
       failwith "forge: macro_rules! is not supported inside expression blocks"
   | (TypeDef _ | SumTypeDef _ | SumTypeDefRec _ | SumTypeDefMutRec _ | ModDef _
-    | UseDef _ | ImportDef _) as d ->
+    | UseDef _ | ImportDef _ | ImportAs _ | Private _ | FileDef _) as d ->
       d
 
 let expand_top_defn_non_mod (tbl : (string, macro_def) Hashtbl.t)
@@ -811,28 +823,34 @@ let expand_top_defn_non_mod (tbl : (string, macro_def) Hashtbl.t)
   | (TypeDef _ | SumTypeDef _ | SumTypeDefRec _ | SumTypeDefMutRec _ | UseDef _
     | ImportDef _) as d ->
       [ d ]
+  | ImportAs _ | Private _ | FileDef _ -> [ d ]
   | ModDef _ -> []
 
-let rec expand_top_defns (tbl : (string, macro_def) Hashtbl.t)
-    (path : string list) (defns : defn list) : defn list =
-  let rec go acc = function
-    | [] -> List.rev acc
-    | (ModDef (name, nested) as d) :: rest ->
-        let d' = ModDef (name, expand_top_defns tbl (path @ [ name ]) nested) in
-        Loc.copy d d';
-        go (d' :: acc) rest
-    | d :: rest ->
-        Loc.enter d;
-        let defs = expand_top_defn_non_mod tbl path d in
-        List.iter (Loc.copy d) defs;
-        go (List.rev_append defs acc) rest
-  in
-  go [] defns
-
 let expand_program (defns : defn list) : defn list =
-  let macros = collect_declared_macros defns in
-  expand_top_defns macros [] defns
+  let rec expand (tbl : (string, macro_def) Hashtbl.t) (path : string list) (defns : defn list) : defn list =
+    let rec go acc = function
+      | [] -> List.rev acc
+      | (ModDef (name, nested) as d) :: rest ->
+          let d' = ModDef (name, expand tbl (path @ [ name ]) nested) in
+          Loc.copy d d';
+          go (d' :: acc) rest
+      | (Private d0 as d) :: rest ->
+          let ds = List.map (fun d0 -> Private d0) (expand tbl path [ d0 ]) in
+          List.iter (Loc.copy d) ds;
+          go (List.rev_append ds acc) rest
+      | FileDef (f, nested) :: rest ->
+          let tbl = if f.pasted then tbl else collect_declared_macros ~all:defns nested in
+          go (FileDef (f, expand tbl (if f.pasted then path else []) nested) :: acc) rest
+      | d :: rest ->
+          Loc.enter d;
+          let defs = expand_top_defn_non_mod tbl path d in
+          List.iter (Loc.copy d) defs;
+          go (List.rev_append defs acc) rest
+    in
+    go [] defns
+  in
+  expand (collect_declared_macros ~all:defns defns) [] defns
 
 let expand_expr_in_context (context_defns : defn list) (e : expr) : expr =
-  let macros = collect_declared_macros context_defns in
+  let macros = collect_declared_macros ~all:context_defns context_defns in
   expand_expr macros [] 0 e

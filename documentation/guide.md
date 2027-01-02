@@ -395,21 +395,24 @@ worked. `args ()` is the list of arguments: with `forge run count.forge a b`, it
 
 ## Several files
 
-Put what belongs together in a module, in a file of its own, say `shapes.forge`:
+Put what belongs together in a file of its own, say `shapes.forge`:
 
 ```text
-mod Shapes where
-  let square_area side = side * side
-end
+private let square x = x * x
+
+let square_area side = square side
+let circle_area radius = 3 * square radius
 ```
 
 and use it from another file in the same folder:
 
 ```text
-import "shapes.forge"
+import "shapes.forge" as Shapes
 
 let () = println (Shapes.square_area 4)
 ```
+
+After `use Shapes`, you can also write just `square_area 4`. What is `private` can be used only in its own file.
 
 ## When something is wrong
 

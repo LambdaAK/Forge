@@ -1,4 +1,4 @@
-// Imports are resolved relative to the importing file.
-import "import-lib.forge"
+// Paths are relative to the importing file.
+import "import-lib.forge" as Numbers
 
-let () = println (clamp 0 10 42)
+let () = println (Numbers.clamp 0 10 42)

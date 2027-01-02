@@ -5,11 +5,22 @@ written here.
 
 ## Not released yet
 
+- **New:** `import "shapes.forge" as Shapes` makes a file a module: its names are `Shapes.area`, or `area` after
+  `use Shapes`, and two files can define the same name. The file does not see the names of the program that imports
+  it. `import "shapes.forge"`, which puts all its names in your program, still works, until version 1.0.
+- **New:** `private` before `let`, `type`, `trait` or `mod` hides a definition from other files and modules.
+- **Changed:** a name that two files define, with an `import` without `as`, is an error. The last definition used to
+  win, without a word. Use `as` for one of the files, or make one of the names `private`.
+- **Changed:** two traits of one module that have a method of the same name are an error. The method of the first one
+  could not be used.
 - **Changed:** the methods of a trait belong to its module, like all other names. Two modules can have traits with
   methods of the same name; `A.size 1` used to run the method of the last one, with no warning. Your own `size` no
   longer breaks `A.size`.
   - To update a program: outside the module `A`, write `A.size` for the method `size` of a trait in `A`, or `use A`
     first. Without that, `size` is now an unbound variable. An `impl` still defines `size`.
+- **Improved:** `Shapes.nothing` is now "the module Shapes has no `nothing`", and a cycle of imports names all its files.
+- **Fixed:** in an editor, types and "go to definition" were missing for the names after a type with `deriving Eq`, or
+  after an `impl` that leaves out a method or has them in another order than the trait.
 
 ## 0.4.1
 

@@ -18,20 +18,50 @@ The methods of a trait belong to its module like its other names: outside
 \fc|A|, the method \fc|size| of a trait in \fc|A| is \fc|A.size|, or
 \fc|size| after \fc|use A|. In an \fc|impl|, wherever it is, methods are
 defined by their short names: \fc|impl A.Area for Int where size x = x end|.
-Instances have no names, and hold in the whole program.
+Instances have no names, and hold in the whole program. Two traits of one
+module cannot have a method of the same name.
 
 \forgeexample{modules}
+
+\subsection*{Private definitions}
+\label{sec:private}
+\index{private@\texttt{private}}
+Everything in a module or file can be used outside it, except what has
+\fc|private| before its \fc|let|, \fc|type|, \fc|trait| or \fc|mod|, on the
+same line. In \fc|let rec ... and ...| and \fc|type rec ... and ...| it holds
+for the whole group. A private name can be used in its own module or file, and
+in the modules inside it. Using one elsewhere is an error, and \fc|use| does
+not bring it. The constructors of a private type are private too; its values
+are not, so a public function can return them.
 
 \section{Imports}
 \label{sec:imports}
 \index{import@\texttt{import}}
-\fc|import "path"| inserts the definitions of another file at that point.
-The path is relative to the importing file, and the \texttt{.forge}
-extension may be omitted. A file imported twice is included once, and an
-import cycle is an error.
+\fc|import "path" as Name| makes another file known as the module
+\fc|Name|. The path is relative to the importing file, and the
+\texttt{.forge} extension may be omitted.
 
 \forgeexample*{import-lib}
 \forgeexample{import-main}
+
+\begin{itemize}
+\item The name is known only in the file with the \fc|import|, and below it.
+  Another file can give the same file another name: it is still the same
+  module, with the same types.
+\item An imported file sees the library, its own definitions and what it
+  imports itself, and nothing of the file that imports it.
+\item A file that several others import is included once. What it does when it
+  runs, such as printing, happens once, before the definitions of the program.
+\item Files that import each other, in a cycle, are an error.
+\item The macros of a file can be used only in that file.
+\end{itemize}
+
+\subsection*{Imports without a name}
+\fc|import "path"|, without \fc|as|, is the older form. It inserts the
+definitions of the other file at that point, as if they were written there,
+except for those that are private. Two files cannot define the same name in
+this way, which is an error. Use \fc|as| in new programs: this form will be
+removed before version 1.0.
 
 \section{Macros}
 \label{sec:macros}

@@ -81,6 +81,19 @@ type defn =
   | ModDef of string * defn list
   | UseDef of string list
   | ImportDef of string
+      (** the path as written; once the imports are resolved, the file of a
+          {!FileDef}, whose public names are also names here *)
+  | ImportAs of string * string  (** the path (or file, as above) and the name given to it *)
+  | Private of defn  (** known only in the file and the module it is in *)
+  | FileDef of imported_file * defn list  (** made when the imports are resolved *)
+
+and imported_file = {
+  path : string;
+  name : string;  (** the module it is, unique once [Module_expand.name_files] has run *)
+  pasted : bool;
+      (** its public names are those of the place where it is imported, as
+          [import "file"] does; else it is a module of its own *)
+}
 
 and switch_branch = pat * expr
 

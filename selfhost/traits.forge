@@ -312,7 +312,10 @@ let add_impl line (n, head, needs, given) (state : State) =
         (k.method, t, if own_impl && contains k.method names then compares_own_arguments n names k.method e else e);
       let name = instance_record n head;
       if any (fn (i : Instance) -> i.record_name == name) state.instances then
-        fail ("forge: duplicate impl of " ^ n ^ " for " ^ shown_type head) ()
+        let other = case find (fn (_, d) -> case d do | DLet (PName m, _, _, _, _, _) -> m == name | _ -> false) state.made do | Some (at, _) -> at | None -> 0 in
+        let elsewhere = other >= file_size && other / file_size != line / file_size in
+        fail ("forge: duplicate impl of " ^ n ^ " for " ^ shown_type head
+          ^ (if elsewhere then " (the other one is at " ^ file_name (place other) ^ ")" else "")) ()
       else ();
       let methods = map value (zip bodies types);
       let record = record_of n methods;

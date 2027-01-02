@@ -1157,7 +1157,7 @@ let hover_for_position ~(prelude : bool) ~(src_path : string) ~(source : string)
       let program_or_err : (Expr.defn list, string) Stdlib.result =
         try
           Stdlib.Ok
-            (resolve_program ~root_file:src_path
+            (resolve_program ~root_file:src_path ~prelude:prelude_n_for_ids
                ~base_dir:(Filename.dirname src_path)
                program)
         with Failure msg ->
