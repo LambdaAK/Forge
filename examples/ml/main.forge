@@ -2,10 +2,11 @@
 //
 //   interpreter:  dune exec ./bin/interpreter.exe examples/ml/main.forge
 //   native:       dune exec ./bin/compile_forge.exe examples/ml/main.forge ml && ./ml
-import "util.forge"
-import "linalg.forge"
-import "models.forge"
-import "datasets.forge"
+import "util.forge" as Util
+import "models.forge" as Models
+import "datasets.forge" as Data
+use Util
+use Models
 
 let say s = println s
 let line label value = say ("  " ^ Fmt.left 42 label ^ value)

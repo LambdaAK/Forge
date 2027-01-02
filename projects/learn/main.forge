@@ -3,14 +3,22 @@
 //
 //   interpreter:  ./_build/default/bin/interpreter.exe projects/learn/main.forge
 //   native:       compile a copy of the directory (see README.md)
-import "rng.forge"
-import "util.forge"
-import "matrix.forge"
-import "data.forge"
-import "metrics.forge"
-import "mlp.forge"
-import "kmeans.forge"
-import "tree.forge"
+import "rng.forge" as Rng
+import "util.forge" as Util
+import "matrix.forge" as Matrix
+import "data.forge" as Data
+import "metrics.forge" as Metrics
+import "mlp.forge" as Mlp
+import "kmeans.forge" as KMeans
+import "tree.forge" as Tree
+use Rng
+use Util
+use Matrix
+use Data
+use Metrics
+use Mlp
+use KMeans
+use Tree
 
 use Fmt
 

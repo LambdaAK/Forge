@@ -1,10 +1,18 @@
 // Prints the types of the definitions of programs, and the warnings:
 //   forge build selfhost/types_of.forge -o types && ./types prelude/prelude.forge FILE...
 
-import "traits.forge"
-import "types.forge"
-import "core.forge"
-import "check.forge"
+import "traits.forge" as Traits
+import "ast.forge" as Ast
+import "core.forge" as Core
+import "source.forge" as Source
+import "types.forge" as Types
+import "check.forge" as Check
+use Traits
+use Ast
+use Core
+use Source
+use Types
+use Check
 
 // The type with the fields of its records in the order of their names: which
 // comes first depends on how the type was found.

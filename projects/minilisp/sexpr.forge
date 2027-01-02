@@ -1,6 +1,7 @@
 // S-expressions: the values of the Lisp, its environments, its errors, and
 // the result monad the reader and the evaluator are written in.
-import "util.forge"
+import "util.forge" as Util
+use Util
 
 // Values and lexical environments refer to each other (closures capture an
 // environment, environments hold values), so they are declared together.
@@ -46,37 +47,35 @@ impl Monad for Res where
   bind r f = case r do | Err e -> Err e | Ok v -> f v
 end
 
-mod Sexpr where
-  let nil = List []
-  let truthy v = case v do | Boolean false -> false | _ -> true
+let nil = List []
+let truthy v = case v do | Boolean false -> false | _ -> true
 
-  let type_name v =
-    case v do
-    | Num _ -> "number"
-    | Sym _ -> "symbol"
-    | Str _ -> "string"
-    | Boolean _ -> "boolean"
-    | List [] -> "empty list"
-    | List _ -> "list"
-    | Prim _ -> "primitive"
-    | Closure _ -> "procedure"
+let type_name v =
+  case v do
+  | Num _ -> "number"
+  | Sym _ -> "symbol"
+  | Str _ -> "string"
+  | Boolean _ -> "boolean"
+  | List [] -> "empty list"
+  | List _ -> "list"
+  | Prim _ -> "primitive"
+  | Closure _ -> "procedure"
 
-  let escape s =
-    string_to_list s
-    |> map (fn c -> case c do | '"' -> "\\\"" | '\\' -> "\\\\" | '\n' -> "\\n" | _ -> char_to_str c)
-    |> Text.join ""
+let escape s =
+  string_to_list s
+  |> map (fn c -> case c do | '"' -> "\\\"" | '\\' -> "\\\\" | '\n' -> "\\n" | _ -> char_to_str c)
+  |> Text.join ""
 
-  // Environment lookup walks the frames outwards.
-  let rec env_find name env =
-    case env do
-    | Empty -> None
-    | Frame (binds, outer) ->
-        (case lookup name binds do
-         | Some v -> Some v
-         | None -> env_find name outer)
+// Environment lookup walks the frames outwards.
+let rec env_find name env =
+  case env do
+  | Empty -> None
+  | Frame (binds, outer) ->
+      (case lookup name binds do
+       | Some v -> Some v
+       | None -> env_find name outer)
 
-  let rec env_depth env = case env do | Empty -> 0 | Frame (_, outer) -> 1 + env_depth outer
-end
+let rec env_depth env = case env do | Empty -> 0 | Frame (_, outer) -> 1 + env_depth outer
 
 // The printer: values are shown the way the reader would read them back.
 impl Show for Value where
@@ -84,7 +83,7 @@ impl Show for Value where
     case v do
     | Num n -> int_to_str n
     | Sym s -> s
-    | Str s -> "\"" ^ Sexpr.escape s ^ "\""
+    | Str s -> "\"" ^ escape s ^ "\""
     | Boolean true -> "#t"
     | Boolean false -> "#f"
     | List (Sym "quote" :: x :: []) -> "'" ^ show x
@@ -137,7 +136,7 @@ impl Show for LispError where
     case e do
     | Unbound s -> "unbound symbol: " ^ s
     | Arity (f, want, got) -> f ^ ": expected " ^ want ^ " argument(s), got " ^ int_to_str got
-    | TypeError (f, want, v) -> f ^ ": expected a " ^ want ^ ", got " ^ Sexpr.type_name v ^ " " ^ show v
+    | TypeError (f, want, v) -> f ^ ": expected a " ^ want ^ ", got " ^ type_name v ^ " " ^ show v
     | DivByZero f -> f ^ ": division by zero"
     | NotProcedure v -> "not a procedure: " ^ show v
     | BadSyntax (what, form) -> "bad syntax in " ^ what ^ ": " ^ show form

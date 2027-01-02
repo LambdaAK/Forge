@@ -91,7 +91,7 @@ let suite =
            let json = Language.Ide.analyze ~src_path:path ~source:(read_file path) in
            List.iter
              (fun f -> if not (has json f) then assert_failure (Printf.sprintf "expected %S" f))
-             [ "\"qname\":\"Fmt.fixed\",\"kind\":\"function\",\"type\":\"Int -> Float -> String\""; "util.forge\",\"range\":[46,6,46,11]" ] );
+             [ "\"qname\":\"Util.Fmt.fixed\",\"kind\":\"function\",\"type\":\"Int -> Float -> String\""; "util.forge\",\"range\":[46,6,46,11]" ] );
        ]
 
 let () = run_test_tt_main suite

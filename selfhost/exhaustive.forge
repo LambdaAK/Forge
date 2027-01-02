@@ -5,11 +5,12 @@
 // not. An arm must be useful after those before it, and _ after all of them
 // must not be.
 
-import "core.forge"
-import "source.forge"
-import "traits.forge"
-import "types.forge"
-import "infer.forge"
+import "core.forge" as Core
+import "types.forge" as Types
+import "infer.forge" as Infer
+use Core
+use Types
+use Infer
 
 type rec Shape =
   | Anything

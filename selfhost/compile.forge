@@ -4,14 +4,22 @@
 // ROOT is the folder of Forge, with prelude/ and runtime/. The program goes to
 // OUT, and its text for LLVM to OUT.ll.
 
-import "source.forge"
-import "traits.forge"
-import "typed.forge"
-import "infer.forge"
-import "check.forge"
-import "builtins.forge"
-import "copies.forge"
-import "llvm.forge"
+import "source.forge" as Source
+import "traits.forge" as Traits
+import "core.forge" as Core
+import "infer.forge" as Infer
+import "builtins.forge" as Builtins
+import "check.forge" as Check
+import "copies.forge" as Copies
+import "llvm.forge" as LLVM
+use Source
+use Traits
+use Core
+use Infer
+use Builtins
+use Check
+use Copies
+use LLVM
 
 // Clang, with the library that collects garbage: where pkg-config says it is,
 // or else in the usual places

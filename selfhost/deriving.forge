@@ -1,7 +1,8 @@
 // deriving Show: "type T = ... deriving Show" is the type followed by an
 // "impl Show for T", written here as source text.
 
-import "token.forge"
+import "token.forge" as Token
+use Token
 
 private type rec FieldType =
   | Named of (String, List<FieldType>)  // T<a, b>, a type parameter, or "" for a basic type

@@ -10,7 +10,7 @@ modules under a name. Outside the module, its items are written with a
 qualified name, \fc|Name.item|; inside, they are used directly.
 \fc|use Name| brings a module's items into scope for the rest of the file; a
 name that the file itself defines, before or after, goes before that of a used
-module. Everywhere, a name can be used only below its definition: above it, the
+module, which goes before that of the library. Everywhere, a name can be used only below its definition: above it, the
 same name stands for what it did before.
 Modules nest: \fc|A.B.x|, \fc|use A.B|.
 
@@ -45,7 +45,7 @@ are not, so a public function can return them.
 \forgeexample{import-main}
 
 \begin{itemize}
-\item The name is known only in the file with the \fc|import|, and below it.
+\item The name is known only in the file with the \fc|import|.
   Another file can give the same file another name: it is still the same
   module, with the same types.
 \item An imported file sees the library, its own definitions and what it

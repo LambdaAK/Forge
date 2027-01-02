@@ -4,7 +4,7 @@
 // so character classes, case conversion and number parsing are done with
 // lookup tables (see test/fixed/textkit/01-no-char-code.forge).
 
-import "lists.forge"
+import "lists.forge" as Lists
 use Lists
 
 mod Chars where

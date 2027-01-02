@@ -1,6 +1,6 @@
 // Evaluation: accuracy, confusion matrices, and a trait for classifiers.
-import "util.forge"
-import "data.forge"
+import "util.forge" as Util
+use Util
 
 // counts[t][p] = number of samples of true class t predicted as p.
 type Confusion = | Confusion of List<List<Int>>
@@ -40,15 +40,13 @@ impl Show for Confusion where
   show c = case c do | Confusion rows -> count_table "true\\pred" rows
 end
 
-mod Metrics where
-  // Per-class recall: the diagonal over the row sums.
-  let recalls c = case c do
-    | Confusion rows ->
-        let rec go t rs = case rs do
-          | [] -> []
-          | r :: rest ->
-              let total = Lists.sum_int r in
-              int_to_float (list_nth r t) /. int_to_float (if total == 0 then 1 else total) :: go (t + 1) rest
-        in
-        go 0 rows
-end
+// Per-class recall: the diagonal over the row sums.
+let recalls c = case c do
+  | Confusion rows ->
+      let rec go t rs = case rs do
+        | [] -> []
+        | r :: rest ->
+            let total = Lists.sum_int r in
+            int_to_float (list_nth r t) /. int_to_float (if total == 0 then 1 else total) :: go (t + 1) rest
+      in
+      go 0 rows

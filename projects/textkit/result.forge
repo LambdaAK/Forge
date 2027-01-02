@@ -2,7 +2,8 @@
 // Applicative and Monad instances, so tools can chain fallible steps
 // with >>= and fmap instead of crashing.
 
-import "strings.forge"
+import "strings.forge" as Strings
+use Strings
 
 // Everything that can go wrong while running a command line.
 type Error =

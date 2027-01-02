@@ -1,8 +1,10 @@
 // The lexer of Forge: from a source text to its tokens. It does the same as
 // src/lex.ml, which test/selfhost_tests.ml checks.
 
-import "token.forge"
-import "deriving.forge"
+import "token.forge" as Token
+import "deriving.forge" as Deriving
+use Token
+use Deriving
 
 // ---------------------------------------------------------------------------
 // Characters

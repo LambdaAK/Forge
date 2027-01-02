@@ -4,8 +4,16 @@
 //   interpreter: ./_build/default/bin/interpreter.exe projects/minilisp/main.forge
 //   native:      copy projects/minilisp/*.forge to a temporary directory T, then
 //                ./_build/default/bin/compile_forge.exe T/main.forge T/main.exe && T/main.exe
-import "lisp.forge"
-import "infer.forge"
+import "lisp.forge" as Lisp
+import "sexpr.forge" as Sexpr
+import "util.forge" as Util
+import "types.forge" as Types
+import "infer.forge" as HM
+import "mlparse.forge" as MLParse
+use Types
+use Sexpr
+use Util
+use HM
 
 let say s = println s
 

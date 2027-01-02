@@ -1,8 +1,10 @@
 // Types while they are being inferred. A variable is a place that gets its
 // type when it is known.
 
-import "core.forge"
-import "source.forge"
+import "core.forge" as Core
+import "source.forge" as Source
+use Core
+use Source
 
 type rec Mono =
   | MCon of (String, List<Mono>)       // Int, List<a>, Map<k, v>

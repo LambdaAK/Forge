@@ -2,6 +2,12 @@
 // pipeline executor.
 
 import "tools.forge"
+import "vfs.forge" as Vfs
+import "result.forge"
+import "strings.forge" as Strings
+import "lists.forge" as Lists
+use Vfs
+use Strings
 
 type Token =
   | Word of String
@@ -92,98 +98,96 @@ mod Parser where
       else fmap (fn stages -> { stages: stages, redirect: r }) (Result.traverse stage (split_stages body)))
 end
 
-mod Shell where
-  use Lists
+use Lists
 
-  // Levenshtein distance, one DP row at a time.
-  let distance a b =
-    let bs = Str.explode b in
-    let first = [0...list_length bs] in
-    let next_row row (i, ca) =
-      let step (prev_diag, left, acc) (up, cb) =
-        let cost = if ca == cb then 0 else 1 in
-        let best = reduce_left (fn m -> fn x -> if x < m then x else m) (up + 1) [left + 1, prev_diag + cost] in
-        (up, best, best :: acc)
-      in
-      let (_, _, acc) = reduce_left (fn st -> fn p -> step st p) (list_head row, i, i :: []) (list_zip (list_tail row) bs) in
-      list_rev acc
+// Levenshtein distance, one DP row at a time.
+let distance a b =
+  let bs = Str.explode b in
+  let first = [0...list_length bs] in
+  let next_row row (i, ca) =
+    let step (prev_diag, left, acc) (up, cb) =
+      let cost = if ca == cb then 0 else 1 in
+      let best = reduce_left (fn m -> fn x -> if x < m then x else m) (up + 1) [left + 1, prev_diag + cost] in
+      (up, best, best :: acc)
     in
-    let last = reduce_left next_row first (list_enumerate (Str.explode a)) in
-    list_nth last (list_length bs)
+    let (_, _, acc) = reduce_left (fn st -> fn p -> step st p) (list_head row, i, i :: []) (list_zip (list_tail row) bs) in
+    list_rev acc
+  in
+  let last = reduce_left next_row first (list_enumerate (Str.explode a)) in
+  list_nth last (list_length bs)
 
-  // The command table.
-  let tools : List<Tool> = [
-    { name: "cat", spec: flags!(bool "n"), help: "print files (-n numbers lines)", run: Tools.cat },
-    { name: "echo", spec: flags!(), help: "print the arguments", run: Tools.echo },
-    { name: "ls", spec: flags!(bool "l"), help: "list files (-l with sizes)", run: Tools.ls },
-    { name: "wc", spec: flags!(bool "l", "w", "c"), help: "count lines, words, bytes", run: Tools.wc },
-    { name: "grep", spec: flags!(bool "i", "v", "n", "c"), help: "lines matching a regex", run: Tools.grep },
-    { name: "head", spec: flags!(value "n"), help: "first n lines", run: Tools.head },
-    { name: "tail", spec: flags!(value "n"), help: "last n lines", run: Tools.tail },
-    { name: "sort", spec: flags!(bool "r", "n", "u"; value "k", "t"), help: "sort lines (-k key, -t sep)", run: Tools.sort },
-    { name: "uniq", spec: flags!(bool "c", "d"), help: "collapse adjacent duplicates", run: Tools.uniq },
-    { name: "cut", spec: flags!(value "d", "f"), help: "select fields", run: Tools.cut },
-    { name: "tr", spec: flags!(bool "d"), help: "translate or delete characters", run: Tools.tr },
-    { name: "rev", spec: flags!(), help: "reverse each line", run: Tools.rev },
-    { name: "nl", spec: flags!(), help: "number non-empty lines", run: Tools.nl },
-    { name: "sed", spec: flags!(), help: "substitute: s/regex/text/[g]", run: Tools.sed },
-    { name: "column", spec: flags!(bool "t"; value "s"), help: "align separated columns", run: Tools.column },
-    { name: "table", spec: flags!(bool "H"; value "s"), help: "draw a boxed table", run: Tools.table },
-    { name: "stats", spec: flags!(value "f", "s"), help: "statistics of a numeric field", run: Tools.stats },
-    { name: "freq", spec: flags!(value "n"), help: "most frequent words", run: Tools.freq }
+// The command table.
+let tools : List<Tool> = [
+  { name: "cat", spec: flags!(bool "n"), help: "print files (-n numbers lines)", run: Tools.cat },
+  { name: "echo", spec: flags!(), help: "print the arguments", run: Tools.echo },
+  { name: "ls", spec: flags!(bool "l"), help: "list files (-l with sizes)", run: Tools.ls },
+  { name: "wc", spec: flags!(bool "l", "w", "c"), help: "count lines, words, bytes", run: Tools.wc },
+  { name: "grep", spec: flags!(bool "i", "v", "n", "c"), help: "lines matching a regex", run: Tools.grep },
+  { name: "head", spec: flags!(value "n"), help: "first n lines", run: Tools.head },
+  { name: "tail", spec: flags!(value "n"), help: "last n lines", run: Tools.tail },
+  { name: "sort", spec: flags!(bool "r", "n", "u"; value "k", "t"), help: "sort lines (-k key, -t sep)", run: Tools.sort },
+  { name: "uniq", spec: flags!(bool "c", "d"), help: "collapse adjacent duplicates", run: Tools.uniq },
+  { name: "cut", spec: flags!(value "d", "f"), help: "select fields", run: Tools.cut },
+  { name: "tr", spec: flags!(bool "d"), help: "translate or delete characters", run: Tools.tr },
+  { name: "rev", spec: flags!(), help: "reverse each line", run: Tools.rev },
+  { name: "nl", spec: flags!(), help: "number non-empty lines", run: Tools.nl },
+  { name: "sed", spec: flags!(), help: "substitute: s/regex/text/[g]", run: Tools.sed },
+  { name: "column", spec: flags!(bool "t"; value "s"), help: "align separated columns", run: Tools.column },
+  { name: "table", spec: flags!(bool "H"; value "s"), help: "draw a boxed table", run: Tools.table },
+  { name: "stats", spec: flags!(value "f", "s"), help: "statistics of a numeric field", run: Tools.stats },
+  { name: "freq", spec: flags!(value "n"), help: "most frequent words", run: Tools.freq }
+]
+
+// Aliases expand to a command and leading arguments.
+let aliases = [("ll", "ls" :: "-l" :: []), ("count", "wc" :: "-l" :: []), ("upper", "tr" :: "a-z" :: "A-Z" :: [])]
+
+let help_lines =
+  let w = list_max 0 (map (fn t -> str_length t.name) tools) in
+  let alias_line (a, ws) = a ^ " = " ^ Str.join " " ws in
+  list_concat [
+    [Str.pad_right (w + 2) t.name ^ t.help | t <- tools],
+    "" :: ("aliases: " ^ Str.join ", " (map alias_line aliases)) :: [],
+    "pipes: a | b,  redirection: > file, >> file,  quotes: '...' \"...\"" :: []
   ]
 
-  // Aliases expand to a command and leading arguments.
-  let aliases = [("ll", "ls" :: "-l" :: []), ("count", "wc" :: "-l" :: []), ("upper", "tr" :: "a-z" :: "A-Z" :: [])]
+// The closest command name, if it is close enough to be a plausible typo.
+let suggest name =
+  let scored = map (fn t -> (distance name t.name, t.name)) tools in
+  // (compare has no instance for pairs: see test/fixed/textkit/02-no-ord-for-tuples.forge)
+  let by_score (d1, n1) (d2, n2) = if d1 == d2 then compare n1 n2 else compare d1 d2 in
+  case list_sort_by by_score scored do
+  | (d, best) :: _ -> if d <= 2 then Some best else None
+  | [] -> None
 
-  let help_lines =
-    let w = list_max 0 (map (fn t -> str_length t.name) tools) in
-    let alias_line (a, ws) = a ^ " = " ^ Str.join " " ws in
-    list_concat [
-      [Str.pad_right (w + 2) t.name ^ t.help | t <- tools],
-      "" :: ("aliases: " ^ Str.join ", " (map alias_line aliases)) :: [],
-      "pipes: a | b,  redirection: > file, >> file,  quotes: '...' \"...\"" :: []
-    ]
+let lookup name =
+  case list_find (fn t -> t.name == name) tools do
+  | Some t -> Ok t
+  | None -> Err (UnknownCommand (name, suggest name))
 
-  // The closest command name, if it is close enough to be a plausible typo.
-  let suggest name =
-    let scored = map (fn t -> (distance name t.name, t.name)) tools in
-    // (compare has no instance for pairs: see test/fixed/textkit/02-no-ord-for-tuples.forge)
-    let by_score (d1, n1) (d2, n2) = if d1 == d2 then compare n1 n2 else compare d1 d2 in
-    case list_sort_by by_score scored do
-    | (d, best) :: _ -> if d <= 2 then Some best else None
-    | [] -> None
+// An alias, or else the command itself (Option's Alternative).
+let expand cmd =
+  let via_alias = fmap (fn ws -> { name: list_head ws, args: list_append (list_tail ws) cmd.args }) (list_assoc cmd.name aliases) in
+  case via_alias <|> Some cmd do | Some c -> c | None -> cmd
 
-  let lookup name =
-    case list_find (fn t -> t.name == name) tools do
-    | Some t -> Ok t
-    | None -> Err (UnknownCommand (name, suggest name))
+let run_stage fs input cmd =
+  case expand cmd do
+  | { name: "help" } -> Ok help_lines
+  | c ->
+    lookup c.name >>= (fn t ->
+      Flags.parse t.name t.spec c.args >>= (fn args -> t.run fs args input))
 
-  // An alias, or else the command itself (Option's Alternative).
-  let expand cmd =
-    let via_alias = fmap (fn ws -> { name: list_head ws, args: list_append (list_tail ws) cmd.args }) (list_assoc cmd.name aliases) in
-    case via_alias <|> Some cmd do | Some c -> c | None -> cmd
-
-  let run_stage fs input cmd =
-    case expand cmd do
-    | { name: "help" } -> Ok help_lines
-    | c ->
-      lookup c.name >>= (fn t ->
-        Flags.parse t.name t.spec c.args >>= (fn args -> t.run fs args input))
-
-  // Run one command line: returns the new filesystem and the output lines.
-  let execute fs text : Res<(List<File>, List<String>)> =
-    Lexer.tokenize text >>= Parser.parse >>= (fn line ->
-      let rec go input stages =
-        case stages do
-        | [] -> Ok input
-        | cmd :: rest -> run_stage fs input cmd >>= (fn out -> go out rest)
-      in
-      go [] line.stages >>= (fn out ->
-        case line.redirect do
-        | None -> Ok (fs, out)
-        | Some (append, file) ->
-          let body = Str.join "" (map (fn l -> l ^ "\n") out) in
-          let old = if append then (case Vfs.read fs file do | Some b -> b | None -> "") else "" in
-          Ok (Vfs.write file (old ^ body) fs, [])))
-end
+// Run one command line: returns the new filesystem and the output lines.
+let execute fs text : Res<(List<File>, List<String>)> =
+  Lexer.tokenize text >>= Parser.parse >>= (fn line ->
+    let rec go input stages =
+      case stages do
+      | [] -> Ok input
+      | cmd :: rest -> run_stage fs input cmd >>= (fn out -> go out rest)
+    in
+    go [] line.stages >>= (fn out ->
+      case line.redirect do
+      | None -> Ok (fs, out)
+      | Some (append, file) ->
+        let body = Str.join "" (map (fn l -> l ^ "\n") out) in
+        let old = if append then (case Vfs.read fs file do | Some b -> b | None -> "") else "" in
+        Ok (Vfs.write file (old ^ body) fs, [])))

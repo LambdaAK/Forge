@@ -774,6 +774,39 @@ let rec instance_possible ?(depth = 0) ~(static_env : static_env) (cls : string)
                    i.inst_requires)
            !instances
 
+(** [ty] as the only instance of [cls] that it can still have makes it: with
+    just an [impl Size for [Int]], the list in [size \[\]] is an [[Int]].
+    [None] if nothing says more about it, or several instances are possible. *)
+let narrowed_to_instance ~(static_env : static_env) (cls : string) (ty : mono_type) : mono_type option =
+  let possible (i : instance) =
+    if not (String.equal i.inst_class cls && Env_index.mem i.inst_dict static_env) then None
+    else
+      match match_instance_head ~partly:true [] i.inst_head ty with
+      | Some sub
+        when List.for_all
+               (fun (rc, rt) -> instance_possible ~static_env rc (subst_instance_vars sub rt))
+               i.inst_requires ->
+          Some (i, sub)
+      | _ -> None
+  in
+  match List.filter_map possible !instances with
+  | [ (i, sub) ] ->
+      let found = ref [] in
+      let rec go (head : mono_type) (t : mono_type) : unit =
+        match (head, normalize_inst_ty t) with
+        | TypeVar _, _ -> ()
+        | _, TypeVar v -> if not (List.mem_assoc v !found) then found := (v, subst_instance_vars sub head) :: !found
+        | CTypeApp (_, ps), CTypeApp (_, ts) | VectorType ps, VectorType ts -> List.iter2 go ps ts
+        | CListType p, CListType u -> go p u
+        | FunctionType (a, b), FunctionType (c, d) -> go a c; go b d
+        | RecordType ps, RecordType ts ->
+            List.iter (fun (n, p) -> Stdlib.Option.iter (go p) (List.assoc_opt n ts)) ps
+        | _ -> ()
+      in
+      go i.inst_head ty;
+      if !found = [] then None else Some (subst_instance_vars !found ty)
+  | _ -> None
+
 (** [generate env e] performs type inference on the expression [e] in the static
     environment [env].
 
@@ -3415,7 +3448,10 @@ let rec resolve_dictionary ~(static_env : static_env) ~(scope : dict_scope)
       | None ->
           (* Monomorphic instance registered under its exact slug. *)
           let exact = dict_for_instance ~class_name:cls ty in
-          if Env_index.mem exact static_env then Some (EId (exact, None)) else None)
+          if Env_index.mem exact static_env then Some (EId (exact, None))
+          else
+            Stdlib.Option.bind (narrowed_to_instance ~static_env cls ty) (fun ty ->
+                resolve_dictionary ~static_env ~scope (cls, ty)))
 
 let is_class_method (static_env : static_env) (cls : string) (name : string) : bool =
   (match List.assoc_opt cls !class_methods with Some ms -> List.mem name ms | None -> false)

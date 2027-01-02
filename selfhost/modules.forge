@@ -1,8 +1,12 @@
 // Modules: "mod M where let x = 1 end" becomes a definition of M.x, and names
 // are replaced by the full names of what they stand for.
 
-import "ast.forge"
-import "source.forge"
+import "ast.forge" as Ast
+import "source.forge" as Source
+import "parser.forge" as Parser
+use Ast
+use Source
+use Parser
 
 // For each place (a module, or "" outside them) and name, the full name.
 type Table = Map<(String, String), String>
@@ -14,6 +18,7 @@ type Symbols = {
   traits : Table,
   methods : Table,  // for a trait's full name and a method; methods are among the values too
   modules : Map<String, List<String>>,  // for the path of a module, its full one
+  library : Map<String, Bool>,          // the prelude's modules that the program has not replaced
   files : Map<String, List<String>>,    // the module that a file is
   // The names of import ... as, each for the file and place it is in
   aliases : Map<(String, String, String), List<String>>,
@@ -40,7 +45,7 @@ type Scope = {
 
 let (empty_symbols : Symbols) = {
   values: Map.empty, types: Map.empty, constructors: Map.empty, traits: Map.empty, methods: Map.empty,
-  modules: Map.empty, files: Map.empty, aliases: Map.empty, exports: Map.empty, privates: Map.empty
+  modules: Map.empty, library: Map.empty, files: Map.empty, aliases: Map.empty, exports: Map.empty, privates: Map.empty
 }
 
 // What the symbols share with those seen from the start
@@ -200,6 +205,26 @@ let find_module (scope : Scope) relative =
   in
   around scope.inside
 
+// The modules that relative can be, in the order in which they are looked at:
+// the program's own, those in the used modules, and the prelude's or one that is
+// only defined below.
+let modules_named (scope : Scope) relative = {
+  let some_of o = case o do | Some m -> [m] | None -> [];
+  let rec distinct l =
+    case l do
+    | x :: y :: rest -> if x == y then distinct (y :: rest) else x :: distinct (y :: rest)
+    | _ -> l;
+  let used = distinct (sort (flat_map (fn used -> some_of (inner_module scope used relative)) scope.uses));
+  case find_module scope relative do
+  | Some m when not (Map.has (list_head m) scope.symbols.library)
+      && (Map.has (dotted m) scope.seen.modules || is_prefix m scope.inside
+          || Map.fold (fn found -> fn _ -> fn f -> found || is_prefix f m) false scope.symbols.files) -> [[m], used]
+  | Some m -> [used, [m]]
+  | None -> [used]
+}
+
+let first_some ls = with_default [] (find (fn l -> l != []) ls)
+
 // found: the modules that have the name, each with its full name there
 let choose kind name found =
   let distinct = sort_by (fn (_, a) -> fn (_, b) -> compare a b) found in
@@ -247,11 +272,10 @@ let lookup_qualified (table : Table) kind (scope : Scope) parts =
   case reverse parts do
   | name :: last :: others ->
       let path = reverse (last :: others) in
-      let some_of o = case o do | Some m -> [m] | None -> [] in
-      let places = some_of (find_module scope path) ++ flat_map (fn used -> some_of (inner_module scope used path)) scope.uses in
-      (case choose kind (dotted parts) (flat_map (fn m -> in_module scope table kind m name) places) do
+      let places = modules_named scope path in
+      (case choose kind (dotted parts) (first_some (map (flat_map (fn m -> in_module scope table kind m name)) places)) do
       | None ->
-          (case find (fn m -> Map.has (dotted m, name) table) places do
+          (case find (fn m -> Map.has (dotted m, name) table) (concat places) do
           | Some m -> private_error scope kind (dotted m) name None
           | None -> None)
       | found -> found)
@@ -352,7 +376,7 @@ let check_module_has (scope : Scope) parts =
   case reverse parts do
   | name :: m :: others when is_capital (list_head (string_to_list m)) ->
       let path = reverse (m :: others) in
-      if find_module scope path != None || any (fn used -> inner_module scope used path != None) scope.uses then
+      if first_some (modules_named scope path) != [] then
         fail ("forge: the module " ^ dotted path ^ " has no `" ^ name ^ "`") ()
       else ()
   | _ -> ()
@@ -486,9 +510,10 @@ let full_definition (scope : Scope) d =
 let below (scope : Scope) d = {scope with seen = declare scope.source scope.inside scope.seen d}
 
 let used_module (scope : Scope) path =
-  case find_module scope path do
-  | Some m -> m
-  | None -> fail ("forge: unknown module in use: " ^ dotted path) []
+  case first_some (modules_named scope path) do
+  | [m] -> m
+  | [] -> fail ("forge: unknown module in use: " ^ dotted path) []
+  | many -> fail ("forge: ambiguous module '" ^ dotted path ^ "' from use: " ^ join ", " (map dotted many)) []
 
 // The uses after the definitions, which are in a pasted file
 let rec uses_after (scope : Scope) (defns : List<(Int, Defn)>) =
@@ -692,10 +717,12 @@ let visible_symbols (prelude : Symbols) (user : List<(Int, Defn)>) =
   let table (t : Table) : Table =
     Map.fold (fn acc -> fn (place, n) -> fn full -> if seen place then Map.insert (place, n) full acc else acc) Map.empty t
   in
+  let modules = Map.fold (fn acc -> fn n -> fn path -> if seen n then Map.insert n path acc else acc) Map.empty prelude.modules in
   {empty_symbols with
     values = table prelude.values, types = table prelude.types, constructors = table prelude.constructors,
     traits = table prelude.traits, methods = table prelude.methods,
-    modules = Map.fold (fn acc -> fn n -> fn path -> if seen n then Map.insert n path acc else acc) Map.empty prelude.modules
+    modules = modules,
+    library = Map.fold (fn acc -> fn n -> fn _ -> if str_contains "." n then acc else Map.insert n true acc) Map.empty modules
   }
 
 // The definitions of the prelude and those of the program, without modules

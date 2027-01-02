@@ -32,6 +32,7 @@ type symbols = {
           public name outside its modules *)
   privates : (string, string * string list) Hashtbl.t;
       (** for a kind and place, the file and module that know the name *)
+  library : (string, unit) Hashtbl.t;  (** the prelude's modules that the program has not replaced *)
   in_files : symbols option;
       (** the names that the files that are modules see: no others of the
           program, and all those of the prelude *)
@@ -55,6 +56,7 @@ let make_symbols ?seen ?in_files ?(like : symbols option) () =
     aliases = shared (fun l -> l.aliases) 16;
     exports = (match like with Some l -> l.exports | None -> Hashtbl.create 16);
     privates = (match like with Some l -> l.privates | None -> Hashtbl.create 16);
+    library = Hashtbl.create 16;
     in_files;
   }
 
@@ -182,6 +184,26 @@ let find_module_path_from_scope (sym : symbols) (path : string list) (rel : stri
   in
   around path
 
+(** The modules that [rel] can be, in the order in which they are looked at:
+    the program's own, those in the used modules, and the prelude's or one
+    that is only defined below. *)
+let modules_named (sym : symbols) (path : string list) (uses : string list list) (rel : string list) :
+    string list list list =
+  let used = List.filter_map (fun u -> inner_module sym path u rel) uses |> List.sort_uniq compare in
+  let first_choice m =
+    (not (Hashtbl.mem sym.library (List.hd m)))
+    && (match sym.seen with
+       | None -> true
+       | Some seen ->
+           Hashtbl.mem seen.modules (path_to_key m)
+           || is_prefix m path
+           || Hashtbl.fold (fun _ f found -> found || is_prefix f m) sym.files false)
+  in
+  match find_module_path_from_scope sym path rel with
+  | Some m when first_choice m -> [ [ m ]; used ]
+  | Some m -> [ used; [ m ] ]
+  | None -> [ used ]
+
 let dedup_strings (xs : string list) : string list =
   List.sort_uniq String.compare xs
 
@@ -237,16 +259,10 @@ let resolve_qualified_from_tbl (tbl : (string, string) Hashtbl.t)
             None
         | None -> None
       in
-      let direct_candidate =
-        Stdlib.Option.bind (find_module_path_from_scope sym path module_segs) in_module
-      in
-      let from_uses =
-        List.filter_map
-          (fun use_path -> Stdlib.Option.bind (inner_module sym path use_path module_segs) in_module)
-          uses
-      in
       let candidates =
-        (match direct_candidate with Some c -> c :: from_uses | None -> from_uses)
+        List.map (List.filter_map in_module) (modules_named sym path uses module_segs)
+        |> List.find_opt (fun found -> found <> [])
+        |> Stdlib.Option.value ~default:[]
         |> List.sort_uniq (fun (a1, v1) (a2, v2) ->
                let c = String.compare v1 v2 in
                if c <> 0 then c else String.compare a1 a2)
@@ -321,10 +337,14 @@ let resolve_qualified_value_or_ctor_name (sym : symbols) (path : string list)
   | Some fq -> Some fq
   | None -> resolve_qualified_from_tbl sym.ctors ~kind:"constructor" sym path uses segments
 
-let resolve_use_path_exn (sym : symbols) (path : string list) (raw : string list)
+let resolve_use_path_exn (sym : symbols) (path : string list) (uses : string list list) (raw : string list)
     : string list =
-  match find_module_path_from_scope sym path raw with
-  | Some p -> p
+  match List.find_opt (fun found -> found <> []) (modules_named sym path uses raw) with
+  | Some [ p ] -> p
+  | Some many ->
+      failwith
+        (Printf.sprintf "forge: ambiguous module '%s' from use: %s" (String.concat "." raw)
+           (String.concat ", " (List.map path_to_key many)))
   | None ->
       failwith
         ("forge: unknown module in use: " ^ String.concat "." raw)
@@ -559,10 +579,7 @@ let check_module_has (sym : symbols) (path : string list) (uses : string list li
   match List.rev segs with
   | name :: (m :: _ as rev_mod) when m <> "" && m.[0] >= 'A' && m.[0] <= 'Z' ->
       let modules = List.rev rev_mod in
-      let found =
-        Stdlib.Option.is_some (find_module_path_from_scope sym path modules)
-        || List.exists (fun u -> Stdlib.Option.is_some (inner_module sym path u modules)) uses
-      in
+      let found = List.exists (fun l -> l <> []) (modules_named sym path uses modules) in
       if found then !missing_in_module (Printf.sprintf "forge: the module %s has no `%s`" (path_to_key modules) name)
   | _ -> ()
 
@@ -1012,10 +1029,13 @@ let rewrite_top_defns (sym : symbols) (defns : defn list) : defn list =
     | [] -> (active_uses, acc)
     | (UseDef raw_path as d) :: rest ->
         Loc.enter d;
-        let resolved = resolve_use_path_exn sym path raw_path in
+        let resolved = resolve_use_path_exn sym path active_uses raw_path in
         go sym path (resolved :: active_uses) acc rest
     | ModDef (name, nested) :: rest ->
         let _, acc = go sym (path @ [ name ]) active_uses acc nested in
+        Stdlib.Option.iter
+          (fun seen -> let full = qualify path name in Hashtbl.replace seen.modules full full)
+          sym.seen;
         go sym path active_uses acc rest
     | Private d :: rest ->
         let _, acc = go sym (private_path sym path) active_uses acc [ d ] in
@@ -1166,6 +1186,7 @@ let user_symbols ?seen ?in_files (prelude : symbols) (user : defn list) : symbol
   copy prelude.traits sym.traits;
   copy prelude.methods sym.methods;
   copy prelude.modules sym.modules;
+  Hashtbl.iter (fun k _ -> if not (String.contains k '.') then Hashtbl.replace sym.library k ()) sym.modules;
   collect_declared_symbols [] sym user;
   sym
 
@@ -1230,7 +1251,7 @@ let collect_active_toplevel_uses (sym : symbols) (defns : defn list) :
   let rec go sym (uses : string list list) = function
     | [] -> uses
     | UseDef raw_path :: rest ->
-        let resolved = resolve_use_path_exn sym [] raw_path in
+        let resolved = resolve_use_path_exn sym [] uses raw_path in
         go sym (resolved :: uses) rest
     | FileDef (f, defs) :: rest when f.pasted -> go sym (go (in_file sym f []) uses defs) rest
     | _ :: rest -> go sym uses rest

@@ -19,6 +19,11 @@ written here.
   - To update a program: outside the module `A`, write `A.size` for the method `size` of a trait in `A`, or `use A`
     first. Without that, `size` is now an unbound variable. An `impl` still defines `size`.
 - **Improved:** `Shapes.nothing` is now "the module Shapes has no `nothing`", and a cycle of imports names all its files.
+- **Fixed:** after `use Util`, `use Fmt` did not find the module `Util.Fmt`, and a module `Util.Map` was mixed up with
+  the library's `Map`, which it now goes before.
+- **Fixed:** `show {name: [], count: 1}`, where only one instance can fit, needed a type annotation, and `forge build`
+  stopped with an internal error. That instance is now used. If several fit, `forge build` says that the type is
+  ambiguous.
 - **Fixed:** in an editor, types and "go to definition" were missing for the names after a type with `deriving Eq`, or
   after an `impl` that leaves out a method or has them in another order than the trait.
 

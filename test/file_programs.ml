@@ -152,4 +152,34 @@ let () = println Shapes.common
     program "a method in two traits of a module"
       "trait A<a> where\n  val size : a -> Int\nend\ntrait B<a> where\n  val size : a -> Int\nend"
       (Fails "main.forge:4: the traits A and B both have a method `size`: rename one, or put the traits in different modules");
+      (* What is not known of a type is as in the only instance that fits. *)
+    program "an empty list in a record with an instance"
+      "type R = {c : Int, name : List<Int>} deriving Show, Eq, Ord\nlet a = 1\nlet () = println (show {name: [], c: 1})\n"
+      (Prints "{ c: 1, name: [] }\n");
+    program "comparing records with empty lists"
+      "type R = {c : Int, name : List<Int>} deriving Show, Eq, Ord\nlet () = println (compare {name: [], c: 1} {name: [], c: 2})\n"
+      (Prints "LT\n");
+    program "the only instance that fits"
+      "trait Size<a> where val size : a -> Int end\nimpl Size for [Int] where size p = 3 end\nlet f x = size [x]\nlet g x = (show x, size [x])\nlet xs = []\nlet () = println (f 1, g 2, size [], size xs)\nlet () = println (show xs, let ys = [] in (show ys, size ys))\n"
+      (Prints "(3, (2, 3), 3, 3)\n([], ([], 3))\n");
+    program "the only instance, for a record with a function"
+      "type F = {f : Int -> Float, l : Option<Float>}\ntrait Size<a> where val size : a -> Float end\nimpl Size for F where size p = p.f 3 +. (case p.l do | Some x -> x | None -> 0.5) end\nlet () = println (size {f: fn _ -> 1.5, l: None})\nlet () = println (let r = {f: fn x -> 2.0, l: None} in size r)\n"
+      (Prints "2.0\n2.5\n");
+    program "the only instance, with a requirement"
+      "type Box<a, b> = | Box of a | Other of b\nimpl Show for Box<a, Int> requires Show<a> where show b = case b do | Box x -> \"box \" ^ show x | Other n -> int_to_str (n + 1) end\nlet () = println (Box [1.5])\nlet () = println (Box [])\n"
+      (Prints "box [1.5]\nbox []\n");
+      program "a module in a used one, with the name of the library's"
+      "mod U where\n  mod Map where\n    let insert x = x + 1\n    let own = 3\n  end\n  let map x = x\nend\nuse U\nlet () = println (map 1)\nlet () = println Map.own\nlet () = println (Map.insert 1)\n"
+      (Prints "1\n3\n2\n");
+    program "the library's module has what the used one has not"
+      "mod U where\n  mod Map where\n    let own = 3\n  end\nend\nuse U\nlet () = println (Map.own, Map.size Map.empty)\nuse Map\nlet () = println own\n"
+      (Prints "(3, 0)\n3\n");
+    program "use a module of a used one"
+      "mod U where\n  mod Map where\n    let own = 3\n  end\n  mod Fmt where\n    let f = 4\n  end\nend\nmod V where\n  mod Fmt where\n    let g = 5\n  end\nend\nuse U\nuse Fmt\nuse Map\nlet () = println (f, own, Map.size Map.empty)\nuse V\nlet () = println (Fmt.g, Fmt.f)\nmod Fmt where\n  let f = 9\nend\nlet () = println (Fmt.f, Fmt.g)\n"
+      (Prints "(4, 3, 0)\n(5, 4)\n(9, 5)\n");
+    program "use a module that two used ones have"
+      "mod U where\n  mod Fmt where\n    let f = 4\n  end\nend\nmod V where\n  mod Fmt where\n    let g = 5\n  end\nend\nuse U\nuse V\nuse Fmt\n"
+      (Fails "main.forge:13: ambiguous module 'Fmt' from use: U.Fmt, V.Fmt");
+    program "the modules in a file" ~files:[ ("util.forge", "mod Map where let own = 1 end\nmod Fmt where let f = 2 end") ]
+      "import \"util.forge\" as Util\nuse Util\nuse Fmt\nlet () = println (Map.own, f, Map.size Map.empty)" (Prints "(1, 2, 0)\n");
   ]

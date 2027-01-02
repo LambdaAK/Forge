@@ -6,12 +6,18 @@
 // to the number of a constructor and a pointer to what it holds, or to a
 // function's code and what the code uses.
 
-import "core.forge"
-import "source.forge"
-import "types.forge"
-import "typed.forge"
-import "check.forge"
-import "copies.forge"
+import "core.forge" as Core
+import "source.forge" as Source
+import "types.forge" as Types
+import "typed.forge" as Typed
+import "check.forge" as Check
+import "copies.forge" as Copies
+use Core
+use Source
+use Types
+use Typed
+use Check
+use Copies
 
 // A function whose code is known: what it uses from around it comes before its
 // arguments.

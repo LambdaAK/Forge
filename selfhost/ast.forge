@@ -1,6 +1,7 @@
 // The syntax tree of Forge.
 
-import "token.forge"
+import "token.forge" as Token
+use Token
 
 type rec Ty =
   | BasicT of String                // Int, Bool, String, Char, Unit, Float

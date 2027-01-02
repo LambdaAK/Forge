@@ -240,6 +240,7 @@ and min_ir_of_file_exn ~prelude (src_path : string) : (Min_ir.prog, string) resu
       (* Dictionaries are resolved statically, every polymorphic definition is
          copied per type, and the typed monomorphic program is lowered. *)
       match Mono.program (Specialize.program (Mono.builtin_defns () @ elaborated)) with
+      | exception Specialize.Ambiguous msg -> Error msg
       | exception (Specialize.Unsupported msg | Mono.Unsupported msg) ->
           Error ("the native compiler does not support this program yet: " ^ msg)
       | typed -> (

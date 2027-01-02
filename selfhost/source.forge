@@ -4,10 +4,14 @@
 // i * file_size + n. The prelude is file 0, the program is file 1, and the
 // files it imports come after.
 
-import "token.forge"
-import "ast.forge"
-import "lexer.forge"
-import "parser.forge"
+import "token.forge" as Token
+import "ast.forge" as Ast
+import "lexer.forge" as Lexer
+import "parser.forge" as Parser
+use Token
+use Ast
+use Lexer
+use Parser
 
 let file_size = 1000000
 let prelude_name = "prelude.forge"

@@ -1,8 +1,14 @@
 // Prints the syntax trees of the files given as arguments:
 //   forge build selfhost/parse.forge -o parse && ./parse FILE...
 
-import "lexer.forge"
-import "parser.forge"
+import "lexer.forge" as Lexer
+import "token.forge" as Token
+import "parser.forge" as Parser
+import "ast.forge" as Ast
+use Lexer
+use Token
+use Parser
+use Ast
 
 let print_tree file =
   let error message line = println ("error, line " ^ int_to_str line ^ ": " ^ message) in

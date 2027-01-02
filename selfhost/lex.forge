@@ -1,7 +1,10 @@
 // Prints the tokens of the files given as arguments:
 //   forge build selfhost/lex.forge -o lex && ./lex FILE...
 
-import "lexer.forge"
+import "lexer.forge" as Lexer
+import "token.forge" as Token
+use Lexer
+use Token
 
 let print_tokens file =
   case read_file file do

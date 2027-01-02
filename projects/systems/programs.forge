@@ -2,8 +2,7 @@
 // Conventions: arguments and results in r0 (and r1), ALU instructions set the
 // flags, `call` pushes the return address, the stack grows down from 256.
 
-mod Programs where
-  let sum_to_100 = "; the sum 1 + 2 + ... + 100
+let sum_to_100 = "; the sum 1 + 2 + ... + 100
         ldi r0, 0          ; total
         ldi r1, 1          ; i
 loop:   add r0, r1
@@ -13,7 +12,7 @@ loop:   add r0, r1
         out r0
         halt"
 
-  let fib_iterative = "; the first N Fibonacci numbers, iteratively
+let fib_iterative = "; the first N Fibonacci numbers, iteratively
 .equ N 20
         ldi r1, 0          ; a
         ldi r2, 1          ; b
@@ -27,7 +26,7 @@ loop:   out r1
         jnz loop
         halt"
 
-  let fib_recursive = "; fib(n) for n = 0..15 by the doubly recursive definition
+let fib_recursive = "; fib(n) for n = 0..15 by the doubly recursive definition
         ldi r5, 0          ; n
 next:   mov r0, r5
         call fib
@@ -54,7 +53,7 @@ fib:    cmp r0, 2
         pop r1
 base:   ret"
 
-  let bubble_sort = "; bubble sort of LEN words at BASE, then print them
+let bubble_sort = "; bubble sort of LEN words at BASE, then print them
 .equ BASE 100
 .equ LEN 12
 .data BASE 29 3 71 14 8 55 42 1 97 23 64 10
@@ -83,7 +82,7 @@ print:  load r4, [r2]
         jnz print
         halt"
 
-  let gcd = "; gcd of five pairs stored in memory, by Euclid's algorithm
+let gcd = "; gcd of five pairs stored in memory, by Euclid's algorithm
 .equ PAIRS 50
 .data PAIRS 1071 462 270 192 17 5 144 89 1000000 625
         ldi r6, PAIRS      ; pointer to the current pair
@@ -107,7 +106,7 @@ gcd:    cmp r1, 0
         jmp gcd
 done:   ret"
 
-  let factorial = "; 1! .. 12! with a recursive factorial
+let factorial = "; 1! .. 12! with a recursive factorial
         ldi r5, 1
 next:   mov r0, r5
         call fact
@@ -129,8 +128,8 @@ fact:   cmp r0, 1
 one:    ldi r0, 1
         ret"
 
-  // Programs that fail at run time.
-  let divide_by_zero = "; 100 / (3 - 3)
+// Programs that fail at run time.
+let divide_by_zero = "; 100 / (3 - 3)
         ldi r0, 100
         ldi r1, 3
         sub r1, 3
@@ -138,17 +137,17 @@ one:    ldi r0, 1
         out r0
         halt"
 
-  let runaway = "; unbounded recursion
+let runaway = "; unbounded recursion
 loop:   push r0
         call loop
         halt"
 
-  let no_halt = "; falls off the end of the program
+let no_halt = "; falls off the end of the program
         ldi r0, 7
         out r0"
 
-  // A program full of mistakes, for the assembler's error reports.
-  let broken = "; every line here has a problem
+// A program full of mistakes, for the assembler's error reports.
+let broken = "; every line here has a problem
 start:  ldi r0, 10
         mov r9, r0         ; no register r9
         add r0             ; missing operand
@@ -162,4 +161,3 @@ start:  halt               ; label defined twice
         out r0, r1         ; too many operands
 .org 16                    ; unknown directive
         halt"
-end
